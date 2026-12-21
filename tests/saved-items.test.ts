@@ -41,10 +41,11 @@ function item(
   };
 }
 
-function mockCustomerAdmin(options?: {
+function mockCustomerAdmin(  options?: {
   limit?: number;
   fields?: Record<string, FieldState>;
   yieldToConcurrent?: boolean;
+  alwaysStale?: boolean;
 }): {
   admin: AdminGraphqlClient;
   fields: Record<string, FieldState>;
@@ -119,7 +120,7 @@ function mockCustomerAdmin(options?: {
           const current = fields[field.key] ?? { value: null, digest: null };
           const expected = field.compareDigest ?? null;
           const actual = current.value === null ? null : current.digest;
-          if (expected !== actual) {
+          if (options?.alwaysStale || expected !== actual) {
             staleWrites.count += 1;
             return Response.json({
               data: {
@@ -300,6 +301,47 @@ describe("saved items storage", () => {
     expect(staleWrites.count).toBeGreaterThanOrEqual(1);
   });
 
+  it("AC-6 fails after 3 compare-and-set attempts and logs the exhaustion", async () => {
+    const errorSpy = vi.spyOn(log, "logError");
+    const { admin, staleWrites } = mockCustomerAdmin({ alwaysStale: true });
+
+    await expect(
+      addItem(
+        admin,
+        CUSTOMER,
+        MARKET_A,
+        item("A", "M", "2026-01-02T00:00:00.000Z"),
+      ),
+    ).rejects.toThrow(/after 3 compare-and-set attempts/);
+
+    expect(staleWrites.count).toBe(3);
+    expect(errorSpy).toHaveBeenCalledWith(
+      "saved_items_compare_and_set_exhausted",
+      expect.objectContaining({ attempts: 3 }),
+    );
+  });
+
+  it("AC-3 evicts the oldest instant when saved dates use different offsets", async () => {
+    const { admin, fields } = mockCustomerAdmin({ limit: 2 });
+    seedList(fields, MARKET_A, [
+      item("NEWER", "M", "2026-01-01T23:00:00Z"),
+      item("OLDER", "M", "2026-01-02T00:30:00+02:00"),
+    ]);
+
+    const listed = await getList(admin, CUSTOMER, MARKET_A);
+    expect(listed.map((entry) => entry.p)).toEqual(["NEWER", "OLDER"]);
+
+    const result = await addItem(
+      admin,
+      CUSTOMER,
+      MARKET_A,
+      item("NEXT", "M", "2026-01-03T00:00:00.000Z"),
+    );
+
+    expect(result.removed?.p).toBe("OLDER");
+    expect(result.list.map((entry) => entry.p)).toEqual(["NEXT", "NEWER"]);
+  });
+
   it("AC-7 writing one market leaves the other market field byte-for-byte unchanged", async () => {
     const { admin, fields, otherMarketSnapshot } = mockCustomerAdmin();
     seedList(fields, MARKET_A, [item("A", "M", "2026-01-01T00:00:00.000Z")]);
@@ -321,28 +363,29 @@ describe("saved items storage", () => {
     const { admin, fields } = mockCustomerAdmin({ limit: 500 });
     const bulky = "x".repeat(2000);
     const existing: SavedItem[] = [];
+    const nextItem = () =>
+      item(`P${existing.length}`, "M", "2026-01-01T00:00:00.000Z", {
+        pr: { amount: bulky, currency: "GBP" },
+      });
     while (
-      fieldByteSize(JSON.stringify(existing)) <
-      FIELD_SIZE_GUARD_BYTES - 1500
+      fieldByteSize(JSON.stringify([...existing, nextItem()])) <=
+      FIELD_SIZE_GUARD_BYTES
     ) {
-      existing.push(
-        item(`P${existing.length}`, "M", "2026-01-01T00:00:00.000Z", {
-          pr: { amount: bulky, currency: "GBP" },
-        }),
-      );
+      existing.push(nextItem());
     }
     seedList(fields, MARKET_A, existing);
-    const before = fields[`list_${MARKET_A}`]!.value;
+    const before = fields[`list_${MARKET_A}`]!.value!;
+    const incoming = item("NEW", "M", "2026-02-01T00:00:00.000Z", {
+      pr: { amount: bulky, currency: "GBP" },
+    });
+
+    expect(fieldByteSize(before)).toBeLessThanOrEqual(FIELD_SIZE_GUARD_BYTES);
+    expect(
+      fieldByteSize(JSON.stringify([...existing, incoming])),
+    ).toBeGreaterThan(FIELD_SIZE_GUARD_BYTES);
 
     await expect(
-      addItem(
-        admin,
-        CUSTOMER,
-        MARKET_A,
-        item("NEW", "M", "2026-02-01T00:00:00.000Z", {
-          pr: { amount: bulky, currency: "GBP" },
-        }),
-      ),
+      addItem(admin, CUSTOMER, MARKET_A, incoming),
     ).rejects.toThrow(/byte guard/);
 
     expect(fields[`list_${MARKET_A}`]!.value).toBe(before);

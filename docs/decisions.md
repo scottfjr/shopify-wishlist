@@ -84,8 +84,12 @@ reserved `$app` namespace as `list_<marketKey>`.
 
 Live Shopify docs (checked 21 Dec 2026) say this path works:
 
-- Liquid `customer` is the signed-in customer. When nobody is signed in,
-  `customer` is `nil`, so a guest page cannot read a customer metafield.
+- On ordinary storefront pages, the global Liquid `customer` is the
+  signed-in customer. When nobody is signed in on those pages,
+  `customer` is `nil`. Shopify also documents other customer references,
+  including checkout, order, and gift-card contexts. This finding does
+  not claim a blanket guest-access guarantee across every Liquid
+  context.
 - `customer.metafields` is a documented Liquid property.
 - Theme app extensions read app-owned metafields with the `$app` prefix,
   for example `customer.metafields["$app"].list_<marketKey>.value`. The
@@ -98,9 +102,10 @@ Live Shopify docs (checked 21 Dec 2026) say this path works:
   (Liquid does not need `public_read`), `access.customer_account = none`
   unless a later Customer Account API reader is added.
 
-NFR-SEC-04 stays intact on this path: Liquid exposes only the signed-in
-customer's own record. The design note's Liquid rendering path does not
-need to change.
+NFR-SEC-04 stays intact for the intended path: the theme app extension
+reads the global `customer` on ordinary storefront pages, so a signed-in
+shopper sees only their own record. The design note's Liquid rendering
+path does not need to change.
 
 The live Dawn render of a `$app` customer metafield is deferred to
 Brief #3 as its opening task, so it is not lost. The Admin API storage
@@ -138,17 +143,25 @@ Measured `extensions.cost.actualQueryCost` points:
 
 | Operation | Points | What the figure includes |
 |---|---|---|
-| First save, all-in | 28 | The load test's save window: first-time setup plus the core read and write |
+| First save, all-in | 28 | The load test's save window: definition lookup, definition create, settings read, list read, and write |
 | Steady-state save core | 13 | Customer list read 2 + metafield write 11 |
-| First-time setup on that save | 15 | 28 − 13. The setup calls on `addItem` are the list-definition lookup, definition create when the field is new, and the shop settings read |
+| Recurring save overhead | 15 | 28 − 13. On every `addItem`, the module also looks up the list definition and reads shop settings. Only definition create is one-off |
 | Removal | 13 | One removal |
-| Forced-retry save | 49 | `conflictForced: true`. This window also includes the conflicting write the test issues to force the retry |
+| Forced-retry save | 49 | This window also includes the competing write the test issues to force a retry |
 
 Restore rate: 200 points/second. The load test's implied sustained
 saves/second is `restoreRate /` all-in save cost: 200 / 28 ≈ 7.14.
-That rate uses the first save, including one-off setup. Using the
-steady-state core of 13 would be 200 / 13 ≈ 15.4 saves/second. Neither
+That rate uses the first measured save. 200 / 13 ≈ 15.4 counts only
+the list read and write. It is not end-to-end save throughput, because
+the definition lookup and settings read recur on every add. Neither
 figure is a pass mark.
+
+The run that produced these figures set `conflictForced` before the
+competing save, so the flag did not itself prove Shopify rejected a
+stale write. The load test now requires an empty customer/market list,
+cleans up only its own product IDs, and sets the conflict flag from an
+observed `STALE_OBJECT` rejection. Those stricter checks have not been
+re-run against the store.
 
 The earlier local failures, in order: the offline session had expired;
 then the token lacked `write_customers`; then the real blocker was
@@ -175,7 +188,10 @@ Brief #3 callers should populate:
 - `pr` — price when saved, as `{ amount, currency }`
 
 No product names, images, or current prices are stored (FR-MKT-04). `pr`
-is the price at save time, not a live price.
+is the price at save time, not a live price. `t` is stored as supplied.
+Newest-first reads and oldest-item removal compare that value as an
+instant, so `2026-01-02T00:30:00+02:00` is older than
+`2026-01-01T23:00:00Z`.
 
 ## D-009 — Duplicate Saved Items app
 

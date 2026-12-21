@@ -112,6 +112,10 @@ $env:SAVED_ITEMS_CUSTOMER_ID = "<dev-store test customer id>"
 npm run test:load
 ```
 
+Use a dedicated test customer whose market list is empty, and a saved-items
+limit of at least 2. The load test aborts before writing if that list
+already has items. It removes only its own test product IDs afterwards.
+
 The load test reads the offline Admin API token from `prisma/dev.sqlite`,
 Session id `offline_sfjr-wishlist-dev.myshopify.com`, written by
 `shopify app dev`. That access token expires after one hour, so re-open

@@ -132,14 +132,28 @@ export function fieldByteSize(value: string): number {
   return Buffer.byteLength(value, "utf8");
 }
 
+// D-008 stores `t` as supplied. Ordering compares the instant, so an
+// offset timestamp is not ranked by its text.
+function savedAtMs(value: string): number {
+  const ms = Date.parse(value);
+  if (Number.isNaN(ms)) {
+    throw new SavedItemsError(
+      `saved-items date ${value} is not a valid date/time`,
+    );
+  }
+  return ms;
+}
+
 function newestFirst(items: SavedItem[]): SavedItem[] {
-  return [...items].sort((left, right) => right.t.localeCompare(left.t));
+  return [...items].sort(
+    (left, right) => savedAtMs(right.t) - savedAtMs(left.t),
+  );
 }
 
 function oldestIndex(items: SavedItem[]): number {
   let index = 0;
   for (let i = 1; i < items.length; i += 1) {
-    if (items[i]!.t < items[index]!.t) {
+    if (savedAtMs(items[i]!.t) < savedAtMs(items[index]!.t)) {
       index = i;
     }
   }
