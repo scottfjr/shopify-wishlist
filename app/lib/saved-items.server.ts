@@ -6,18 +6,22 @@ export const LIST_NAMESPACE = "$app";
 export const FIELD_SIZE_GUARD_BYTES = 120 * 1024;
 export const MAX_WRITE_ATTEMPTS = 3;
 
-// Compact item shape named by Brief #2 / design note section 3.
-// `p` and `v` identify the product and variant. `t` is the saved date used
-// for newest-first reads and oldest-item removal. The other keys are stored
-// as supplied; this module does not interpret them.
+// Compact item shape from design note section 3 (D-008). The module stores
+// these keys as supplied. `p`/`v` identify the product and variant. `t` is
+// the saved date used for newest-first reads and oldest-item removal.
+export type SavedItemPrice = {
+  amount: string;
+  currency: string;
+};
+
 export type SavedItem = {
   p: string;
-  v: string;
+  v: string | null;
   t: string;
-  i: unknown;
-  s: unknown;
-  w: unknown;
-  pr: unknown;
+  i: string | null;
+  s: string;
+  w: string;
+  pr: SavedItemPrice | null;
 };
 
 export type AddItemResult = {

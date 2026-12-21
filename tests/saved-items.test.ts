@@ -35,8 +35,8 @@ function item(
     v: variant,
     t: savedAt,
     i: extras.i ?? null,
-    s: extras.s ?? variant,
-    w: extras.w ?? false,
+    s: extras.s ?? "storefront",
+    w: extras.w ?? "pdp",
     pr: extras.pr ?? null,
   };
 }
@@ -265,7 +265,7 @@ describe("saved items storage", () => {
   it("AC-5 a hidden unavailable item can be the one removed at the limit", async () => {
     const { admin, fields } = mockCustomerAdmin({ limit: 3 });
     seedList(fields, MARKET_A, [
-      item("OLD-HIDDEN", "M", "2026-01-01T00:00:00.000Z", { w: true }),
+      item("OLD-HIDDEN", "M", "2026-01-01T00:00:00.000Z", { w: "pdp" }),
       item("MID", "M", "2026-01-02T00:00:00.000Z"),
       item("NEWISH", "M", "2026-01-03T00:00:00.000Z"),
     ]);
@@ -278,7 +278,6 @@ describe("saved items storage", () => {
     );
 
     expect(result.removed?.p).toBe("OLD-HIDDEN");
-    expect(result.removed?.w).toBe(true);
     expect(result.list).toHaveLength(3);
   });
 
@@ -328,7 +327,7 @@ describe("saved items storage", () => {
     ) {
       existing.push(
         item(`P${existing.length}`, "M", "2026-01-01T00:00:00.000Z", {
-          pr: bulky,
+          pr: { amount: bulky, currency: "GBP" },
         }),
       );
     }
@@ -340,7 +339,9 @@ describe("saved items storage", () => {
         admin,
         CUSTOMER,
         MARKET_A,
-        item("NEW", "M", "2026-02-01T00:00:00.000Z", { pr: bulky }),
+        item("NEW", "M", "2026-02-01T00:00:00.000Z", {
+          pr: { amount: bulky, currency: "GBP" },
+        }),
       ),
     ).rejects.toThrow(/byte guard/);
 

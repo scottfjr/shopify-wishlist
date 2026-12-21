@@ -4,11 +4,15 @@
  *
  * Required environment (never commit values):
  *   SHOPIFY_SHOP_DOMAIN
- *   SHOPIFY_ADMIN_TOKEN
  *   SAVED_ITEMS_CUSTOMER_ID
  *   SAVED_ITEMS_MARKET_KEY
+ *
+ * The Admin API token is read from the local Prisma offline session
+ * written by `shopify app dev`. SHOPIFY_ADMIN_TOKEN is accepted only as
+ * a fallback when that session store is absent.
  */
 import { describe, expect, it } from "vitest";
+import prisma from "../app/db.server";
 import type { AdminGraphqlClient } from "../app/lib/admin";
 import {
   addItem,
@@ -38,8 +42,8 @@ function item(product: string, savedAt: string): SavedItem {
     v: "load-test-variant",
     t: savedAt,
     i: null,
-    s: null,
-    w: false,
+    s: "storefront",
+    w: "pdp",
     pr: null,
   };
 }
@@ -48,13 +52,31 @@ function sumCost(rows: CostSample[]): number {
   return rows.reduce((total, row) => total + row.actualQueryCost, 0);
 }
 
+async function adminTokenForShop(shop: string): Promise<string> {
+  if (process.env.SHOPIFY_ADMIN_TOKEN) {
+    return process.env.SHOPIFY_ADMIN_TOKEN;
+  }
+
+  const session = await prisma.session.findFirst({
+    where: { shop, isOnline: false },
+    orderBy: { id: "asc" },
+  });
+  if (!session?.accessToken) {
+    throw new Error(
+      `No offline Admin API session for ${shop} in the local Prisma session store. Run shopify app dev first; do not paste a token.`,
+    );
+  }
+  return session.accessToken;
+}
+
 describe("AC-11 saved items load test", () => {
   it("AC-11 records points cost per save, removal, and a forced retry", async () => {
     const shop = requiredEnv("SHOPIFY_SHOP_DOMAIN");
-    const token = requiredEnv("SHOPIFY_ADMIN_TOKEN");
     const customerId = requiredEnv("SAVED_ITEMS_CUSTOMER_ID");
     const marketKey = requiredEnv("SAVED_ITEMS_MARKET_KEY");
     const samples: CostSample[] = [];
+    try {
+    const token = await adminTokenForShop(shop);
 
     const admin: AdminGraphqlClient = {
       async graphql(query, options) {
@@ -165,5 +187,8 @@ describe("AC-11 saved items load test", () => {
     expect(saveCost).toBeGreaterThan(0);
     expect(sumCost(removeSamples)).toBeGreaterThan(0);
     expect(sumCost(retrySamples)).toBeGreaterThan(saveCost);
+    } finally {
+      await prisma.$disconnect();
+    }
   }, 60_000);
 });

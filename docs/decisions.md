@@ -72,8 +72,8 @@ is the first item on the pre-production checklist in SETUP.md.
 ## D-005 — `$app` customer metafields are readable in storefront Liquid
 
 Date: 21 Dec 2026
-Status: documented from live Shopify docs; live storefront render still
-needs a signed-in customer on the development store
+Status: accepted (Muse, 21 Dec 2026). Rendering path stands. Live Dawn
+render check deferred to Brief #3 as its opening task.
 
 Brief #2 asked for this finding as D-004. That ID is already the Brief #1
 ping route, so the namespace/read-path finding is D-005.
@@ -102,10 +102,9 @@ NFR-SEC-04 stays intact on this path: Liquid exposes only the signed-in
 customer's own record. The design note's Liquid rendering path does not
 need to change.
 
-This cloud environment has no Shopify CLI session and SETUP.md still has
-no confirmed `*.myshopify.com` address, so a live Dawn page render of a
-`$app` customer metafield has not been executed here. The Admin API
-storage module does not depend on that render.
+The live Dawn render of a `$app` customer metafield is deferred to
+Brief #3 as its opening task, so it is not lost. The Admin API storage
+module does not depend on that render.
 
 ## D-006 — Customer Admin API scopes for the storage layer
 
@@ -123,8 +122,37 @@ before Admin API reads of customer data succeed.
 Date: 21 Dec 2026
 Status: not measured yet
 
-The load test is `npm run test:load`. It needs the confirmed development
-store domain, an Admin API token, a customer ID, and a market key. This
-cloud environment has none of those, and SETUP.md still has no confirmed
-`*.myshopify.com` address. No points figures are recorded here until that
+The load test is `npm run test:load`. Inputs:
+
+- shop domain: `sfjr-wishlist-dev.myshopify.com`
+- market key: UK `acb9f40e6001`
+- Admin API token: the offline session in the local Prisma session store
+  written by `shopify app dev`, not a pasted token
+- customer ID: a development-store test customer, supplied at run time
+
+This cloud environment has no `prisma/dev.sqlite` session store, no
+`.env`, and no Shopify CLI login, so it cannot draw that session. Scott
+can run `npm run test:load` in the local dev terminal once a test
+customer ID is available. No points figures are recorded here until that
 run happens. There is no pass threshold (OQ-5).
+
+## D-008 — Saved-item field semantics
+
+Date: 21 Dec 2026
+Status: recorded from Technical Design Note section 3
+
+Each saved item is the compact object `{ p, v, t, i, s, w, pr }`. The
+storage module persists these keys as supplied and does not rewrite them.
+Brief #3 callers should populate:
+
+- `p` — product ID
+- `v` — variant ID, or `null`
+- `t` — date/time saved
+- `i` — date/time imported (imports only)
+- `s` — source: `storefront` or `import`
+- `w` — where saved: `pdp`, `plp`, `search`, `quickview`, `carousel`,
+  `bag`, or `saved-page`
+- `pr` — price when saved, as `{ amount, currency }`
+
+No product names, images, or current prices are stored (FR-MKT-04). `pr`
+is the price at save time, not a live price.
