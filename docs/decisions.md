@@ -239,3 +239,29 @@ primary market. Query cost is calculated per field and is not published
 as a fixed point value, so the extra cost on every save is unmeasured.
 A client-supplied price is untrusted. `pr` stays `null` until a later
 brief can add the scope, map market to country, and measure the lookup.
+
+## D-012 — Proxy features must be verified through the storefront proxy
+
+Date: 21 Dec 2026
+Status: recorded after the Brief #3 live 404
+
+Live AC-1 and AC-10 were blocked because
+`https://sfjr-wishlist-dev.myshopify.com/apps/saved-items/seed` returned
+404. The Brief #1 ping route was only ever exercised by calling the app
+route directly, so a missing storefront proxy stayed invisible.
+
+The committed `shopify.app.toml` has declared `[app_proxy]` since Brief
+#1: `url = "/apps/saved-items"`, `prefix = "apps"`, `subpath =
+"saved-items"`. Current Shopify docs say `shopify app config link` pulls
+dashboard configuration and overwrites the local file. A dashboard app
+with no proxy can therefore drop the section from the file the CLI
+actually runs. `shopify app dev` applies `shopify.app.toml` to the
+chosen development store; a production release is not required for that
+dev store. Prefix and subpath changes on an already installed store may
+still need the store admin App Proxy setting, or a reinstall.
+
+Proxy-dependent features must be verified through
+`https://<shop>/apps/saved-items/...` on the storefront, not only by
+direct route tests. `tests/app-proxy-config.test.ts` asserts the
+`[app_proxy]` section and that ping, seed, save, and remove hang off
+that route root.

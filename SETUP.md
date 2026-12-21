@@ -72,8 +72,12 @@ npx shopify app dev
 ```
 
 `shopify app config link` asks you to log in and pick or create the
-Partner app. `shopify app dev` then tunnels the app, installs it on the
-chosen development store, and writes local credentials into `.env`.
+Partner app. That command pulls dashboard configuration and can
+overwrite `shopify.app.toml`. Confirm the local file still contains
+`[app_proxy]` with `url = "/apps/saved-items"`, `prefix = "apps"`, and
+`subpath = "saved-items"` before starting the app. `shopify app dev`
+then tunnels the app, installs it on the chosen development store, and
+writes local credentials into `.env`.
 
 After the app is installed:
 
@@ -83,7 +87,12 @@ After the app is installed:
 3. Optional ping check, while `shopify app dev` is running: open
    `https://sfjr-wishlist-dev.myshopify.com/apps/saved-items/ping` while
    signed in as a customer. The JSON names the Shopify-supplied customer
-   ID. This route is development-only.
+   ID. This route is development-only. Open it on the storefront, not
+   the app tunnel URL: a direct route check does not prove the proxy.
+   If the storefront path 404s, confirm `[app_proxy]` is still in the
+   local config the CLI is using, then restart `shopify app dev`. If it
+   still 404s, set the App Proxy URL in the store admin to
+   `/apps/saved-items`, or uninstall and reinstall the app.
 4. Dev-only seed, while `shopify app dev` is running: open
    `https://sfjr-wishlist-dev.myshopify.com/apps/saved-items/seed?customerId=<id>&productId=<id>&variantId=<id>&marketKey=<key>`.
    Only this app can write its `$app` customer metafields. For the UK

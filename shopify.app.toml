@@ -11,6 +11,9 @@ embedded = true
 # metafield reads and writes for the storage layer.
 scopes = "write_app_proxy,read_markets,read_market_metafields,write_market_metafields,write_metaobjects,write_metaobject_definitions,write_customers"
 
+# Storefront /apps/saved-items/* is proxied to this app at /apps/saved-items/*.
+# shopify app config link pulls dashboard config and can drop this section;
+# restore it before shopify app dev. See docs/decisions.md D-012.
 [app_proxy]
 url = "/apps/saved-items"
 prefix = "apps"
