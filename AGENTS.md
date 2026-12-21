@@ -28,8 +28,10 @@ or sign one into the store without Scott's explicit approval; the
 Dev MCP docs/validation route needs no store sign-in.
 
 How to run: `npm install`, `npx prisma generate`, `npx prisma migrate deploy`,
-`npx shopify app config link`, then `npx shopify app dev` against the
-development store. Exact steps are in SETUP.md.
+`npx shopify app config link`, restore/check `[app_proxy]` in the linked
+`shopify.app.toml`, `npx shopify app deploy`, link again to confirm the
+proxy survived the round-trip, then `npx shopify app dev` against the
+development store. Exact steps are in SETUP.md and D-012.
 
 How to test: `npm test` (Vitest), `npm run typecheck`, `npm run lint`,
 `npm run theme:check`. Playwright smoke: set `PLAYWRIGHT_PRODUCT_URL` and

@@ -68,14 +68,21 @@ npm install
 npx prisma generate
 npx prisma migrate deploy
 npx shopify app config link
+# Restore/check [app_proxy] in the linked shopify.app.toml if link dropped it:
+#   url = "https://example.com/apps/saved-items"
+#   prefix = "apps"
+#   subpath = "saved-items"
+npx shopify app deploy
+npx shopify app config link
+# Confirm the pulled file still contains [app_proxy], then:
 npx shopify app dev
 ```
 
 `shopify app config link` asks you to log in and pick or create the
 Partner app. The committed file leaves `client_id` empty, so link runs
 first and fills it. Link pulls dashboard configuration over the local
-file and can drop `[app_proxy]`. After link, restore `[app_proxy]` if it
-is missing:
+file and can drop `[app_proxy]`. After the first link, restore
+`[app_proxy]` if it is missing:
 
 ```toml
 [app_proxy]
@@ -86,11 +93,11 @@ subpath = "saved-items"
 
 Then deploy. The deploy diff showing `+ app_proxy (new)` is the first
 checkpoint. Link again and confirm the pulled file still contains
-`[app_proxy]`. The Dev Dashboard has no proxy configuration UI, and this
-CLI has no config push command, so deploy is the only upload path. See
-`docs/decisions.md` D-012. `shopify app dev` then tunnels the app,
-installs it on the chosen development store, and writes local
-credentials into `.env`.
+`[app_proxy]` before `shopify app dev`. The Dev Dashboard has no proxy
+configuration UI, and this CLI has no config push command, so deploy is
+the only upload path. See `docs/decisions.md` D-012. `shopify app dev`
+then tunnels the app, installs it on the chosen development store, and
+writes local credentials into `.env`.
 
 After the app is installed:
 
@@ -106,8 +113,11 @@ After the app is installed:
    no proxy. Follow the D-012 link, restore, deploy, and round-trip
    steps above. Prefix and subpath changes on an already installed
    store may still need a reinstall.
-4. Dev-only seed, while `shopify app dev` is running: open
-   `https://sfjr-wishlist-dev.myshopify.com/apps/saved-items/seed?customerId=<id>&productId=<id>&variantId=<id>&marketKey=<key>`.
+4. Dev-only seed, while `shopify app dev` is running: sign in as the
+   storefront customer, open
+   `https://sfjr-wishlist-dev.myshopify.com/apps/saved-items/seed`, and
+   submit the form for that signed-in customer. GET only shows the form;
+   POST writes. Guest access and a mismatched `customerId` are refused.
    Only this app can write its `$app` customer metafields. Current
    market keys, after the reinstall during the proxy diagnosis: UK
    `640264ab53e5`, Canada `06187462b814`. The route is

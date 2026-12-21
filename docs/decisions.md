@@ -239,15 +239,20 @@ either app from this repository or from an agent session.
 ## D-010 — Dev-only seed route
 
 Date: 21 Dec 2026
-Status: implemented
+Status: implemented; hardened after Codex review 6448904338
 
-`/apps/saved-items/seed` verifies the Shopify proxy signature and calls
-`addItem` for a caller-supplied customer ID, product, optional variant,
-and market key. Admin GraphiQL cannot write this app's `$app` namespace,
-so the route exists to seed a list on a customer who can sign in on the
-storefront. The route responds only when `NODE_ENV` is exactly
-`development`. Removing it is on the pre-production checklist in
-SETUP.md.
+`/apps/saved-items/seed` verifies the Shopify proxy signature. GET serves
+a minimal HTML form and does not write. POST calls `addItem` only for the
+customer in Shopify's signed `logged_in_customer_id`. An empty signed
+customer ID is refused. A supplied `customerId` that does not match the
+signed value is refused. Shopify also signs guest proxy requests, so the
+route must not accept an arbitrary customer ID from the storefront.
+
+Admin GraphiQL cannot write this app's `$app` namespace, so the route
+exists to seed a list after the shopper signs in on the storefront. The
+route module is registered only when `NODE_ENV` is exactly `development`
+(`app/routes.ts` ignores the file otherwise). Removing it is on the
+pre-production checklist in SETUP.md.
 
 ## D-011 — Price-when-saved stays unset
 

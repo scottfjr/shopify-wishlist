@@ -229,6 +229,26 @@ export async function handleRemoveRequest(
   }
 }
 
+function seedFormHtml(query: string): string {
+  return `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Saved items seed</title>
+  </head>
+  <body>
+    <h1>Seed the signed-in customer</h1>
+    <p>Writes only for the customer Shopify signed on this proxy request.</p>
+    <form method="post" action="?${query}">
+      <label>productId <input name="productId" required /></label>
+      <label>variantId <input name="variantId" /></label>
+      <label>marketKey <input name="marketKey" required /></label>
+      <button type="submit">Seed</button>
+    </form>
+  </body>
+</html>`;
+}
+
 export async function handleSeedRequest(
   request: Request,
   clientSecret: string | undefined,
@@ -243,28 +263,38 @@ export async function handleSeedRequest(
   if (!verified.ok) {
     return jsonError(verified.status, "unauthorized");
   }
+  if (!verified.loggedInCustomerId) {
+    return jsonError(401, "unauthorized");
+  }
 
-  const url = new URL(request.url);
-  const body = request.method === "GET" || request.method === "HEAD"
-    ? {
-        customerId: url.searchParams.get("customerId"),
-        productId: url.searchParams.get("productId"),
-        variantId: url.searchParams.get("variantId"),
-        marketKey: url.searchParams.get("marketKey"),
-      }
-    : await readBody(request);
+  if (request.method === "GET" || request.method === "HEAD") {
+    return new Response(seedFormHtml(queryStringFrom(request)), {
+      status: 200,
+      headers: { "content-type": "text/html; charset=utf-8" },
+    });
+  }
 
-  const customerId = String(body.customerId ?? "");
+  if (request.method !== "POST") {
+    return jsonError(405, "method_not_allowed");
+  }
+
+  const body = await readBody(request);
+  const suppliedCustomerId = body.customerId;
+  if (
+    suppliedCustomerId != null &&
+    String(suppliedCustomerId) !== "" &&
+    String(suppliedCustomerId) !== verified.loggedInCustomerId
+  ) {
+    return jsonError(401, "unauthorized");
+  }
+
   const marketKey = body.marketKey;
   const productId = String(body.productId ?? "");
   const variantRaw = body.variantId;
   const variantId =
-    variantRaw == null || variantRaw === ""
-      ? null
-      : String(variantRaw);
+    variantRaw == null || variantRaw === "" ? null : String(variantRaw);
 
   if (
-    !isShopifyResourceId(customerId) ||
     !isMarketKey(marketKey) ||
     !isShopifyResourceId(productId) ||
     (variantId !== null && !isShopifyResourceId(variantId))
@@ -276,12 +306,12 @@ export async function handleSeedRequest(
     const admin = await getAdmin(verified.shop);
     const result = await addItem(
       admin,
-      customerId,
+      verified.loggedInCustomerId,
       marketKey,
       storefrontItem(productId, variantId),
     );
     return Response.json({
-      customerId,
+      customerId: verified.loggedInCustomerId,
       marketKey,
       items: idsOnly(result.list),
       count: result.list.length,

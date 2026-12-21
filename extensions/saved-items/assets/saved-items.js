@@ -34,10 +34,14 @@
     return index;
   }
 
+  function variantKey(value) {
+    return value == null || value === "" ? null : String(value);
+  }
+
   function copyItem(item) {
     return {
       p: String(item.p),
-      v: item.v == null || item.v === "" ? null : String(item.v),
+      v: variantKey(item.v),
       t: item.t,
       i: item.i == null ? null : item.i,
       s: item.s || "storefront",
@@ -111,13 +115,19 @@
 
   function idsOnly(items) {
     return items.map(function (item) {
-      return { p: String(item.p), v: item.v == null ? null : String(item.v) };
+      return { p: String(item.p), v: variantKey(item.v) };
     });
   }
 
-  function isSaved(items, productId) {
+  function isSaved(items, productId, variantId) {
+    var wanted = variantKey(variantId);
     for (var i = 0; i < items.length; i += 1) {
-      if (String(items[i].p) === String(productId)) return true;
+      if (
+        String(items[i].p) === String(productId) &&
+        variantKey(items[i].v) === wanted
+      ) {
+        return true;
+      }
     }
     return false;
   }
@@ -130,6 +140,23 @@
     return Boolean(signedIn);
   }
 
+  function productForm(block) {
+    if (!block || !block.closest) return null;
+    var form = block.closest("form");
+    if (form) return form;
+    var scope =
+      block.closest(
+        ".shopify-section, .shopify-block, product-info, .product, [data-section-id]",
+      ) || block.parentElement;
+    return scope && scope.querySelector ? scope.querySelector("form") : null;
+  }
+
+  function labelRoot(block) {
+    var template = block.querySelector("[data-saved-items-labels]");
+    if (!template) return null;
+    return template.content || template;
+  }
+
   var api = {
     storageKey: storageKey,
     normaliseSavedAt: normaliseSavedAt,
@@ -138,8 +165,11 @@
     removeGuestItem: removeGuestItem,
     idsOnly: idsOnly,
     isSaved: isSaved,
+    variantKey: variantKey,
     confirmOrRevert: confirmOrRevert,
     shouldContactProxy: shouldContactProxy,
+    productForm: productForm,
+    labelRoot: labelRoot,
   };
 
   if (typeof module === "object" && module.exports) {

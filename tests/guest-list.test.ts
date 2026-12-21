@@ -21,7 +21,11 @@ const SavedItems = require("../extensions/saved-items/assets/saved-items.js") as
   ) => Array<{ p: string; v: string | null }>;
   shouldContactProxy: (signedIn: boolean) => boolean;
   confirmOrRevert: (previousSaved: boolean, succeeded: boolean) => boolean;
-  isSaved: (items: Array<{ p: string }>, productId: string) => boolean;
+  isSaved: (
+    items: Array<{ p: string; v?: string | null }>,
+    productId: string,
+    variantId?: string | null,
+  ) => boolean;
 };
 
 type StorageLike = {
@@ -74,9 +78,13 @@ describe("AC-13 guest state is per market", () => {
       250,
       storage,
     );
-    expect(SavedItems.isSaved(SavedItems.readGuestList("acb9f40e6001", storage), "111")).toBe(
-      true,
-    );
+    expect(
+      SavedItems.isSaved(
+        SavedItems.readGuestList("acb9f40e6001", storage),
+        "111",
+        null,
+      ),
+    ).toBe(true);
     SavedItems.removeGuestItem("acb9f40e6001", "111", storage);
     expect(SavedItems.readGuestList("acb9f40e6001", storage)).toEqual([]);
     expect(storage.data["saved_items_other"]).toBeUndefined();
@@ -126,6 +134,44 @@ describe("AC-14 guest list rules", () => {
     );
     expect(limited.removed).toMatchObject({ p: "2" });
     expect(limited.list.map((item) => item.p).sort()).toEqual(["1", "3"]);
+  });
+});
+
+describe("AC-3 and AC-5 variant identity", () => {
+  it("treats a different selected variant as unsaved until it is written", () => {
+    const storage = memoryStorage();
+    SavedItems.addGuestItem(
+      "m1",
+      { p: "11", v: "22", t: "2026-12-21T10:00:00.000Z" },
+      250,
+      storage,
+    );
+    const items = SavedItems.readGuestList("m1", storage);
+    expect(SavedItems.isSaved(items, "11", "22")).toBe(true);
+    expect(SavedItems.isSaved(items, "11", "33")).toBe(false);
+
+    const updated = SavedItems.addGuestItem(
+      "m1",
+      { p: "11", v: "33", t: "2026-12-21T11:00:00.000Z" },
+      250,
+      storage,
+    );
+    expect(updated.list).toHaveLength(1);
+    expect(updated.list[0]).toMatchObject({ p: "11", v: "33" });
+    expect(
+      SavedItems.isSaved(
+        updated.list as Array<{ p: string; v?: string | null }>,
+        "11",
+        "33",
+      ),
+    ).toBe(true);
+    expect(
+      SavedItems.isSaved(
+        updated.list as Array<{ p: string; v?: string | null }>,
+        "11",
+        "22",
+      ),
+    ).toBe(false);
   });
 });
 

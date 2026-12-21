@@ -167,4 +167,35 @@ describe("Liquid state block", () => {
     expect(state.count).toBe(0);
     expect(JSON.stringify(state)).not.toContain("111");
   });
+
+  it.each([51, 250, 500])(
+    "renders all %s IDs past Liquid's 50-iteration limit, including the last",
+    async (count) => {
+      const embedSource = readFileSync(
+        join(root, "extensions/saved-items/blocks/saved-items-embed.liquid"),
+        "utf8",
+      );
+      expect(embedSource).toMatch(/offset:\s*chunk_offset/);
+      expect(embedSource).toMatch(/limit:\s*50/);
+
+      const engine = createEngine();
+      const items = Array.from({ length: count }, (_, index) => ({
+        p: String(index + 1),
+        v: index === count - 1 ? "last-variant" : null,
+      }));
+      const html = await engine.parseAndRender(
+        stripSchema(embedSource),
+        storefrontContext("acb9f40e6001", {
+          lists: { list_acb9f40e6001: items },
+        }),
+      );
+      const state = readState(html);
+      expect(state.count).toBe(count);
+      expect(state.items).toHaveLength(count);
+      expect((state.items as Array<{ p: string; v: string | null }>).at(-1)).toEqual({
+        p: String(count),
+        v: "last-variant",
+      });
+    },
+  );
 });

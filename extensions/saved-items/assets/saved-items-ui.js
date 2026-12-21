@@ -2,6 +2,8 @@
   var api = root.SavedItems;
   if (!api || typeof document === "undefined") return;
 
+  var pendingByProduct = Object.create(null);
+
   function readState() {
     var node = document.querySelector("[data-saved-items-state]");
     if (!node || !node.textContent) return null;
@@ -39,7 +41,8 @@
 
   function selectedVariantId(block) {
     var selector = block.getAttribute("data-variant-input-selector") || '[name="id"]';
-    var input = document.querySelector(selector);
+    var form = api.productForm(block);
+    var input = form ? form.querySelector(selector) : null;
     if (input && "value" in input && input.value) {
       var fromForm = String(input.value);
       if (block.getAttribute("data-variant-touched") === "true") return fromForm;
@@ -51,9 +54,9 @@
   function setControlState(block, saved, strings) {
     var button = block.querySelector("[data-saved-items-toggle]");
     var label = block.querySelector("[data-saved-items-label]");
-    var labels = block.querySelector("[data-saved-items-labels]");
     if (!button || !label) return;
     button.setAttribute("aria-pressed", saved ? "true" : "false");
+    var labels = api.labelRoot(block);
     var saveLabel = labels && labels.querySelector("[data-label-save]");
     var savedLabel = labels && labels.querySelector("[data-label-saved]");
     label.textContent = saved
@@ -77,13 +80,20 @@
     status.textContent = message;
   }
 
+  function renderBlock(block, state, storage) {
+    var productId = block.getAttribute("data-product-id");
+    var variantId = selectedVariantId(block);
+    setControlState(
+      block,
+      api.isSaved(currentItems(state, storage), productId, variantId),
+      state.strings || {},
+    );
+  }
+
   function renderAll(state, storage) {
-    var items = currentItems(state, storage);
     var blocks = document.querySelectorAll("[data-saved-items-block]");
     for (var i = 0; i < blocks.length; i += 1) {
-      var block = blocks[i];
-      var productId = block.getAttribute("data-product-id");
-      setControlState(block, api.isSaved(items, productId), state.strings || {});
+      renderBlock(blocks[i], state, storage);
     }
   }
 
@@ -101,6 +111,17 @@
     });
   }
 
+  function setPending(block, productId, pending) {
+    var button = block.querySelector("[data-saved-items-toggle]");
+    if (pending) {
+      pendingByProduct[productId] = true;
+      if (button) button.disabled = true;
+    } else {
+      delete pendingByProduct[productId];
+      if (button) button.disabled = false;
+    }
+  }
+
   function bind() {
     var state = readState();
     if (!state) return;
@@ -110,17 +131,23 @@
 
     document.addEventListener("change", function (event) {
       var target = event.target;
-      if (!target || !target.getAttribute) return;
+      if (!target || !target.matches) return;
       var blocks = document.querySelectorAll("[data-saved-items-block]");
       for (var i = 0; i < blocks.length; i += 1) {
+        var block = blocks[i];
+        var form = api.productForm(block);
         var selector =
-          blocks[i].getAttribute("data-variant-input-selector") || '[name="id"]';
-        if (target.matches && target.matches(selector)) {
-          blocks[i].setAttribute("data-variant-touched", "true");
-          if (target.value) {
-            blocks[i].setAttribute("data-variant-id", String(target.value));
-          }
+          block.getAttribute("data-variant-input-selector") || '[name="id"]';
+        if (!form || !form.contains(target) || !target.matches(selector)) {
+          continue;
         }
+        block.setAttribute("data-variant-touched", "true");
+        if (target.value) {
+          block.setAttribute("data-variant-id", String(target.value));
+        } else {
+          block.removeAttribute("data-variant-id");
+        }
+        renderBlock(block, state, storage);
       }
     });
 
@@ -134,13 +161,33 @@
       if (!block || !state.savingAvailable || !state.marketKey) return;
 
       var productId = block.getAttribute("data-product-id");
+      if (pendingByProduct[productId]) return;
+
       var variantId = selectedVariantId(block);
       var items = currentItems(state, storage);
-      var previousSaved = api.isSaved(items, productId);
+      var previousSaved = api.isSaved(items, productId, variantId);
       var optimisticSaved = !previousSaved;
+      var requestId = String(Date.now()) + ":" + String(Math.random());
 
+      setPending(block, productId, true);
+      block.setAttribute("data-pending-request", requestId);
       setControlState(block, optimisticSaved, strings);
       showStatus(block, "");
+
+      function settle(fn) {
+        return function () {
+          var stillMine =
+            block.getAttribute("data-pending-request") === requestId;
+          try {
+            if (stillMine) fn.apply(null, arguments);
+          } finally {
+            if (stillMine) {
+              block.removeAttribute("data-pending-request");
+              setPending(block, productId, false);
+            }
+          }
+        };
+      }
 
       if (!api.shouldContactProxy(state.signedIn)) {
         try {
@@ -179,6 +226,8 @@
           showStatus(block, strings.failed);
           announce(strings.failed);
         }
+        block.removeAttribute("data-pending-request");
+        setPending(block, productId, false);
         return;
       }
 
@@ -190,28 +239,48 @@
       };
       var path = previousSaved ? "/remove" : "/save";
       postProxy(state, path, payload)
-        .then(function (result) {
-          state.items = result.items || [];
-          state.count = result.count || 0;
-          var confirmedSaved = api.isSaved(state.items, productId);
-          setControlState(block, confirmedSaved, strings);
-          if (result.removed) {
-            var message = interpolate(strings.removedOldest, result.removed.p);
-            showStatus(block, message);
-            announce(message);
-          } else {
-            announce(
-              confirmedSaved ? strings.savedAnnounce : strings.removedAnnounce,
+        .then(
+          settle(function (result) {
+            state.items = result.items || [];
+            state.count = result.count || 0;
+            var confirmedSaved = api.isSaved(
+              state.items,
+              productId,
+              variantId,
             );
-          }
-        })
-        .catch(function () {
-          setControlState(block, api.confirmOrRevert(previousSaved, false), strings);
-          showStatus(block, strings.failed);
-          announce(strings.failed);
-        });
+            setControlState(block, confirmedSaved, strings);
+            if (result.removed) {
+              var message = interpolate(strings.removedOldest, result.removed.p);
+              showStatus(block, message);
+              announce(message);
+            } else {
+              announce(
+                confirmedSaved
+                  ? strings.savedAnnounce
+                  : strings.removedAnnounce,
+              );
+            }
+          }),
+        )
+        .catch(
+          settle(function () {
+            setControlState(
+              block,
+              api.confirmOrRevert(previousSaved, false),
+              strings,
+            );
+            showStatus(block, strings.failed);
+            announce(strings.failed);
+          }),
+        );
     });
   }
+
+  root.SavedItemsUI = {
+    bind: bind,
+    selectedVariantId: selectedVariantId,
+    renderAll: renderAll,
+  };
 
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", bind);

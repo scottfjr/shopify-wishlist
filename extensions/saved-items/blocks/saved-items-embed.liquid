@@ -21,6 +21,12 @@
   if signed_in and resolution_failed == false
     assign saved_list = customer.metafields["$app"][list_key].value
   endif
+
+  comment
+    Shopify Liquid for-loops stop at 50 iterations. The launch limit is 250
+    and the system maximum is 500, so emit IDs in 50-item chunks.
+  endcomment
+  assign item_offsets = "0,50,100,150,200,250,300,350,400,450" | split: ","
 -%}
 <div id="saved-items-state" data-saved-items-embed hidden>
   <script type="application/json" data-saved-items-state>
@@ -29,8 +35,14 @@
       "signedIn": {% if signed_in %}true{% else %}false{% endif %},
       "items": [
         {%- if signed_in and saved_list != blank -%}
-          {%- for item in saved_list -%}
-            {"p":{{ item.p | json }},"v":{% if item.v == blank %}null{% else %}{{ item.v | json }}{% endif %}}{%- unless forloop.last -%},{%- endunless -%}
+          {%- assign needs_comma = false -%}
+          {%- for offset_s in item_offsets -%}
+            {%- assign chunk_offset = offset_s | plus: 0 -%}
+            {%- for item in saved_list offset: chunk_offset limit: 50 -%}
+              {%- if needs_comma -%},{%- endif -%}
+              {"p":{{ item.p | json }},"v":{% if item.v == blank %}null{% else %}{{ item.v | json }}{% endif %}}
+              {%- assign needs_comma = true -%}
+            {%- endfor -%}
           {%- endfor -%}
         {%- endif -%}
       ],

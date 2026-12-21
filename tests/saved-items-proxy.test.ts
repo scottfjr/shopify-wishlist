@@ -54,43 +54,81 @@ async function getAdmin() {
   };
 }
 
-describe("AC-8 proxy writes act only for the signed customer", () => {
-  it("AC-8 refuses a save with an invalid signature", async () => {
-    const query = signedQuery().replace(/signature=[0-9a-f]+/, "signature=deadbeef");
-    const request = new Request(
-      `https://app.example/apps/saved-items/save?${query}`,
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          marketKey: "acb9f40e6001",
-          productId: "111",
-          variantId: "222",
-        }),
-      },
-    );
-    const response = await handleSaveRequest(request, SECRET, getAdmin, NOW);
-    expect(response.status).toBe(401);
-    expect(addItemMock).not.toHaveBeenCalled();
-  });
+const WRITE_CASES = [
+  {
+    name: "save",
+    handle: handleSaveRequest,
+    mock: addItemMock,
+    path: "save",
+  },
+  {
+    name: "remove",
+    handle: handleRemoveRequest,
+    mock: removeItemMock,
+    path: "remove",
+  },
+] as const;
 
-  it("AC-8 refuses a save with a stale timestamp", async () => {
-    const query = signedQuery({ timestamp: String(NOW - 91) });
-    const request = new Request(
-      `https://app.example/apps/saved-items/save?${query}`,
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          marketKey: "acb9f40e6001",
-          productId: "111",
-        }),
-      },
-    );
-    const response = await handleSaveRequest(request, SECRET, getAdmin, NOW);
-    expect(response.status).toBe(401);
-    expect(addItemMock).not.toHaveBeenCalled();
-  });
+describe("AC-8 proxy writes act only for the signed customer", () => {
+  for (const write of WRITE_CASES) {
+    it(`AC-8 refuses a ${write.name} with a wrong full-length signature`, async () => {
+      const query = signedQuery({}, "a-different-test-secret");
+      const signature = new URLSearchParams(query).get("signature");
+      expect(signature).toMatch(/^[0-9a-f]{64}$/);
+      const request = new Request(
+        `https://app.example/apps/saved-items/${write.path}?${query}`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            marketKey: "acb9f40e6001",
+            productId: "111",
+            variantId: "222",
+          }),
+        },
+      );
+      const response = await write.handle(request, SECRET, getAdmin, NOW);
+      expect(response.status).toBe(401);
+      expect(write.mock).not.toHaveBeenCalled();
+    });
+
+    it(`AC-8 refuses a ${write.name} with a valid 91-second-old timestamp`, async () => {
+      const query = signedQuery({ timestamp: String(NOW - 91) });
+      const request = new Request(
+        `https://app.example/apps/saved-items/${write.path}?${query}`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            marketKey: "acb9f40e6001",
+            productId: "111",
+          }),
+        },
+      );
+      const response = await write.handle(request, SECRET, getAdmin, NOW);
+      expect(response.status).toBe(401);
+      expect(write.mock).not.toHaveBeenCalled();
+    });
+
+    it(`AC-8 refuses a signed guest ${write.name} that supplies a body customer ID`, async () => {
+      const query = signedQuery({ logged_in_customer_id: "" });
+      const request = new Request(
+        `https://app.example/apps/saved-items/${write.path}?${query}`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            marketKey: "acb9f40e6001",
+            productId: "111",
+            customerId: "999",
+          }),
+        },
+      );
+      const response = await write.handle(request, SECRET, getAdmin, NOW);
+      expect(response.status).toBe(401);
+      expect(write.mock).not.toHaveBeenCalled();
+    });
+  }
 
   it("AC-8 ignores a body customer ID and writes only for the signed customer", async () => {
     addItemMock.mockResolvedValue({
@@ -216,7 +254,60 @@ describe("dev-only seed route", () => {
     expect(isDevPingEnabled("development")).toBe(true);
   });
 
-  it("seeds the requested customer through addItem", async () => {
+  it("GET serves a form and does not write", async () => {
+    const query = signedQuery({ logged_in_customer_id: "42" });
+    const request = new Request(
+      `https://app.example/apps/saved-items/seed?${query}`,
+    );
+    const response = await handleSeedRequest(request, SECRET, getAdmin, NOW);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toContain("text/html");
+    expect(await response.text()).toContain("method=\"post\"");
+    expect(addItemMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects a guest seed even when a customerId is supplied", async () => {
+    const query = signedQuery({
+      logged_in_customer_id: "",
+    });
+    const request = new Request(
+      `https://app.example/apps/saved-items/seed?${query}`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          customerId: "31553071677779",
+          productId: "111",
+          variantId: "222",
+          marketKey: "acb9f40e6001",
+        }),
+      },
+    );
+    const response = await handleSeedRequest(request, SECRET, getAdmin, NOW);
+    expect(response.status).toBe(401);
+    expect(addItemMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects a customerId that does not match the signed customer", async () => {
+    const query = signedQuery({ logged_in_customer_id: "42" });
+    const request = new Request(
+      `https://app.example/apps/saved-items/seed?${query}`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          customerId: "999",
+          productId: "111",
+          marketKey: "acb9f40e6001",
+        }),
+      },
+    );
+    const response = await handleSeedRequest(request, SECRET, getAdmin, NOW);
+    expect(response.status).toBe(401);
+    expect(addItemMock).not.toHaveBeenCalled();
+  });
+
+  it("seeds only the signed-in customer through addItem", async () => {
     addItemMock.mockResolvedValue({
       list: [
         {
@@ -231,21 +322,24 @@ describe("dev-only seed route", () => {
       ],
       removed: null,
     });
-    const query = signedQuery({
-      customerId: "31553071677779",
-      productId: "111",
-      variantId: "222",
-      marketKey: "acb9f40e6001",
-      logged_in_customer_id: "",
-    });
+    const query = signedQuery({ logged_in_customer_id: "42" });
     const request = new Request(
       `https://app.example/apps/saved-items/seed?${query}`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          productId: "111",
+          variantId: "222",
+          marketKey: "acb9f40e6001",
+        }),
+      },
     );
     const response = await handleSeedRequest(request, SECRET, getAdmin, NOW);
     expect(response.status).toBe(200);
     expect(addItemMock).toHaveBeenCalledWith(
       expect.anything(),
-      "31553071677779",
+      "42",
       "acb9f40e6001",
       expect.objectContaining({ p: "111", v: "222", pr: null }),
     );
