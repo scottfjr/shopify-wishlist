@@ -68,3 +68,63 @@ timestamps older than 90 seconds, and returns `logged_in_customer_id`.
 The route responds only when `NODE_ENV` is exactly `development`. Staging,
 an unset value, and every other environment leave it disabled. Removing it
 is the first item on the pre-production checklist in SETUP.md.
+
+## D-005 — `$app` customer metafields are readable in storefront Liquid
+
+Date: 21 Dec 2026
+Status: documented from live Shopify docs; live storefront render still
+needs a signed-in customer on the development store
+
+Brief #2 asked for this finding as D-004. That ID is already the Brief #1
+ping route, so the namespace/read-path finding is D-005.
+
+The design note's rendering path has the theme app extension read the
+signed-in customer's list field in Liquid. D-003 stores that field in the
+reserved `$app` namespace as `list_<marketKey>`.
+
+Live Shopify docs (checked 21 Dec 2026) say this path works:
+
+- Liquid `customer` is the signed-in customer. When nobody is signed in,
+  `customer` is `nil`, so a guest page cannot read a customer metafield.
+- `customer.metafields` is a documented Liquid property.
+- Theme app extensions read app-owned metafields with the `$app` prefix,
+  for example `customer.metafields["$app"].list_<marketKey>.value`. The
+  `$app` prefix resolves only inside that app's extension. Store theme
+  code uses the resolved `app--{app-id}` namespace.
+- `access.storefront` controls the Storefront API only. Liquid can read
+  metafields regardless of that setting, including the default `none`.
+- Definition settings for this path: app-owned namespace `$app`, type
+  `json`, `access.admin = merchant_read`, `access.storefront = none`
+  (Liquid does not need `public_read`), `access.customer_account = none`
+  unless a later Customer Account API reader is added.
+
+NFR-SEC-04 stays intact on this path: Liquid exposes only the signed-in
+customer's own record. The design note's Liquid rendering path does not
+need to change.
+
+This cloud environment has no Shopify CLI session and SETUP.md still has
+no confirmed `*.myshopify.com` address, so a live Dawn page render of a
+`$app` customer metafield has not been executed here. The Admin API
+storage module does not depend on that render.
+
+## D-006 — Customer Admin API scopes for the storage layer
+
+Date: 21 Dec 2026
+Status: recorded for Brief #2
+
+Current access-scope docs list `read_customers` and `write_customers` for
+the `Customer` object. There is no separate customer-metafield scope on
+that page. Writes to customer records and customer metafield definitions
+use `write_customers`. Level 1 protected customer data access is required
+before Admin API reads of customer data succeed.
+
+## D-007 — Load-test cost figures (AC-11)
+
+Date: 21 Dec 2026
+Status: not measured yet
+
+The load test is `npm run test:load`. It needs the confirmed development
+store domain, an Admin API token, a customer ID, and a market key. This
+cloud environment has none of those, and SETUP.md still has no confirmed
+`*.myshopify.com` address. No points figures are recorded here until that
+run happens. There is no pass threshold (OQ-5).

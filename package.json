@@ -19,7 +19,8 @@
     "typecheck": "react-router typegen && tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "test:load": "vitest run --config vitest.load.config.ts"
   },
   "type": "module",
   "engines": {
