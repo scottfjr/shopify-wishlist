@@ -1,20 +1,47 @@
 {%- liquid
   assign market_key = localization.market.metafields["$app"].saved_items_key.value
   assign product_id = product.id
+  assign selected_variant_id = ""
+  if product.selected_variant
+    assign selected_variant_id = product.selected_variant.id
+  endif
+  assign variant_input_selector = block.settings.variant_input_selector | default: '[name="id"]'
+  assign label_save = block.settings.label_save
+  if label_save == blank
+    assign label_save = "save_item_label" | t
+  endif
+  assign label_saved = block.settings.label_saved
+  if label_saved == blank
+    assign label_saved = "save_item_saved" | t
+  endif
 -%}
 <div
   class="saved-items-block"
   data-saved-items-block
   data-product-id="{{ product_id }}"
   data-market-key="{{ market_key | escape }}"
+  data-variant-id="{{ selected_variant_id }}"
+  data-variant-input-selector="{{ variant_input_selector | escape }}"
+  data-surface="pdp"
+  style="--saved-items-color: {{ block.settings.button_color }}; --saved-items-saved-color: {{ block.settings.saved_color }};"
 >
-  <p class="saved-items-block__label">{{ 'save_item_label' | t }}</p>
-  <p class="saved-items-block__meta">Product {{ product_id }}</p>
   {%- if market_key != blank -%}
-    <p class="saved-items-block__meta">Market key {{ market_key | escape }}</p>
+    <button
+      type="button"
+      class="saved-items-block__button"
+      data-saved-items-toggle
+      aria-pressed="false"
+    >
+      <span data-saved-items-label>{{ label_save }}</span>
+    </button>
+    <p class="saved-items-block__status" data-saved-items-status hidden></p>
   {%- else -%}
-    <p class="saved-items-block__meta">{{ 'save_item_unavailable' | t }}</p>
+    <p class="saved-items-block__meta">{{ "save_item_unavailable" | t }}</p>
   {%- endif -%}
+  <template data-saved-items-labels>
+    <span data-label-save>{{ label_save }}</span>
+    <span data-label-saved>{{ label_saved }}</span>
+  </template>
 </div>
 
 {% schema %}
@@ -24,6 +51,40 @@
   "enabled_on": {
     "templates": ["product"]
   },
-  "settings": []
+  "javascript": "saved-items.js",
+  "stylesheet": "saved-items.css",
+  "settings": [
+    {
+      "type": "text",
+      "id": "label_save",
+      "label": "t:settings.label_save.label",
+      "info": "t:settings.label_save.info"
+    },
+    {
+      "type": "text",
+      "id": "label_saved",
+      "label": "t:settings.label_saved.label",
+      "info": "t:settings.label_saved.info"
+    },
+    {
+      "type": "color",
+      "id": "button_color",
+      "label": "t:settings.button_color.label",
+      "default": "#111111"
+    },
+    {
+      "type": "color",
+      "id": "saved_color",
+      "label": "t:settings.saved_color.label",
+      "default": "#9b1c1c"
+    },
+    {
+      "type": "text",
+      "id": "variant_input_selector",
+      "label": "t:settings.variant_input_selector.label",
+      "default": "[name=\"id\"]",
+      "info": "t:settings.variant_input_selector.info"
+    }
+  ]
 }
 {% endschema %}

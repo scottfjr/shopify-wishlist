@@ -1,0 +1,26 @@
+{
+  "settings": {
+    "proxy_path": {
+      "label": "App proxy path",
+      "info": "Storefront path that Shopify proxies to this app. Change this only if the app proxy prefix or subpath was customised."
+    },
+    "label_save": {
+      "label": "Save label",
+      "info": "Leave blank to use the translated default."
+    },
+    "label_saved": {
+      "label": "Saved label",
+      "info": "Leave blank to use the translated default."
+    },
+    "button_color": {
+      "label": "Button colour"
+    },
+    "saved_color": {
+      "label": "Saved colour"
+    },
+    "variant_input_selector": {
+      "label": "Variant input selector",
+      "info": "CSS selector for the product form control named id, the documented variant field."
+    }
+  }
+}
