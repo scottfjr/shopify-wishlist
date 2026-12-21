@@ -212,3 +212,30 @@ whose client ID matches `client_id` in the local `shopify.app.toml`
 after `shopify app config link`. The committed file leaves `client_id`
 blank on purpose. Remove the other Saved Items app. Do not delete
 either app from this repository or from an agent session.
+
+## D-010 — Dev-only seed route
+
+Date: 21 Dec 2026
+Status: implemented
+
+`/apps/saved-items/seed` verifies the Shopify proxy signature and calls
+`addItem` for a caller-supplied customer ID, product, optional variant,
+and market key. Admin GraphiQL cannot write this app's `$app` namespace,
+so the route exists to seed a list on a customer who can sign in on the
+storefront. The route responds only when `NODE_ENV` is exactly
+`development`. Removing it is on the pre-production checklist in
+SETUP.md.
+
+## D-011 — Price-when-saved stays unset
+
+Date: 21 Dec 2026
+Status: recorded for Brief #3
+
+Live Admin API docs (checked 21 Dec 2026) price a variant with
+`ProductVariant.contextualPricing`. That field needs `read_products`,
+which this app does not request. The context takes a country code, not a
+market key; if a country sits in more than one market, Shopify uses the
+primary market. Query cost is calculated per field and is not published
+as a fixed point value, so the extra cost on every save is unmeasured.
+A client-supplied price is untrusted. `pr` stays `null` until a later
+brief can add the scope, map market to country, and measure the lookup.

@@ -78,12 +78,17 @@ chosen development store, and writes local credentials into `.env`.
 After the app is installed:
 
 1. Open the embedded admin home and click **Sync markets**.
-2. In the Dawn theme editor, add the **Save item** app block to the
+2. In the theme editor, add the **Save item** app block to the
    product template and switch on the **Saved items embed**.
 3. Optional ping check, while `shopify app dev` is running: open
    `https://sfjr-wishlist-dev.myshopify.com/apps/saved-items/ping` while
    signed in as a customer. The JSON names the Shopify-supplied customer
    ID. This route is development-only.
+4. Dev-only seed, while `shopify app dev` is running: open
+   `https://sfjr-wishlist-dev.myshopify.com/apps/saved-items/seed?customerId=<id>&productId=<id>&variantId=<id>&marketKey=<key>`.
+   Only this app can write its `$app` customer metafields. For the UK
+   market on this store the key is `acb9f40e6001`. The route is
+   development-only.
 
 Store address: `sfjr-wishlist-dev.myshopify.com`.
 
@@ -130,6 +135,10 @@ Do not paste a token into the repo or chat.
       (`app/routes/apps.saved-items.ping.tsx`) and stop registering
       `/apps/saved-items/ping`. It echoes the signed-in customer ID and
       must never ship.
+- [ ] Remove the dev-only seed proxy route
+      (`app/routes/apps.saved-items.seed.tsx`) and stop registering
+      `/apps/saved-items/seed`. It writes a saved-items list for a
+      caller-supplied customer ID and must never ship.
 - [ ] Replace local Prisma SQLite session storage with the hosting
       platform's secrets store or managed key-value store (D-001).
 - [x] Development store address recorded: `sfjr-wishlist-dev.myshopify.com`.
