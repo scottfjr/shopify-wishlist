@@ -112,8 +112,12 @@ $env:SAVED_ITEMS_CUSTOMER_ID = "<dev-store test customer id>"
 npm run test:load
 ```
 
-The load test reads the offline Admin API token from the local Prisma
-session store. Do not paste a token into the repo or chat.
+The load test reads the offline Admin API token from `prisma/dev.sqlite`,
+Session id `offline_sfjr-wishlist-dev.myshopify.com`, written by
+`shopify app dev`. That access token expires after one hour, so re-open
+the app before a run if the session is stale. `SHOPIFY_ADMIN_TOKEN` is
+used only when that session row is absent. Vitest does not load `.env`.
+Do not paste a token into the repo or chat.
 
 ## Pre-production checklist
 

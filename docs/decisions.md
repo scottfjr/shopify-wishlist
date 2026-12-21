@@ -126,8 +126,11 @@ The load test is `npm run test:load`. Inputs:
 
 - shop domain: `sfjr-wishlist-dev.myshopify.com`
 - market key: UK `acb9f40e6001`
-- Admin API token: the offline session in the local Prisma session store
-  written by `shopify app dev`, not a pasted token
+- Admin API token: `prisma/dev.sqlite` Session id
+  `offline_sfjr-wishlist-dev.myshopify.com`, written by `shopify app
+  dev`. The access token expires after one hour; re-open the app before
+  a run if the session is stale. `SHOPIFY_ADMIN_TOKEN` is only a
+  fallback when that session row is absent. Not a pasted token.
 - customer ID: a development-store test customer, supplied at run time
 
 This cloud environment cannot draw that session. `prisma/dev.sqlite`

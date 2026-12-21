@@ -7,9 +7,13 @@
  *   SAVED_ITEMS_CUSTOMER_ID
  *   SAVED_ITEMS_MARKET_KEY
  *
- * The Admin API token is read from the local Prisma offline session
- * written by `shopify app dev`. SHOPIFY_ADMIN_TOKEN is accepted only as
- * a fallback when that session store is absent.
+ * The Admin API token is the offline session access token in
+ * prisma/dev.sqlite, Session id `offline_<SHOPIFY_SHOP_DOMAIN>`, written
+ * by `shopify app dev`. That token expires after one hour. Re-open the
+ * app before a run if the session is stale. SHOPIFY_ADMIN_TOKEN is used
+ * only when that session row is absent. Do not paste a token. Vitest
+ * does not load `.env`, so set the shop, customer and market variables
+ * in the terminal.
  */
 import { describe, expect, it } from "vitest";
 import prisma from "../app/db.server";
@@ -53,20 +57,30 @@ function sumCost(rows: CostSample[]): number {
 }
 
 async function adminTokenForShop(shop: string): Promise<string> {
+  const offlineId = `offline_${shop}`;
+  const session =
+    (await prisma.session.findUnique({ where: { id: offlineId } })) ??
+    (await prisma.session.findFirst({
+      where: { shop, isOnline: false },
+      orderBy: { id: "asc" },
+    }));
+
+  if (session?.accessToken) {
+    if (session.expires && session.expires.getTime() <= Date.now()) {
+      throw new Error(
+        `Offline session for ${shop} expired at ${session.expires.toISOString()}. Re-open the app with shopify app dev so the session is renewed, then re-run. Do not paste a token.`,
+      );
+    }
+    return session.accessToken;
+  }
+
   if (process.env.SHOPIFY_ADMIN_TOKEN) {
     return process.env.SHOPIFY_ADMIN_TOKEN;
   }
 
-  const session = await prisma.session.findFirst({
-    where: { shop, isOnline: false },
-    orderBy: { id: "asc" },
-  });
-  if (!session?.accessToken) {
-    throw new Error(
-      `No offline Admin API session for ${shop} in the local Prisma session store. Run shopify app dev first; do not paste a token.`,
-    );
-  }
-  return session.accessToken;
+  throw new Error(
+    `No offline Admin API session for ${shop} in prisma/dev.sqlite (expected Session id ${offlineId}). Run shopify app dev first. SHOPIFY_ADMIN_TOKEN is only a fallback when that session is absent. Do not paste a token.`,
+  );
 }
 
 describe("AC-11 saved items load test", () => {
