@@ -129,6 +129,12 @@ Do not paste a token into the repo or chat.
       platform's secrets store or managed key-value store (D-001).
 - [x] Development store address recorded: `sfjr-wishlist-dev.myshopify.com`.
       Never a password or token.
+- [ ] Remove the duplicate Partner app named Saved Items. Setup created
+      two apps with that name. Keep the one whose client ID matches
+      `client_id` in the local `shopify.app.toml` after
+      `shopify app config link`. Level 1 protected customer data belongs
+      on that CLI-linked app, reason "App functionality". See
+      `docs/decisions.md` D-009. Do not delete either app from git.
 
 ## Then
 

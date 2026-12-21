@@ -120,9 +120,10 @@ before Admin API reads of customer data succeed.
 ## D-007 — Load-test cost figures (AC-11)
 
 Date: 21 Dec 2026
-Status: not measured yet
+Status: measured (Scott, local `npm run test:load`, 21 Dec 2026).
+There is no pass threshold (OQ-5).
 
-The load test is `npm run test:load`. Inputs:
+Inputs:
 
 - shop domain: `sfjr-wishlist-dev.myshopify.com`
 - market key: UK `acb9f40e6001`
@@ -133,12 +134,27 @@ The load test is `npm run test:load`. Inputs:
   fallback when that session row is absent. Not a pasted token.
 - customer ID: a development-store test customer, supplied at run time
 
-This cloud environment cannot draw that session. `prisma/dev.sqlite`
-exists after migrate, but the `Session` table has 0 rows. There is no
-`.env`, and Shopify CLI is not logged in. Scott can run
-`npm run test:load` in the local dev terminal once a test customer ID
-is available. No points figures are recorded here until that run
-happens. There is no pass threshold (OQ-5).
+Measured `extensions.cost.actualQueryCost` points:
+
+| Operation | Points | What the figure includes |
+|---|---|---|
+| First save, all-in | 28 | The load test's save window: first-time setup plus the core read and write |
+| Steady-state save core | 13 | Customer list read 2 + metafield write 11 |
+| First-time setup on that save | 15 | 28 − 13. The setup calls on `addItem` are the list-definition lookup, definition create when the field is new, and the shop settings read |
+| Removal | 13 | One removal |
+| Forced-retry save | 49 | `conflictForced: true`. This window also includes the conflicting write the test issues to force the retry |
+
+Restore rate: 200 points/second. The load test's implied sustained
+saves/second is `restoreRate /` all-in save cost: 200 / 28 ≈ 7.14.
+That rate uses the first save, including one-off setup. Using the
+steady-state core of 13 would be 200 / 13 ≈ 15.4 saves/second. Neither
+figure is a pass mark.
+
+The earlier local failures, in order: the offline session had expired;
+then the token lacked `write_customers`; then the real blocker was
+level 1 protected customer data configured on a duplicate Saved Items
+app. It is now set on the CLI-linked app with reason "App
+functionality", and Customer object reads work. See D-009.
 
 ## D-008 — Saved-item field semantics
 
@@ -160,3 +176,16 @@ Brief #3 callers should populate:
 
 No product names, images, or current prices are stored (FR-MKT-04). `pr`
 is the price at save time, not a live price.
+
+## D-009 — Duplicate Saved Items app
+
+Date: 21 Dec 2026
+Status: recorded; removal is Scott's, not this repo's
+
+Setup created two Partner apps named Saved Items. Level 1 protected
+customer data was first configured on the duplicate, so the CLI-linked
+app could not read the Customer object. The surviving app is the one
+whose client ID matches `client_id` in the local `shopify.app.toml`
+after `shopify app config link`. The committed file leaves `client_id`
+blank on purpose. Remove the other Saved Items app. Do not delete
+either app from this repository or from an agent session.
