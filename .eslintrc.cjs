@@ -76,6 +76,17 @@ module.exports = {
       ],
     },
 
+    {
+      files: ["extensions/**/*.js"],
+      env: {
+        browser: true,
+        node: true,
+      },
+      rules: {
+        "no-undef": "error",
+      },
+    },
+
     // Node
     {
       files: [

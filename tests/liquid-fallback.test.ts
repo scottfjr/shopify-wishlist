@@ -26,9 +26,34 @@ function createEngine(): Liquid {
   return engine;
 }
 
-function storefrontContext(marketKey: string | null) {
+function storefrontContext(
+  marketKey: string | null,
+  customer?: {
+    lists: Record<string, Array<Record<string, unknown>>>;
+  } | null,
+) {
+  const metafields: Record<string, { value: unknown }> = {};
+  if (customer) {
+    for (const [key, value] of Object.entries(customer.lists)) {
+      metafields[key] = { value };
+    }
+  }
   return {
-    product: { id: 1234567890 },
+    product: { id: 1234567890, selected_variant: null },
+    customer: customer
+      ? {
+          metafields: {
+            $app: metafields,
+          },
+        }
+      : null,
+    shop: {
+      metafields: {
+        $app: {
+          settings: { value: { savedItemsLimit: 250, systemMax: 500 } },
+        },
+      },
+    },
     localization: {
       market: {
         metafields: {
@@ -38,7 +63,16 @@ function storefrontContext(marketKey: string | null) {
         },
       },
     },
+    block: { settings: { proxy_path: "/apps/saved-items" } },
   };
+}
+
+function readState(html: string) {
+  const jsonMatch = html.match(
+    /<script type="application\/json" data-saved-items-state>([\s\S]*?)<\/script>/,
+  );
+  expect(jsonMatch?.[1]).toBeTruthy();
+  return JSON.parse(jsonMatch![1]) as Record<string, unknown>;
 }
 
 describe("Liquid fail-soft when the market key is missing", () => {
@@ -67,20 +101,101 @@ describe("Liquid fail-soft when the market key is missing", () => {
     );
 
     expect(blockHtml).toContain('data-product-id="1234567890"');
-    expect(blockHtml).toContain("Product 1234567890");
     expect(blockHtml).toContain("Saving is unavailable");
     expect(blockHtml).not.toContain("Market key");
 
-    const jsonMatch = embedHtml.match(
-      /<script type="application\/json" data-saved-items-state>([\s\S]*?)<\/script>/,
-    );
-    expect(jsonMatch?.[1]).toBeTruthy();
-    expect(JSON.parse(jsonMatch![1])).toEqual({
+    expect(readState(embedHtml)).toMatchObject({
       marketKey: null,
-      items: {},
+      signedIn: false,
+      items: [],
       count: 0,
       savingAvailable: false,
       resolutionFailed: true,
     });
   });
+});
+
+describe("Liquid state block", () => {
+  it("renders only the current market IDs for a signed-in customer", async () => {
+    const engine = createEngine();
+    const embedSource = stripSchema(
+      readFileSync(
+        join(root, "extensions/saved-items/blocks/saved-items-embed.liquid"),
+        "utf8",
+      ),
+    );
+    const html = await engine.parseAndRender(
+      embedSource,
+      storefrontContext("acb9f40e6001", {
+        lists: {
+          list_acb9f40e6001: [
+            {
+              p: "111",
+              v: "222",
+              t: "2026-12-21T12:00:00.000Z",
+              pr: { amount: "10.00", currency: "GBP" },
+            },
+          ],
+          list_othermkt0001: [{ p: "999", v: "888" }],
+        },
+      }),
+    );
+    const state = readState(html);
+    expect(state.signedIn).toBe(true);
+    expect(state.marketKey).toBe("acb9f40e6001");
+    expect(state.items).toEqual([{ p: "111", v: "222" }]);
+    expect(JSON.stringify(state)).not.toContain("999");
+    expect(JSON.stringify(state)).not.toContain("GBP");
+    expect(JSON.stringify(state)).not.toContain("10.00");
+  });
+
+  it("renders no customer data when signed out", async () => {
+    const engine = createEngine();
+    const embedSource = stripSchema(
+      readFileSync(
+        join(root, "extensions/saved-items/blocks/saved-items-embed.liquid"),
+        "utf8",
+      ),
+    );
+    const html = await engine.parseAndRender(
+      embedSource,
+      storefrontContext("acb9f40e6001", null),
+    );
+    const state = readState(html);
+    expect(state.signedIn).toBe(false);
+    expect(state.items).toEqual([]);
+    expect(state.count).toBe(0);
+    expect(JSON.stringify(state)).not.toContain("111");
+  });
+
+  it.each([51, 250, 500])(
+    "renders all %s IDs past Liquid's 50-iteration limit, including the last",
+    async (count) => {
+      const embedSource = readFileSync(
+        join(root, "extensions/saved-items/blocks/saved-items-embed.liquid"),
+        "utf8",
+      );
+      expect(embedSource).toMatch(/offset:\s*chunk_offset/);
+      expect(embedSource).toMatch(/limit:\s*50/);
+
+      const engine = createEngine();
+      const items = Array.from({ length: count }, (_, index) => ({
+        p: String(index + 1),
+        v: index === count - 1 ? "last-variant" : null,
+      }));
+      const html = await engine.parseAndRender(
+        stripSchema(embedSource),
+        storefrontContext("acb9f40e6001", {
+          lists: { list_acb9f40e6001: items },
+        }),
+      );
+      const state = readState(html);
+      expect(state.count).toBe(count);
+      expect(state.items).toHaveLength(count);
+      expect((state.items as Array<{ p: string; v: string | null }>).at(-1)).toEqual({
+        p: String(count),
+        v: "last-variant",
+      });
+    },
+  );
 });

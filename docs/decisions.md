@@ -72,8 +72,8 @@ is the first item on the pre-production checklist in SETUP.md.
 ## D-005 — `$app` customer metafields are readable in storefront Liquid
 
 Date: 21 Dec 2026
-Status: accepted (Muse, 21 Dec 2026). Rendering path stands. Live Dawn
-render check deferred to Brief #3 as its opening task.
+Status: accepted (Muse, 21 Dec 2026). Live storefront render confirmed
+on 21 Dec 2026.
 
 Brief #2 asked for this finding as D-004. That ID is already the Brief #1
 ping route, so the namespace/read-path finding is D-005.
@@ -107,9 +107,32 @@ reads the global `customer` on ordinary storefront pages, so a signed-in
 shopper sees only their own record. The design note's Liquid rendering
 path does not need to change.
 
-The live Dawn render of a `$app` customer metafield is deferred to
+The live Dawn render of a `$app` customer metafield was deferred to
 Brief #3 as its opening task, so it is not lost. The Admin API storage
 module does not depend on that render.
+
+Live half, recorded 21 Dec 2026 after Scott's storefront check on
+`sfjr-wishlist-dev.myshopify.com`:
+
+Method: the development-only seed route was called through the
+storefront app proxy, then the Saved items embed state block
+`[data-saved-items-state]` was compared signed in and signed out.
+
+Signed in as customer `31554901639507` via Shop, the state block
+contained market key `640264ab53e5`, `signedIn: true`, items
+`[{"p":"15664162865491","v":null}]`, count 1, limit 250,
+`savingAvailable: true`, `resolutionFailed: false`, and
+`proxyPath: "/apps/saved-items"`. The payload held IDs only: no names,
+prices, or images. Signed out, the same block had `signedIn: false`,
+`items: []`, count 0, and the same market key.
+
+A `$app`-namespace customer metafield is readable in Liquid on the
+signed-in customer's own storefront pages. That confirms the rendering
+path D-005 accepted from the docs.
+
+Current market keys after the app reinstall during the proxy diagnosis:
+UK `640264ab53e5`, Canada `06187462b814`. The earlier keys
+`acb9f40e6001` and `98c426d8a9bc` are dead.
 
 ## D-006 — Customer Admin API scopes for the storage layer
 
@@ -212,3 +235,80 @@ whose client ID matches `client_id` in the local `shopify.app.toml`
 after `shopify app config link`. The committed file leaves `client_id`
 blank on purpose. Remove the other Saved Items app. Do not delete
 either app from this repository or from an agent session.
+
+## D-010 — Dev-only seed route
+
+Date: 21 Dec 2026
+Status: implemented; hardened after Codex review 6448904338
+
+`/apps/saved-items/seed` verifies the Shopify proxy signature. GET serves
+a minimal HTML form and does not write. POST calls `addItem` only for the
+customer in Shopify's signed `logged_in_customer_id`. An empty signed
+customer ID is refused. A supplied `customerId` that does not match the
+signed value is refused. Shopify also signs guest proxy requests, so the
+route must not accept an arbitrary customer ID from the storefront.
+
+Admin GraphiQL cannot write this app's `$app` namespace, so the route
+exists to seed a list after the shopper signs in on the storefront. The
+route module is registered only when `NODE_ENV` is exactly `development`
+(`app/routes.ts` ignores the file otherwise). Removing it is on the
+pre-production checklist in SETUP.md.
+
+## D-011 — Price-when-saved stays unset
+
+Date: 21 Dec 2026
+Status: recorded for Brief #3
+
+Live Admin API docs (checked 21 Dec 2026) price a variant with
+`ProductVariant.contextualPricing`. That field needs `read_products`,
+which this app does not request. The context takes a country code, not a
+market key; if a country sits in more than one market, Shopify uses the
+primary market. Query cost is calculated per field and is not published
+as a fixed point value, so the extra cost on every save is unmeasured.
+A client-supplied price is untrusted. `pr` stays `null` until a later
+brief can add the scope, map market to country, and measure the lookup.
+
+## D-012 — App proxy config is TOML-only and must survive config link
+
+Date: 21 Dec 2026
+Status: rewritten after the live proxy diagnosis
+
+Live AC-1 and AC-10 were blocked because
+`https://sfjr-wishlist-dev.myshopify.com/apps/saved-items/seed` returned
+404. The Brief #1 ping route was only ever exercised by calling the app
+route directly, so a missing storefront proxy stayed invisible.
+
+Root cause: the committed `shopify.app.toml` has `client_id = ""`, so
+every Shopify CLI command was forced to re-link first.
+`shopify app config link` pulls the server configuration down over the
+local file and silently drops `[app_proxy]` before any `dev` or `deploy`
+run reads it. App versions `saved-items-2`, `saved-items-3`, and
+`saved-items-4` were all released without a proxy.
+
+The order that works:
+
+1. Run `shopify app config link` first so `client_id` is filled.
+2. Then edit `[app_proxy]` into the linked file, with `url` as an
+   absolute URL: `https://example.com/apps/saved-items`.
+3. Then deploy. The deploy diff showing `+ app_proxy (new)` is the first
+   checkpoint.
+4. Verify with a link round-trip: after linking again, the pulled file
+   must still contain `[app_proxy]`.
+
+The new Dev Dashboard has no app-proxy configuration UI. The proxy is
+TOML-only. The dashboard version page does not reliably display it.
+This CLI version has no `app config push` command. Deploy is the only
+config upload path.
+
+The branch file had drifted from the server's operative config:
+webhooks `api_version` was `2026-07` on the branch and `2027-01` on the
+server; `[auth] redirect_urls` listed three `/auth/callback` variants on
+the branch and `https://example.com/api/auth` on the server. The branch
+file now matches the server on those two values. `client_id` stays
+empty in git.
+
+Proxy-dependent features must be verified through
+`https://<shop>/apps/saved-items/...` on the storefront, not only by
+direct route tests. `tests/app-proxy-config.test.ts` asserts the
+committed `[app_proxy]` section and that ping, seed, save, and remove
+hang off that route root.
