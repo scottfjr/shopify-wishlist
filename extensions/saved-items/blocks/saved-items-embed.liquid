@@ -1,0 +1,26 @@
+{%- liquid
+  assign market_key = localization.market.metafields["$app"].saved_items_key.value
+  assign resolution_failed = false
+  if market_key == blank
+    assign resolution_failed = true
+  endif
+-%}
+<div id="saved-items-state" data-saved-items-embed hidden>
+  <script type="application/json" data-saved-items-state>
+    {
+      "marketKey": {% if market_key != blank %}{{ market_key | json }}{% else %}null{% endif %},
+      "items": {},
+      "count": 0,
+      "savingAvailable": {% if resolution_failed %}false{% else %}true{% endif %},
+      "resolutionFailed": {% if resolution_failed %}true{% else %}false{% endif %}
+    }
+  </script>
+</div>
+
+{% schema %}
+{
+  "name": "Saved items embed",
+  "target": "body",
+  "settings": []
+}
+{% endschema %}

@@ -1,0 +1,97 @@
+# App configuration for local development. Shopify CLI fills client_id
+# and application_url when the app is linked; never commit real secrets.
+name = "Saved Items"
+client_id = ""
+application_url = "https://example.com"
+embedded = true
+
+[access_scopes]
+# Confirmed against shopify.dev access-scope docs on 21 Dec 2026.
+# See docs/decisions.md D-002. Customer scopes wait for Brief #2.
+scopes = "write_app_proxy,read_markets,read_market_metafields,write_market_metafields,write_metaobjects,write_metaobject_definitions"
+
+[app_proxy]
+url = "/apps/saved-items"
+prefix = "apps"
+subpath = "saved-items"
+
+[auth]
+redirect_urls = [
+  "https://example.com/auth/callback",
+  "https://example.com/auth/shopify/callback",
+  "https://example.com/api/auth/callback"
+]
+
+# Market saved-items key (FR-MKT-08). Liquid reads this via
+# localization.market.metafields["$app"].saved_items_key
+[market.metafields.app.saved_items_key]
+type = "single_line_text_field"
+name = "Saved items key"
+description = "Opaque key that identifies this market's saved-items list"
+access.admin = "merchant_read"
+access.storefront = "public_read"
+
+# Shop settings document. Launch default 250, system max 500.
+[shop.metafields.app.settings]
+type = "json"
+name = "Saved items settings"
+description = "App settings document: launch limit and system maximum"
+access.admin = "merchant_read"
+
+[metaobjects.app.settings_change]
+name = "Settings change"
+description = "Append-only settings change log entry"
+access.admin = "merchant_read"
+
+[metaobjects.app.settings_change.fields.occurred_at]
+name = "Occurred at"
+type = "date_time"
+required = true
+
+[metaobjects.app.settings_change.fields.actor]
+name = "Actor"
+type = "single_line_text_field"
+required = true
+
+[metaobjects.app.settings_change.fields.summary]
+name = "Summary"
+type = "single_line_text_field"
+required = true
+
+[metaobjects.app.settings_change.fields.details]
+name = "Details"
+type = "json"
+
+[metaobjects.app.import_batch]
+name = "Import batch"
+description = "Header for one saved-items import batch"
+access.admin = "merchant_read"
+
+[metaobjects.app.import_batch.fields.status]
+name = "Status"
+type = "single_line_text_field"
+required = true
+
+[metaobjects.app.import_batch.fields.created_at]
+name = "Created at"
+type = "date_time"
+required = true
+
+[metaobjects.app.import_batch.fields.item_count]
+name = "Item count"
+type = "number_integer"
+
+[metaobjects.app.import_batch.fields.results]
+name = "Results"
+type = "json"
+
+[webhooks]
+api_version = "2026-07"
+
+  [[webhooks.subscriptions]]
+  uri = "/webhooks/app/uninstalled"
+  topics = ["app/uninstalled"]
+
+  [[webhooks.subscriptions]]
+  topics = [ "app/scopes_update" ]
+  uri = "/webhooks/app/scopes_update"
