@@ -6,7 +6,8 @@ import { describe, expect, it } from "vitest";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 function readAppProxySection(toml: string): Record<string, string> {
-  const match = toml.match(/\[app_proxy\]([\s\S]*?)(?=\n\[|$)/);
+  const match = toml.match(/^\[app_proxy\]\r?\n([\s\S]*?)(?=\n\[)/m)
+    ?? toml.match(/^\[app_proxy\]\r?\n([\s\S]*)$/m);
   if (!match) {
     throw new Error("shopify.app.toml is missing an [app_proxy] section");
   }
@@ -24,11 +25,13 @@ describe("app proxy configuration", () => {
     const proxy = readAppProxySection(toml);
 
     expect(proxy).toEqual({
-      url: "/apps/saved-items",
+      url: "https://example.com/apps/saved-items",
       prefix: "apps",
       subpath: "saved-items",
     });
     expect(toml).toMatch(/write_app_proxy/);
+    expect(toml).toMatch(/api_version = "2027-01"/);
+    expect(toml).toMatch(/https:\/\/example.com\/api\/auth/);
 
     for (const route of ["ping", "seed", "save", "remove"]) {
       expect(

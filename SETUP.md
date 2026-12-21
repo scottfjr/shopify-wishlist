@@ -72,12 +72,25 @@ npx shopify app dev
 ```
 
 `shopify app config link` asks you to log in and pick or create the
-Partner app. That command pulls dashboard configuration and can
-overwrite `shopify.app.toml`. Confirm the local file still contains
-`[app_proxy]` with `url = "/apps/saved-items"`, `prefix = "apps"`, and
-`subpath = "saved-items"` before starting the app. `shopify app dev`
-then tunnels the app, installs it on the chosen development store, and
-writes local credentials into `.env`.
+Partner app. The committed file leaves `client_id` empty, so link runs
+first and fills it. Link pulls dashboard configuration over the local
+file and can drop `[app_proxy]`. After link, restore `[app_proxy]` if it
+is missing:
+
+```toml
+[app_proxy]
+url = "https://example.com/apps/saved-items"
+prefix = "apps"
+subpath = "saved-items"
+```
+
+Then deploy. The deploy diff showing `+ app_proxy (new)` is the first
+checkpoint. Link again and confirm the pulled file still contains
+`[app_proxy]`. The Dev Dashboard has no proxy configuration UI, and this
+CLI has no config push command, so deploy is the only upload path. See
+`docs/decisions.md` D-012. `shopify app dev` then tunnels the app,
+installs it on the chosen development store, and writes local
+credentials into `.env`.
 
 After the app is installed:
 
@@ -89,14 +102,15 @@ After the app is installed:
    signed in as a customer. The JSON names the Shopify-supplied customer
    ID. This route is development-only. Open it on the storefront, not
    the app tunnel URL: a direct route check does not prove the proxy.
-   If the storefront path 404s, confirm `[app_proxy]` is still in the
-   local config the CLI is using, then restart `shopify app dev`. If it
-   still 404s, set the App Proxy URL in the store admin to
-   `/apps/saved-items`, or uninstall and reinstall the app.
+   If the storefront path 404s, the released app version probably has
+   no proxy. Follow the D-012 link, restore, deploy, and round-trip
+   steps above. Prefix and subpath changes on an already installed
+   store may still need a reinstall.
 4. Dev-only seed, while `shopify app dev` is running: open
    `https://sfjr-wishlist-dev.myshopify.com/apps/saved-items/seed?customerId=<id>&productId=<id>&variantId=<id>&marketKey=<key>`.
-   Only this app can write its `$app` customer metafields. For the UK
-   market on this store the key is `acb9f40e6001`. The route is
+   Only this app can write its `$app` customer metafields. Current
+   market keys, after the reinstall during the proxy diagnosis: UK
+   `640264ab53e5`, Canada `06187462b814`. The route is
    development-only.
 
 Store address: `sfjr-wishlist-dev.myshopify.com`.
@@ -107,21 +121,24 @@ Store address: `sfjr-wishlist-dev.myshopify.com`.
 npm test
 npm run typecheck
 npm run lint
+npm run theme:check
 npx playwright install chromium
 $env:PLAYWRIGHT_PRODUCT_URL = "https://sfjr-wishlist-dev.myshopify.com/products/<handle>"
 npm run test:e2e
 ```
 
 The Playwright smoke test skips unless `PLAYWRIGHT_PRODUCT_URL` is set.
-CI runs install, typecheck, lint, Vitest, and the Playwright smoke
-(skipped when the store URL is unset).
+CI runs install, typecheck, lint, Vitest, theme check on the saved-items
+extension, and the Playwright smoke (skipped when the store URL is
+unset). Theme check fails the build if an app-block JavaScript asset is
+over Shopify's 10,000 B limit.
 
 Admin API load test (Brief #2 AC-11), while `shopify app dev` has stored
 an offline session:
 
 ```powershell
 $env:SHOPIFY_SHOP_DOMAIN = "sfjr-wishlist-dev.myshopify.com"
-$env:SAVED_ITEMS_MARKET_KEY = "acb9f40e6001"
+$env:SAVED_ITEMS_MARKET_KEY = "640264ab53e5"
 $env:SAVED_ITEMS_CUSTOMER_ID = "<dev-store test customer id>"
 npm run test:load
 ```

@@ -20,7 +20,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "playwright test",
-    "test:load": "vitest run --config vitest.load.config.ts"
+    "test:load": "vitest run --config vitest.load.config.ts",
+    "theme:check": "shopify theme check --path extensions/saved-items"
   },
   "type": "module",
   "engines": {

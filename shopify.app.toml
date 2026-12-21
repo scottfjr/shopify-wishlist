@@ -12,18 +12,17 @@ embedded = true
 scopes = "write_app_proxy,read_markets,read_market_metafields,write_market_metafields,write_metaobjects,write_metaobject_definitions,write_customers"
 
 # Storefront /apps/saved-items/* is proxied to this app at /apps/saved-items/*.
-# shopify app config link pulls dashboard config and can drop this section;
-# restore it before shopify app dev. See docs/decisions.md D-012.
+# url is absolute so a linked file keeps a full proxy target. config link
+# overwrites this file from the dashboard and can drop [app_proxy]; restore
+# it after linking, then deploy. See docs/decisions.md D-012.
 [app_proxy]
-url = "/apps/saved-items"
+url = "https://example.com/apps/saved-items"
 prefix = "apps"
 subpath = "saved-items"
 
 [auth]
 redirect_urls = [
-  "https://example.com/auth/callback",
-  "https://example.com/auth/shopify/callback",
-  "https://example.com/api/auth/callback"
+  "https://example.com/api/auth"
 ]
 
 # Market saved-items key (FR-MKT-08). Liquid reads this via
@@ -90,7 +89,7 @@ name = "Results"
 type = "json"
 
 [webhooks]
-api_version = "2026-07"
+api_version = "2027-01"
 
   [[webhooks.subscriptions]]
   uri = "/webhooks/app/uninstalled"
