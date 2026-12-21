@@ -4,6 +4,7 @@ import { logError, logInfo } from "./log.server";
 
 export const MARKET_KEY_NAMESPACE = "$app";
 export const MARKET_KEY_METAFIELD = "saved_items_key";
+const MAX_CREATE_ATTEMPTS = 3;
 
 export type MarketKeyRecord = {
   marketId: string;
@@ -34,6 +35,18 @@ const MARKETS_QUERY = `#graphql
   }
 `;
 
+const MARKET_KEY_QUERY = `#graphql
+  query MarketSavedItemsKey($id: ID!) {
+    market(id: $id) {
+      id
+      name
+      metafield(namespace: "$app", key: "saved_items_key") {
+        value
+      }
+    }
+  }
+`;
+
 const SET_KEYS_MUTATION = `#graphql
   mutation SetMarketSavedItemsKeys($metafields: [MetafieldsSetInput!]!) {
     metafieldsSet(metafields: $metafields) {
@@ -44,6 +57,7 @@ const SET_KEYS_MUTATION = `#graphql
       userErrors {
         field
         message
+        code
       }
     }
   }
@@ -101,6 +115,25 @@ async function listMarkets(admin: AdminGraphqlClient): Promise<MarketKeyRecord[]
   return markets;
 }
 
+async function readMarketKey(
+  admin: AdminGraphqlClient,
+  marketId: string,
+): Promise<string | null> {
+  const data = await adminJson<{
+    market: { metafield: { value: string } | null } | null;
+  }>(admin, MARKET_KEY_QUERY, { id: marketId });
+  return data.market?.metafield?.value ?? null;
+}
+
+function isStaleWrite(
+  userErrors: Array<{ code?: string | null; message: string }>,
+): boolean {
+  return userErrors.some(
+    (error) =>
+      error.code === "STALE_OBJECT" || error.code === "TAKEN",
+  );
+}
+
 export async function syncMarketKeys(
   admin: AdminGraphqlClient,
 ): Promise<SyncMarketsResult> {
@@ -108,13 +141,6 @@ export async function syncMarketKeys(
     const markets = await listMarkets(admin);
     const created: SyncMarketsResult["created"] = [];
     const unchanged: SyncMarketsResult["unchanged"] = [];
-    const writes: Array<{
-      ownerId: string;
-      namespace: string;
-      key: string;
-      type: string;
-      value: string;
-    }> = [];
 
     for (const market of markets) {
       if (market.key) {
@@ -125,32 +151,77 @@ export async function syncMarketKeys(
         });
         continue;
       }
-      const key = generateMarketKey();
-      created.push({
-        marketId: market.marketId,
-        marketName: market.marketName,
-        key,
-      });
-      writes.push({
-        ownerId: market.marketId,
-        namespace: MARKET_KEY_NAMESPACE,
-        key: MARKET_KEY_METAFIELD,
-        type: "single_line_text_field",
-        value: key,
-      });
-    }
 
-    for (let index = 0; index < writes.length; index += 25) {
-      const batch = writes.slice(index, index + 25);
-      const result = await adminJson<{
-        metafieldsSet: {
-          userErrors: Array<{ field: string[] | null; message: string }>;
-        };
-      }>(admin, SET_KEYS_MUTATION, { metafields: batch });
-      if (result.metafieldsSet.userErrors.length) {
-        throw new Error(
-          result.metafieldsSet.userErrors.map((error) => error.message).join("; "),
-        );
+      let settled = false;
+      for (let attempt = 0; attempt < MAX_CREATE_ATTEMPTS; attempt += 1) {
+        // Re-read immediately before writing so a concurrent sync that already
+        // stored a key is observed, then create only if the metafield is still
+        // absent. compareDigest: null makes that create fail instead of
+        // overwriting a key written between the re-read and this mutation.
+        const currentKey = await readMarketKey(admin, market.marketId);
+        if (currentKey) {
+          unchanged.push({
+            marketId: market.marketId,
+            marketName: market.marketName,
+            key: currentKey,
+          });
+          settled = true;
+          break;
+        }
+
+        const key = generateMarketKey();
+        const result = await adminJson<{
+          metafieldsSet: {
+            userErrors: Array<{
+              field: string[] | null;
+              message: string;
+              code?: string | null;
+            }>;
+          };
+        }>(admin, SET_KEYS_MUTATION, {
+          metafields: [
+            {
+              ownerId: market.marketId,
+              namespace: MARKET_KEY_NAMESPACE,
+              key: MARKET_KEY_METAFIELD,
+              type: "single_line_text_field",
+              value: key,
+              compareDigest: null,
+            },
+          ],
+        });
+
+        if (!result.metafieldsSet.userErrors.length) {
+          created.push({
+            marketId: market.marketId,
+            marketName: market.marketName,
+            key,
+          });
+          settled = true;
+          break;
+        }
+
+        if (!isStaleWrite(result.metafieldsSet.userErrors)) {
+          throw new Error(
+            result.metafieldsSet.userErrors
+              .map((error) => error.message)
+              .join("; "),
+          );
+        }
+      }
+
+      if (!settled) {
+        const survivingKey = await readMarketKey(admin, market.marketId);
+        if (!survivingKey) {
+          throw new Error(
+            `Could not create a saved-items key for market ${market.marketId}`,
+          );
+        }
+        unchanged.push({
+          marketId: market.marketId,
+          marketName: market.marketName,
+          key: survivingKey,
+        });
       }
     }
 

@@ -65,5 +65,6 @@ Status: implemented
 
 `/apps/saved-items/ping` verifies the Shopify proxy signature, rejects
 timestamps older than 90 seconds, and returns `logged_in_customer_id`.
-The route responds only when `NODE_ENV` is not `production`. Removing it
+The route responds only when `NODE_ENV` is exactly `development`. Staging,
+an unset value, and every other environment leave it disabled. Removing it
 is the first item on the pre-production checklist in SETUP.md.

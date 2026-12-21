@@ -18,6 +18,41 @@ function mockAdmin(markets: MarketRow[]): {
   const writes: Array<Record<string, unknown>> = [];
   const admin: AdminGraphqlClient = {
     async graphql(query, options) {
+      await Promise.resolve();
+
+      if (query.includes("SetMarketSavedItemsKeys")) {
+        const metafields = (options?.variables?.metafields ?? []) as Array<{
+          ownerId: string;
+          value: string;
+          compareDigest?: string | null;
+        }>;
+        for (const field of metafields) {
+          const market = markets.find((row) => row.id === field.ownerId);
+          if (field.compareDigest === null && market?.key) {
+            return Response.json({
+              data: {
+                metafieldsSet: {
+                  metafields: [],
+                  userErrors: [
+                    {
+                      field: ["metafields"],
+                      message:
+                        "The metafield has been modified since it was loaded.",
+                      code: "STALE_OBJECT",
+                    },
+                  ],
+                },
+              },
+            });
+          }
+          writes.push(field);
+          if (market) market.key = field.value;
+        }
+        return Response.json({
+          data: { metafieldsSet: { metafields: [], userErrors: [] } },
+        });
+      }
+
       if (query.includes("MarketsWithSavedItemsKey")) {
         return Response.json({
           data: {
@@ -33,18 +68,19 @@ function mockAdmin(markets: MarketRow[]): {
         });
       }
 
-      if (query.includes("SetMarketSavedItemsKeys")) {
-        const metafields = (options?.variables?.metafields ?? []) as Array<{
-          ownerId: string;
-          value: string;
-        }>;
-        for (const field of metafields) {
-          writes.push(field);
-          const market = markets.find((row) => row.id === field.ownerId);
-          if (market) market.key = field.value;
-        }
+      if (query.includes("MarketSavedItemsKey")) {
+        const id = options?.variables?.id as string;
+        const market = markets.find((row) => row.id === id);
         return Response.json({
-          data: { metafieldsSet: { metafields: [], userErrors: [] } },
+          data: {
+            market: market
+              ? {
+                  id: market.id,
+                  name: market.name,
+                  metafield: market.key ? { value: market.key } : null,
+                }
+              : null,
+          },
         });
       }
 
@@ -70,6 +106,7 @@ describe("AC-5 sync markets writes keys and is idempotent", () => {
     expect(markets[0]?.key).toBeTruthy();
     expect(markets[1]?.key).toBe("existingkey1");
     expect(writes).toHaveLength(1);
+    expect(writes[0]?.compareDigest).toBeNull();
 
     const second = await syncMarketKeys(admin);
     expect(second.created).toHaveLength(0);
@@ -91,6 +128,31 @@ describe("AC-6 deleted market key is recreated", () => {
     expect(result.created).toHaveLength(1);
     expect(markets[0]?.key).toBeTruthy();
     expect(markets[0]?.key).not.toBe("oldkey");
+  });
+});
+
+describe("concurrent market syncs converge on one key", () => {
+  it("races two syncs over the same market and keeps one surviving key", async () => {
+    const markets: MarketRow[] = [
+      { id: "gid://shopify/Market/1", name: "Primary", key: null },
+    ];
+    const { admin, writes } = mockAdmin(markets);
+
+    const [first, second] = await Promise.all([
+      syncMarketKeys(admin),
+      syncMarketKeys(admin),
+    ]);
+
+    const surviving = markets[0]?.key;
+    expect(surviving).toBeTruthy();
+    expect(writes).toHaveLength(1);
+    expect(writes[0]?.value).toBe(surviving);
+
+    const reported = [...first.created, ...first.unchanged, ...second.created, ...second.unchanged]
+      .filter((row) => row.marketId === "gid://shopify/Market/1")
+      .map((row) => row.key);
+    expect(new Set(reported)).toEqual(new Set([surviving]));
+    expect(first.created.length + second.created.length).toBe(1);
   });
 });
 

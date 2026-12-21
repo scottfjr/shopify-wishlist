@@ -58,6 +58,19 @@ describe("AC-2 missing or invalid signature is refused", () => {
     const response = await handlePingRequest(request, SECRET, NOW);
     expect(response.status).toBe(401);
   });
+
+  it("AC-2 refuses a full-length well-formed signature that does not match", async () => {
+    const query = signedQuery({}, "a-different-test-secret");
+    const signature = new URLSearchParams(query).get("signature");
+    expect(signature).toMatch(/^[0-9a-f]{64}$/);
+
+    const request = new Request(
+      `https://app.example/apps/saved-items/ping?${query}`,
+    );
+    const response = await handlePingRequest(request, SECRET, NOW);
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ error: "unauthorized" });
+  });
 });
 
 describe("AC-3 stale timestamp is refused", () => {

@@ -105,7 +105,7 @@ function signaturesMatch(expectedHex: string, actual: string): boolean {
 export function isDevPingEnabled(
   nodeEnv: string | undefined = process.env.NODE_ENV,
 ): boolean {
-  return nodeEnv !== "production";
+  return nodeEnv === "development";
 }
 
 export function verifyAppProxyQuery(

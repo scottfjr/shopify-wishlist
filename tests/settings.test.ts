@@ -1,0 +1,69 @@
+import { describe, expect, it } from "vitest";
+import type { AdminGraphqlClient } from "../app/lib/admin";
+import {
+  SettingsValidationError,
+  writeSettings,
+} from "../app/lib/settings.server";
+
+function mockShopAdmin(): {
+  admin: AdminGraphqlClient;
+  writes: Array<Record<string, unknown>>;
+} {
+  const writes: Array<Record<string, unknown>> = [];
+  const admin: AdminGraphqlClient = {
+    async graphql(query, options) {
+      if (query.includes("SetShopSavedItemsSettings")) {
+        const metafields = (options?.variables?.metafields ?? []) as Array<
+          Record<string, unknown>
+        >;
+        writes.push(...metafields);
+        return Response.json({
+          data: { metafieldsSet: { metafields: [], userErrors: [] } },
+        });
+      }
+      if (query.includes("ShopSavedItemsSettings")) {
+        return Response.json({
+          data: {
+            shop: {
+              id: "gid://shopify/Shop/1",
+              metafield: null,
+            },
+          },
+        });
+      }
+      throw new Error(`Unexpected query: ${query}`);
+    },
+  };
+  return { admin, writes };
+}
+
+describe("settings limit validation", () => {
+  it("refuses a saved-items limit of 600", async () => {
+    const { admin, writes } = mockShopAdmin();
+    await expect(writeSettings(admin, { savedItemsLimit: 600 })).rejects.toThrow(
+      SettingsValidationError,
+    );
+    await expect(writeSettings(admin, { savedItemsLimit: 600 })).rejects.toThrow(
+      "exceeds the system maximum of 500",
+    );
+    expect(writes).toHaveLength(0);
+  });
+
+  it("accepts a saved-items limit of 500", async () => {
+    const { admin, writes } = mockShopAdmin();
+    await expect(writeSettings(admin, { savedItemsLimit: 500 })).resolves.toEqual({
+      savedItemsLimit: 500,
+      systemMax: 500,
+    });
+    expect(writes).toHaveLength(1);
+  });
+
+  it("accepts a saved-items limit of 250", async () => {
+    const { admin, writes } = mockShopAdmin();
+    await expect(writeSettings(admin, { savedItemsLimit: 250 })).resolves.toEqual({
+      savedItemsLimit: 250,
+      systemMax: 500,
+    });
+    expect(writes).toHaveLength(1);
+  });
+});
