@@ -1,4 +1,10 @@
 {
   "save_item_label": "Save item",
-  "save_item_unavailable": "Saving is unavailable"
+  "save_item_saved": "Saved",
+  "save_item_remove": "Remove saved item",
+  "save_item_unavailable": "Saving is unavailable",
+  "save_item_saved_announce": "Item saved",
+  "save_item_removed_announce": "Item removed",
+  "save_item_removed_oldest": "Saved. The oldest item, product {product}, was removed to make room.",
+  "save_item_failed": "Could not update saved items. Please try again."
 }

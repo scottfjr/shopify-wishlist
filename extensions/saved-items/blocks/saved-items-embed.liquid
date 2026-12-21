@@ -4,15 +4,51 @@
   if market_key == blank
     assign resolution_failed = true
   endif
+
+  assign signed_in = false
+  if customer
+    assign signed_in = true
+  endif
+
+  assign saved_limit = 250
+  assign settings_value = shop.metafields["$app"].settings.value
+  if settings_value.savedItemsLimit != blank
+    assign saved_limit = settings_value.savedItemsLimit
+  endif
+
+  assign list_key = "list_" | append: market_key
+  assign saved_list = blank
+  if signed_in and resolution_failed == false
+    assign saved_list = customer.metafields["$app"][list_key].value
+  endif
 -%}
 <div id="saved-items-state" data-saved-items-embed hidden>
   <script type="application/json" data-saved-items-state>
     {
       "marketKey": {% if market_key != blank %}{{ market_key | json }}{% else %}null{% endif %},
-      "items": {},
-      "count": 0,
+      "signedIn": {% if signed_in %}true{% else %}false{% endif %},
+      "items": [
+        {%- if signed_in and saved_list != blank -%}
+          {%- for item in saved_list -%}
+            {"p":{{ item.p | json }},"v":{% if item.v == blank %}null{% else %}{{ item.v | json }}{% endif %}}{%- unless forloop.last -%},{%- endunless -%}
+          {%- endfor -%}
+        {%- endif -%}
+      ],
+      "count": {% if signed_in and saved_list != blank %}{{ saved_list.size }}{% else %}0{% endif %},
+      "limit": {{ saved_limit | json }},
       "savingAvailable": {% if resolution_failed %}false{% else %}true{% endif %},
-      "resolutionFailed": {% if resolution_failed %}true{% else %}false{% endif %}
+      "resolutionFailed": {% if resolution_failed %}true{% else %}false{% endif %},
+      "proxyPath": {{ block.settings.proxy_path | default: "/apps/saved-items" | json }},
+      "strings": {
+        "save": {{ "save_item_label" | t | json }},
+        "saved": {{ "save_item_saved" | t | json }},
+        "remove": {{ "save_item_remove" | t | json }},
+        "unavailable": {{ "save_item_unavailable" | t | json }},
+        "savedAnnounce": {{ "save_item_saved_announce" | t | json }},
+        "removedAnnounce": {{ "save_item_removed_announce" | t | json }},
+        "removedOldest": {{ "save_item_removed_oldest" | t | json }},
+        "failed": {{ "save_item_failed" | t | json }}
+      }
     }
   </script>
 </div>
@@ -21,6 +57,16 @@
 {
   "name": "Saved items embed",
   "target": "body",
-  "settings": []
+  "javascript": "saved-items.js",
+  "stylesheet": "saved-items.css",
+  "settings": [
+    {
+      "type": "text",
+      "id": "proxy_path",
+      "label": "t:settings.proxy_path.label",
+      "default": "/apps/saved-items",
+      "info": "t:settings.proxy_path.info"
+    }
+  ]
 }
 {% endschema %}
