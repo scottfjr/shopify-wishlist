@@ -7,9 +7,9 @@
  *   SAVED_ITEMS_CUSTOMER_ID
  *   SAVED_ITEMS_MARKET_KEY
  *
- * The customer/market list must be empty, and the saved-items limit
- * must be at least 2. The test aborts before writing otherwise, and
- * removes only its own product IDs.
+ * The customer/market list must be empty, or hold only this test's own
+ * product IDs, and the saved-items limit must be at least 2. The test
+ * aborts before writing otherwise, and removes only its own product IDs.
  *
  * The Admin API token is the offline session access token in
  * prisma/dev.sqlite, Session id `offline_<SHOPIFY_SHOP_DOMAIN>`, written
@@ -116,7 +116,11 @@ describe("AC-11 saved items load test", () => {
     const samples: CostSample[] = [];
     let admin: AdminGraphqlClient | undefined;
     let wrote = false;
+    let competingWriteInProgress = false;
+    let trackingRetry = false;
     let staleRejected = false;
+    let rereadAfterStale = false;
+    let retryWriteSucceeded = false;
 
     try {
       const token = await adminTokenForShop(shop);
@@ -151,11 +155,23 @@ describe("AC-11 saved items load test", () => {
               };
             };
           };
-          if (
-            query.includes("SetCustomerSavedItemsList") &&
-            staleObjectRejected(payload)
-          ) {
-            staleRejected = true;
+          // Observe only the measured save. The competing add uses this
+          // same client, and must not be able to set these flags itself.
+          if (trackingRetry && !competingWriteInProgress) {
+            if (query.includes("SetCustomerSavedItemsList")) {
+              if (staleObjectRejected(payload)) {
+                staleRejected = true;
+              } else if (
+                staleRejected &&
+                payload.data?.metafieldsSet &&
+                (payload.data.metafieldsSet.userErrors?.length ?? 0) === 0
+              ) {
+                retryWriteSucceeded = true;
+              }
+            }
+            if (staleRejected && query.includes("CustomerSavedItemsList")) {
+              rereadAfterStale = true;
+            }
           }
           const cost = payload.extensions?.cost;
           if (cost) {
@@ -175,9 +191,13 @@ describe("AC-11 saved items load test", () => {
       };
 
       const existing = await getList(admin, customerId, marketKey);
-      if (existing.length > 0) {
+      const foreign = existing.filter(
+        (entry) =>
+          !TEST_PRODUCTS.includes(entry.p as (typeof TEST_PRODUCTS)[number]),
+      );
+      if (foreign.length > 0) {
         throw new Error(
-          "AC-11 needs a dedicated test customer whose market list is empty. Aborting before any write.",
+          "AC-11 needs a dedicated test customer whose market list is empty or holds only this test's product IDs. Aborting before any write.",
         );
       }
       const settings = await readSettings(admin);
@@ -209,18 +229,26 @@ describe("AC-11 saved items load test", () => {
             query.includes("SetCustomerSavedItemsList")
           ) {
             competingWriteStarted = true;
-            await addItem(
-              admin!,
-              customerId,
-              marketKey,
-              item("load-test-conflict", new Date().toISOString()),
-            );
+            competingWriteInProgress = true;
+            try {
+              await addItem(
+                admin!,
+                customerId,
+                marketKey,
+                item("load-test-conflict", new Date().toISOString()),
+              );
+            } finally {
+              competingWriteInProgress = false;
+            }
           }
           return admin!.graphql(query, options);
         },
       };
 
       staleRejected = false;
+      rereadAfterStale = false;
+      retryWriteSucceeded = false;
+      trackingRetry = true;
       const retryStart = samples.length;
       await addItem(
         retryAdmin,
@@ -228,10 +256,21 @@ describe("AC-11 saved items load test", () => {
         marketKey,
         item("load-test-retry", new Date().toISOString()),
       );
+      trackingRetry = false;
       const retrySamples = samples.slice(retryStart);
 
       const afterRetry = await getList(admin, customerId, marketKey);
       const afterProducts = afterRetry.map((entry) => entry.p).sort();
+      const bothProductsPresent =
+        afterProducts.length === 2 &&
+        afterProducts[0] === "load-test-conflict" &&
+        afterProducts[1] === "load-test-retry";
+      const conflictForced =
+        competingWriteStarted &&
+        staleRejected &&
+        rereadAfterStale &&
+        retryWriteSucceeded &&
+        bothProductsPresent;
 
       const restoreRate =
         samples.find((sample) => sample.restoreRate !== null)?.restoreRate ??
@@ -246,7 +285,7 @@ describe("AC-11 saved items load test", () => {
         forcedRetrySave: {
           calls: retrySamples,
           actualQueryCost: sumCost(retrySamples),
-          conflictForced: staleRejected,
+          conflictForced,
         },
         restoreRate,
         impliedSustainedSavesPerSecond:
@@ -256,10 +295,13 @@ describe("AC-11 saved items load test", () => {
       console.log(JSON.stringify(report, null, 2));
       expect(competingWriteStarted).toBe(true);
       expect(staleRejected).toBe(true);
+      expect(rereadAfterStale).toBe(true);
+      expect(retryWriteSucceeded).toBe(true);
       expect(afterProducts).toEqual([
         "load-test-conflict",
         "load-test-retry",
       ]);
+      expect(conflictForced).toBe(true);
       expect(saveCost).toBeGreaterThan(0);
       expect(sumCost(removeSamples)).toBeGreaterThan(0);
       expect(sumCost(retrySamples)).toBeGreaterThan(saveCost);

@@ -7,8 +7,9 @@ export const FIELD_SIZE_GUARD_BYTES = 120 * 1024;
 export const MAX_WRITE_ATTEMPTS = 3;
 
 // Compact item shape from design note section 3 (D-008). The module stores
-// these keys as supplied. `p`/`v` identify the product and variant. `t` is
-// the saved date used for newest-first reads and oldest-item removal.
+// these keys as supplied, except `t`, which is rewritten to UTC on write.
+// `p`/`v` identify the product and variant. `t` is the saved date used
+// for newest-first reads and oldest-item removal.
 export type SavedItemPrice = {
   amount: string;
   currency: string;
@@ -132,16 +133,25 @@ export function fieldByteSize(value: string): number {
   return Buffer.byteLength(value, "utf8");
 }
 
-// D-008 stores `t` as supplied. Ordering compares the instant, so an
-// offset timestamp is not ranked by its text.
-function savedAtMs(value: string): number {
+// Fixed UTC form written for every `t`: YYYY-MM-DDTHH:mm:ss.sssZ.
+// Reads and eviction still parse the instant, so a legacy offset value
+// already on the customer record is ordered correctly until the next write.
+export function normaliseSavedAt(value: string): string {
   const ms = Date.parse(value);
   if (Number.isNaN(ms)) {
     throw new SavedItemsError(
       `saved-items date ${value} is not a valid date/time`,
     );
   }
-  return ms;
+  return new Date(ms).toISOString();
+}
+
+function savedAtMs(value: string): number {
+  return Date.parse(normaliseSavedAt(value));
+}
+
+function withUtcSavedAt(item: SavedItem): SavedItem {
+  return { ...item, t: normaliseSavedAt(item.t) };
 }
 
 function newestFirst(items: SavedItem[]): SavedItem[] {
@@ -259,7 +269,7 @@ async function writeStoredList(
   stored: StoredList,
   items: SavedItem[],
 ): Promise<"written" | "stale"> {
-  const value = serializeList(items);
+  const value = serializeList(items.map(withUtcSavedAt));
   if (fieldByteSize(value) > FIELD_SIZE_GUARD_BYTES) {
     logError("saved_items_field_size_refused", {
       customerId: stored.customerGid,
@@ -310,16 +320,16 @@ async function mutateList(
   for (let attempt = 1; attempt <= MAX_WRITE_ATTEMPTS; attempt += 1) {
     const stored = await readStoredList(admin, customerId, marketKey);
     const next = mutate(stored.items);
-    const sameItems =
-      serializeList(stored.items) === serializeList(next.items);
-    if (sameItems && (stored.rawValue !== null || next.items.length === 0)) {
+    const items = next.items.map(withUtcSavedAt);
+    const sameItems = serializeList(stored.items) === serializeList(items);
+    if (sameItems && (stored.rawValue !== null || items.length === 0)) {
       return { list: newestFirst(stored.items), removed: next.removed };
     }
 
     try {
-      const outcome = await writeStoredList(admin, stored, next.items);
+      const outcome = await writeStoredList(admin, stored, items);
       if (outcome === "written") {
-        return { list: newestFirst(next.items), removed: next.removed };
+        return { list: newestFirst(items), removed: next.removed };
       }
     } catch (error) {
       lastError = error;
@@ -365,19 +375,21 @@ export async function addItem(
   await ensureListDefinition(admin, marketKey);
   const limit = await configuredLimit(admin);
 
+  const saved = withUtcSavedAt(item);
+
   return mutateList(admin, customerId, marketKey, (items) => {
     const next = items.map((entry) => ({ ...entry }));
     const sameVariant = next.findIndex(
-      (entry) => entry.p === item.p && entry.v === item.v,
+      (entry) => entry.p === saved.p && entry.v === saved.v,
     );
     if (sameVariant >= 0) {
-      next[sameVariant] = { ...item };
+      next[sameVariant] = { ...saved };
       return { items: next, removed: null };
     }
 
-    const sameProduct = next.findIndex((entry) => entry.p === item.p);
+    const sameProduct = next.findIndex((entry) => entry.p === saved.p);
     if (sameProduct >= 0) {
-      next[sameProduct] = { ...item };
+      next[sameProduct] = { ...saved };
       return { items: next, removed: null };
     }
 
@@ -387,7 +399,7 @@ export async function addItem(
       removed = next[index] ?? null;
       next.splice(index, 1);
     }
-    next.push({ ...item });
+    next.push({ ...saved });
     if (next.length > SYSTEM_MAX) {
       throw new SavedItemsError(
         `saved-items list would exceed the system maximum of ${SYSTEM_MAX}`,

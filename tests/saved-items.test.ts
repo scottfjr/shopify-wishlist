@@ -340,6 +340,29 @@ describe("saved items storage", () => {
 
     expect(result.removed?.p).toBe("OLDER");
     expect(result.list.map((entry) => entry.p)).toEqual(["NEXT", "NEWER"]);
+    const stored = JSON.parse(fields[`list_${MARKET_A}`]!.value!) as SavedItem[];
+    expect(stored.find((entry) => entry.p === "OLDER")).toBeUndefined();
+    expect(stored.find((entry) => entry.p === "NEWER")?.t).toBe(
+      "2026-01-01T23:00:00.000Z",
+    );
+    expect(stored.find((entry) => entry.p === "NEXT")?.t).toBe(
+      "2026-01-03T00:00:00.000Z",
+    );
+  });
+
+  it("AC-3 normalises t to UTC on write and keeps out-of-order offset dates", async () => {
+    const { admin, fields } = mockCustomerAdmin();
+
+    const result = await addItem(
+      admin,
+      CUSTOMER,
+      MARKET_A,
+      item("P", "M", "2026-01-02T00:30:00+02:00"),
+    );
+
+    expect(result.list[0]?.t).toBe("2026-01-01T22:30:00.000Z");
+    const stored = JSON.parse(fields[`list_${MARKET_A}`]!.value!) as SavedItem[];
+    expect(stored[0]?.t).toBe("2026-01-01T22:30:00.000Z");
   });
 
   it("AC-7 writing one market leaves the other market field byte-for-byte unchanged", async () => {

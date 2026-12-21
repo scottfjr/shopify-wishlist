@@ -143,25 +143,30 @@ Measured `extensions.cost.actualQueryCost` points:
 
 | Operation | Points | What the figure includes |
 |---|---|---|
-| First save, all-in | 28 | The load test's save window: definition lookup, definition create, settings read, list read, and write |
-| Steady-state save core | 13 | Customer list read 2 + metafield write 11 |
-| Recurring save overhead | 15 | 28 − 13. On every `addItem`, the module also looks up the list definition and reads shop settings. Only definition create is one-off |
+| First save, all-in | 28 | Definition lookup, definition create, settings read, list read, and write |
+| Read + write core | 13 | Customer list read 2 + metafield write 11. This is not the full save |
+| Non-core calls in that window | 15 | 28 − 13. Recurs on every save: definition lookup and settings read. One-off: definition create |
 | Removal | 13 | One removal |
 | Forced-retry save | 49 | This window also includes the competing write the test issues to force a retry |
 
-Restore rate: 200 points/second. The load test's implied sustained
-saves/second is `restoreRate /` all-in save cost: 200 / 28 ≈ 7.14.
-That rate uses the first measured save. 200 / 13 ≈ 15.4 counts only
-the list read and write. It is not end-to-end save throughput, because
-the definition lookup and settings read recur on every add. Neither
-figure is a pass mark.
+Restore rate: 200 points/second. The only measured end-to-end save
+window is the first save: 200 / 28 ≈ 7.14 saves/second. The 13-point
+figure is the list read and write only. 200 / 13 ≈ 15.4 is not
+end-to-end throughput, because every later save still pays for the
+definition lookup and the settings read. This run did not measure those
+recurring calls separately from the one-off definition create, so there
+is no measured steady-state points total. Neither figure is a pass mark.
 
 The run that produced these figures set `conflictForced` before the
 competing save, so the flag did not itself prove Shopify rejected a
-stale write. The load test now requires an empty customer/market list,
-cleans up only its own product IDs, and sets the conflict flag from an
-observed `STALE_OBJECT` rejection. Those stricter checks have not been
-re-run against the store.
+stale write. The load test now accepts a dedicated customer/market list
+that is empty or holds only this test's product IDs, aborts before any
+write if any other product is present, cleans up only its own product
+IDs in a `finally` block, and sets `conflictForced` only when the
+measured save observed a `STALE_OBJECT` rejection, re-read the list,
+wrote successfully, and both test products remained. The competing save
+alone cannot set that flag. Those stricter checks have not been re-run
+against the store.
 
 The earlier local failures, in order: the offline session had expired;
 then the token lacked `write_customers`; then the real blocker was
@@ -175,8 +180,13 @@ Date: 21 Dec 2026
 Status: recorded from Technical Design Note section 3
 
 Each saved item is the compact object `{ p, v, t, i, s, w, pr }`. The
-storage module persists these keys as supplied and does not rewrite them.
-Brief #3 callers should populate:
+storage module persists these keys as supplied, except `t`. On every
+write it rewrites `t` to UTC as `YYYY-MM-DDTHH:mm:ss.sssZ`
+(`Date.prototype.toISOString()`). An unparseable `t` is refused.
+Newest-first reads and oldest-item removal compare the parsed instant,
+so a legacy offset value already stored is still ordered correctly.
+Brief #3's guest `localStorage` list uses this same shape and must
+apply the same `t` rule. Brief #3 callers should populate:
 
 - `p` — product ID
 - `v` — variant ID, or `null`
@@ -188,10 +198,7 @@ Brief #3 callers should populate:
 - `pr` — price when saved, as `{ amount, currency }`
 
 No product names, images, or current prices are stored (FR-MKT-04). `pr`
-is the price at save time, not a live price. `t` is stored as supplied.
-Newest-first reads and oldest-item removal compare that value as an
-instant, so `2026-01-02T00:30:00+02:00` is older than
-`2026-01-01T23:00:00Z`.
+is the price at save time, not a live price.
 
 ## D-009 — Duplicate Saved Items app
 
