@@ -42,11 +42,10 @@ to each app's selected repositories, never all repositories:
       Repository access → add shopify-wishlist.
 - [ ] Codex GitHub app: same, when the first build starts.
 
-## Local tooling (when the first brief lands)
+## Local tooling
 
-- [ ] Node.js 18 or higher installed — required by the Shopify CLI,
-      the AI Toolkit and the Dev MCP server. On the Windows PC:
-      `winget install --id OpenJS.NodeJS.LTS -e`, then reopen
+- [ ] Node.js 22.20+ or 24.5+ (this scaffold's engine range). On the
+      Windows PC: `winget install --id OpenJS.NodeJS.LTS -e`, then reopen
       PowerShell and check `node --version`.
 - [ ] Shopify AI Toolkit / Dev MCP connected to the builder, so agents
       work from live Shopify docs and API schemas instead of guessing
@@ -54,28 +53,71 @@ to each app's selected repositories, never all repositories:
       start with the **Dev MCP server only**
       (`npx -y @shopify/dev-mcp@latest`) — docs search and GraphQL /
       Liquid / extension validation, runs locally, no store sign-in.
-      In Grok Build that is Settings → Tools and MCP, or `.cursor/mcp.json`
-      (Grok Build kept the Cursor config paths); on Windows, if the
-      standard `npx` entry errors, Shopify documents a `cmd /k npx`
-      variant. The full AI Toolkit plugin (`/add-plugin shopify` in
-      Grok Build, `codex plugin add shopify@openai-curated` for Codex,
-      or `npx skills add Shopify/shopify-ai-toolkit`) bundles more,
-      including Shopify CLI store workflows — check exactly what it
-      connects, and get Scott's approval before signing any agent into
-      the store through it. Dev MCP / toolkit telemetry is on by
-      default; opting out is Scott's call at install time.
-- [ ] Shopify app scaffolded with the Shopify CLI
-      (`npm init @shopify/app@latest`). Scaffold into a scratch folder
-      and copy in, or let Grok Build handle it in its first PR, so the
-      scaffold does not fight the existing clone. The scaffold brings
-      its own .gitignore and config; reconcile, do not duplicate.
-- [ ] `shopify app dev` runs the app locally and installs it on the
-      development store. App credentials stay in local `.env` /
-      Shopify CLI config — this repo is public.
+      In Grok Build that is Settings → Tools and MCP, or `.cursor/mcp.json`.
+      The repo also ships `.mcp.json` pointing at that Dev MCP server.
+- [x] Shopify app scaffolded (React Router + TypeScript) in Brief #1.
+- [ ] Link the local app to a Partner app and install it on the
+      development store (see below). App credentials stay in local `.env`
+      / Shopify CLI config — this repo is public.
+
+## Run the app locally against the development store
+
+From `C:\dev\shopify-wishlist` in PowerShell:
+
+```powershell
+npm install
+npx prisma generate
+npx prisma migrate deploy
+npx shopify app config link
+npx shopify app dev
+```
+
+`shopify app config link` asks you to log in and pick or create the
+Partner app. `shopify app dev` then tunnels the app, installs it on the
+chosen development store, and writes local credentials into `.env`.
+
+After the app is installed:
+
+1. Open the embedded admin home and click **Sync markets**.
+2. In the Dawn theme editor, add the **Save item** app block to the
+   product template and switch on the **Saved items embed**.
+3. Optional ping check, while `shopify app dev` is running: open
+   `https://<store>.myshopify.com/apps/saved-items/ping` while signed in
+   as a customer. The JSON names the Shopify-supplied customer ID.
+   This route is development-only.
+
+Store address: confirm the `*.myshopify.com` domain Shopify assigned to
+**sfjr wishlist dev**. Do not guess it. Put the confirmed domain in this
+file once Scott reports it.
+
+## Tests
+
+```powershell
+npm test
+npm run typecheck
+npm run lint
+npx playwright install chromium
+$env:PLAYWRIGHT_PRODUCT_URL = "https://<confirmed-store>/products/<handle>"
+npm run test:e2e
+```
+
+The Playwright smoke test skips unless `PLAYWRIGHT_PRODUCT_URL` is set.
+CI runs install, typecheck, lint, Vitest, and the Playwright smoke
+(skipped when the store URL is unset).
+
+## Pre-production checklist
+
+- [ ] Remove the dev-only ping proxy route
+      (`app/routes/apps.saved-items.ping.tsx`) and stop registering
+      `/apps/saved-items/ping`. It echoes the signed-in customer ID and
+      must never ship.
+- [ ] Replace local Prisma SQLite session storage with the hosting
+      platform's secrets store or managed key-value store (D-001).
+- [ ] Confirm the development store `*.myshopify.com` address is recorded
+      here and nowhere includes a password or token.
 
 ## Then
 
-Scott brings the wishlist requirements; Muse turns them into the first
-brief with acceptance criteria using docs/brief-template.md. The early
-design decision to settle in that brief: where wishlist data lives
-(Shopify-native metafields/metaobjects versus the app's own database).
+Scott brings remaining wishlist requirements as written briefs. Brief #1
+proves plumbing only: proxy verification, market keys, theme extension
+skeleton, settings and metaobject definitions, and CI.

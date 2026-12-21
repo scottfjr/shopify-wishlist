@@ -27,8 +27,13 @@ against the real schemas. Do not connect an agent to store management
 or sign one into the store without Scott's explicit approval; the
 Dev MCP docs/validation route needs no store sign-in.
 
-How to run and how to test: TBD until the Shopify app is scaffolded.
-Update this section in the same pull request that adds the scaffold.
+How to run: `npm install`, `npx prisma generate`, `npx prisma migrate deploy`,
+`npx shopify app config link`, then `npx shopify app dev` against the
+development store. Exact steps are in SETUP.md.
+
+How to test: `npm test` (Vitest), `npm run typecheck`, `npm run lint`.
+Playwright smoke: set `PLAYWRIGHT_PRODUCT_URL` and run `npm run test:e2e`.
+CI runs install, typecheck, lint and Vitest on every pull request.
 
 ## Roles and workflow
 
