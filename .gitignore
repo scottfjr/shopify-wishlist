@@ -1,18 +1,34 @@
 # Dependencies and build output
 node_modules/
-build/
-dist/
-.cache/
+/.cache
+/build
+/app/build
+/public/build/
+/public/_dev
+/app/public/build
+/extensions/*/dist
+.react-router/
+
+# Prisma local session database
+/prisma/dev.sqlite
+/prisma/dev.sqlite-journal
+database.sqlite
 
 # Secrets and local config — this repo is public, nothing real goes in git
 .env
 .env.*
 !.env.example
 .shopify/
+.shopify.lock
 
 # Shopify CLI local state
 shopify.app.*.toml
 !shopify.app.toml
+
+# Test output
+/playwright-report/
+/test-results/
+/blob-report/
 
 # Logs and OS noise
 *.log

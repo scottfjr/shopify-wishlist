@@ -1,0 +1,29 @@
+{%- liquid
+  assign market_key = localization.market.metafields["$app"].saved_items_key.value
+  assign product_id = product.id
+-%}
+<div
+  class="saved-items-block"
+  data-saved-items-block
+  data-product-id="{{ product_id }}"
+  data-market-key="{{ market_key | escape }}"
+>
+  <p class="saved-items-block__label">{{ 'save_item_label' | t }}</p>
+  <p class="saved-items-block__meta">Product {{ product_id }}</p>
+  {%- if market_key != blank -%}
+    <p class="saved-items-block__meta">Market key {{ market_key | escape }}</p>
+  {%- else -%}
+    <p class="saved-items-block__meta">{{ 'save_item_unavailable' | t }}</p>
+  {%- endif -%}
+</div>
+
+{% schema %}
+{
+  "name": "Save item",
+  "target": "content",
+  "enabled_on": {
+    "templates": ["product"]
+  },
+  "settings": []
+}
+{% endschema %}
