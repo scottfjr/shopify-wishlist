@@ -130,11 +130,12 @@ The load test is `npm run test:load`. Inputs:
   written by `shopify app dev`, not a pasted token
 - customer ID: a development-store test customer, supplied at run time
 
-This cloud environment has no `prisma/dev.sqlite` session store, no
-`.env`, and no Shopify CLI login, so it cannot draw that session. Scott
-can run `npm run test:load` in the local dev terminal once a test
-customer ID is available. No points figures are recorded here until that
-run happens. There is no pass threshold (OQ-5).
+This cloud environment cannot draw that session. `prisma/dev.sqlite`
+exists after migrate, but the `Session` table has 0 rows. There is no
+`.env`, and Shopify CLI is not logged in. Scott can run
+`npm run test:load` in the local dev terminal once a test customer ID
+is available. No points figures are recorded here until that run
+happens. There is no pass threshold (OQ-5).
 
 ## D-008 — Saved-item field semantics
 
