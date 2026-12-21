@@ -7,8 +7,9 @@ embedded = true
 
 [access_scopes]
 # Confirmed against shopify.dev access-scope docs on 21 Dec 2026.
-# See docs/decisions.md D-002. Customer scopes wait for Brief #2.
-scopes = "write_app_proxy,read_markets,read_market_metafields,write_market_metafields,write_metaobjects,write_metaobject_definitions"
+# See docs/decisions.md D-002 and D-006. write_customers covers customer
+# metafield reads and writes for the storage layer.
+scopes = "write_app_proxy,read_markets,read_market_metafields,write_market_metafields,write_metaobjects,write_metaobject_definitions,write_customers"
 
 [app_proxy]
 url = "/apps/saved-items"

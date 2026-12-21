@@ -10,9 +10,8 @@ corporate Shopify instance, no work data.
 - [x] Development store created 21 Dec 2026: **sfjr wishlist dev**,
       testing **Advanced** plan features, generated test data accepted,
       feature preview left off (stable, generally-available APIs only).
-- [ ] Confirm the store address Shopify assigned
-      (`*.myshopify.com`) and tell Muse — it goes in the first brief,
-      never a password or token.
+- [x] Store address: `sfjr-wishlist-dev.myshopify.com`
+      (confirmed 21 Dec 2026). Never a password or token.
 
 ## Repo (Scott, PowerShell — Muse cannot create repos)
 
@@ -82,13 +81,11 @@ After the app is installed:
 2. In the Dawn theme editor, add the **Save item** app block to the
    product template and switch on the **Saved items embed**.
 3. Optional ping check, while `shopify app dev` is running: open
-   `https://<store>.myshopify.com/apps/saved-items/ping` while signed in
-   as a customer. The JSON names the Shopify-supplied customer ID.
-   This route is development-only.
+   `https://sfjr-wishlist-dev.myshopify.com/apps/saved-items/ping` while
+   signed in as a customer. The JSON names the Shopify-supplied customer
+   ID. This route is development-only.
 
-Store address: confirm the `*.myshopify.com` domain Shopify assigned to
-**sfjr wishlist dev**. Do not guess it. Put the confirmed domain in this
-file once Scott reports it.
+Store address: `sfjr-wishlist-dev.myshopify.com`.
 
 ## Tests
 
@@ -97,13 +94,35 @@ npm test
 npm run typecheck
 npm run lint
 npx playwright install chromium
-$env:PLAYWRIGHT_PRODUCT_URL = "https://<confirmed-store>/products/<handle>"
+$env:PLAYWRIGHT_PRODUCT_URL = "https://sfjr-wishlist-dev.myshopify.com/products/<handle>"
 npm run test:e2e
 ```
 
 The Playwright smoke test skips unless `PLAYWRIGHT_PRODUCT_URL` is set.
 CI runs install, typecheck, lint, Vitest, and the Playwright smoke
 (skipped when the store URL is unset).
+
+Admin API load test (Brief #2 AC-11), while `shopify app dev` has stored
+an offline session:
+
+```powershell
+$env:SHOPIFY_SHOP_DOMAIN = "sfjr-wishlist-dev.myshopify.com"
+$env:SAVED_ITEMS_MARKET_KEY = "acb9f40e6001"
+$env:SAVED_ITEMS_CUSTOMER_ID = "<dev-store test customer id>"
+npm run test:load
+```
+
+Use a dedicated test customer whose market list is empty, or holds only
+this test's own product IDs, and a saved-items limit of at least 2. The
+load test aborts before writing if the list holds any other product. It
+removes only its own test product IDs afterwards.
+
+The load test reads the offline Admin API token from `prisma/dev.sqlite`,
+Session id `offline_sfjr-wishlist-dev.myshopify.com`, written by
+`shopify app dev`. That access token expires after one hour, so re-open
+the app before a run if the session is stale. `SHOPIFY_ADMIN_TOKEN` is
+used only when that session row is absent. Vitest does not load `.env`.
+Do not paste a token into the repo or chat.
 
 ## Pre-production checklist
 
@@ -113,8 +132,14 @@ CI runs install, typecheck, lint, Vitest, and the Playwright smoke
       must never ship.
 - [ ] Replace local Prisma SQLite session storage with the hosting
       platform's secrets store or managed key-value store (D-001).
-- [ ] Confirm the development store `*.myshopify.com` address is recorded
-      here and nowhere includes a password or token.
+- [x] Development store address recorded: `sfjr-wishlist-dev.myshopify.com`.
+      Never a password or token.
+- [ ] Remove the duplicate Partner app named Saved Items. Setup created
+      two apps with that name. Keep the one whose client ID matches
+      `client_id` in the local `shopify.app.toml` after
+      `shopify app config link`. Level 1 protected customer data belongs
+      on that CLI-linked app, reason "App functionality". See
+      `docs/decisions.md` D-009. Do not delete either app from git.
 
 ## Then
 

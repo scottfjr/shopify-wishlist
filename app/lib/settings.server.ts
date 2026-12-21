@@ -69,6 +69,16 @@ export function validateSettings(input: {
   };
 }
 
+export async function readSettings(
+  admin: AdminGraphqlClient,
+): Promise<AppSettings> {
+  const current = await readShop(admin);
+  if (!current.rawSettings) {
+    return { ...DEFAULT_SETTINGS };
+  }
+  return parseStoredSettings(current.rawSettings);
+}
+
 async function readShop(admin: AdminGraphqlClient): Promise<{
   shopId: string;
   rawSettings: string | null;
