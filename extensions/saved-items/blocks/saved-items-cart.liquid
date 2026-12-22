@@ -1,6 +1,6 @@
 {%- liquid
   assign market_key = localization.market.metafields["$app"].saved_items_key.value
-  assign line_selector = block.settings.line_selector | default: ".cart-item"
+  assign line_selector = block.settings.line_selector | default: "#main-cart-items .cart-item"
   assign line_key_selector = block.settings.line_key_selector | default: "[data-quantity-line-key]"
   assign label_move = block.settings.label_move_to_saved
   if label_move == blank
@@ -26,7 +26,17 @@
         {%- assign chunk_offset = offset_s | plus: 0 -%}
         {%- for item in cart.items offset: chunk_offset limit: 50 -%}
           {%- if needs_comma -%},{%- endif -%}
-          {"key":{{ item.key | json }},"variantId":{{ item.variant_id | json }},"productId":{{ item.product_id | json }},"price":{% if item.final_price == blank %}null{% else %}{"amount":{{ item.final_price | times: 1.0 | divided_by: 100.0 | json }},"currency":{{ currency_code | json }}}{% endif %}}
+          {%- assign price_raw = item.final_price -%}
+          {%- assign price_text = price_raw | append: "" -%}
+          {%- assign price_ok = false -%}
+          {%- if price_raw != blank or price_raw == 0 -%}
+            {%- assign price_number = price_raw | plus: 0 -%}
+            {%- assign price_roundtrip = price_number | append: "" -%}
+            {%- if price_text == price_roundtrip -%}
+              {%- assign price_ok = true -%}
+            {%- endif -%}
+          {%- endif -%}
+          {"key":{{ item.key | json }},"variantId":{{ item.variant_id | json }},"productId":{{ item.product_id | json }},"price":{% if price_ok %}{"amount":{{ price_number | times: 1.0 | divided_by: 100.0 | json }},"currency":{{ currency_code | json }}}{% else %}null{% endif %}}
           {%- assign needs_comma = true -%}
         {%- endfor -%}
       {%- endfor -%}
@@ -60,7 +70,7 @@
       "type": "text",
       "id": "line_selector",
       "label": "t:settings.cart_line_selector.label",
-      "default": ".cart-item",
+      "default": "#main-cart-items .cart-item",
       "info": "t:settings.cart_line_selector.info"
     },
     {

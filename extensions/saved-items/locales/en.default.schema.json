@@ -54,7 +54,7 @@
     },
     "cart_line_selector": {
       "label": "Cart line selector",
-      "info": "CSS selector for one bag line container. Dawn uses .cart-item."
+      "info": "CSS selector for one bag line container, scoped to the intended cart. Dawn's cart page uses #main-cart-items .cart-item."
     },
     "cart_line_key_selector": {
       "label": "Cart line key selector",
