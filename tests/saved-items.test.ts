@@ -4,6 +4,7 @@ import type { AdminGraphqlClient } from "../app/lib/admin";
 import {
   FIELD_SIZE_GUARD_BYTES,
   addItem,
+  changeVariant,
   fieldByteSize,
   getList,
   removeItem,
@@ -416,6 +417,26 @@ describe("saved items storage", () => {
       "saved_items_field_size_refused",
       expect.objectContaining({ guardBytes: FIELD_SIZE_GUARD_BYTES }),
     );
+  });
+
+  it("AC-5 size change keeps saved date and writes once", async () => {
+    const { admin, fields, writes } = mockCustomerAdmin();
+    seedList(fields, MARKET_A, [
+      item("P", "M", "2026-01-01T00:00:00.000Z", {
+        pr: { amount: "20.00", currency: "GBP" },
+      }),
+      item("Q", "S", "2026-01-02T00:00:00.000Z"),
+    ]);
+
+    const list = await changeVariant(admin, CUSTOMER, MARKET_A, "P", "L");
+    expect(list.find((entry) => entry.p === "P")).toMatchObject({
+      p: "P",
+      v: "L",
+      t: "2026-01-01T00:00:00.000Z",
+      pr: { amount: "20.00", currency: "GBP" },
+    });
+    expect(list.map((entry) => entry.p)).toEqual(["Q", "P"]);
+    expect(writes).toHaveLength(1);
   });
 
   it("AC-9 removing a product that is not in the list succeeds and changes nothing", async () => {

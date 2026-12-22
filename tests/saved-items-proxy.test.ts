@@ -7,8 +7,9 @@ import {
   handleRemoveRequest,
   handleSaveRequest,
   handleSeedRequest,
+  handleSizeRequest,
 } from "../app/lib/saved-items-proxy.server";
-import { addItem, removeItem } from "../app/lib/saved-items.server";
+import { addItem, changeVariant, removeItem } from "../app/lib/saved-items.server";
 import { action, loader } from "../app/routes/apps.saved-items.seed";
 
 vi.mock("../app/lib/saved-items.server", async () => {
@@ -18,6 +19,7 @@ vi.mock("../app/lib/saved-items.server", async () => {
   return {
     ...actual,
     addItem: vi.fn(),
+    changeVariant: vi.fn(),
     removeItem: vi.fn(),
   };
 });
@@ -26,10 +28,12 @@ const SECRET = "hush";
 const NOW = 1_317_327_555;
 const addItemMock = vi.mocked(addItem);
 const removeItemMock = vi.mocked(removeItem);
+const changeVariantMock = vi.mocked(changeVariant);
 
 afterEach(() => {
   addItemMock.mockReset();
   removeItemMock.mockReset();
+  changeVariantMock.mockReset();
 });
 
 function signedQuery(
@@ -193,6 +197,108 @@ describe("AC-9 save failure is returned as unavailable", () => {
     const response = await handleSaveRequest(request, SECRET, getAdmin, NOW);
     expect(response.status).toBe(503);
     expect(await response.json()).toEqual({ error: "unavailable" });
+  });
+});
+
+describe("AC-11 save stores Shopify-rendered price-when-saved", () => {
+  it("stores a well-formed client price and ignores a malformed one", async () => {
+    addItemMock.mockResolvedValue({
+      list: [
+        {
+          p: "111",
+          v: "222",
+          t: "2026-12-21T12:00:00.000Z",
+          i: null,
+          s: "storefront",
+          w: "pdp",
+          pr: { amount: "19.99", currency: "GBP" },
+        },
+      ],
+      removed: null,
+    });
+    const query = signedQuery();
+    const priced = new Request(
+      `https://app.example/apps/saved-items/save?${query}`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          marketKey: "acb9f40e6001",
+          productId: "111",
+          variantId: "222",
+          priceWhenSaved: { amount: "19.99", currency: "GBP" },
+        }),
+      },
+    );
+    await handleSaveRequest(priced, SECRET, getAdmin, NOW);
+    expect(addItemMock).toHaveBeenLastCalledWith(
+      expect.anything(),
+      "42",
+      "acb9f40e6001",
+      expect.objectContaining({
+        pr: { amount: "19.99", currency: "GBP" },
+      }),
+    );
+
+    const malformed = new Request(
+      `https://app.example/apps/saved-items/save?${query}`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          marketKey: "acb9f40e6001",
+          productId: "111",
+          variantId: "222",
+          priceWhenSaved: { amount: "free", currency: "GBP" },
+        }),
+      },
+    );
+    await handleSaveRequest(malformed, SECRET, getAdmin, NOW);
+    expect(addItemMock).toHaveBeenLastCalledWith(
+      expect.anything(),
+      "42",
+      "acb9f40e6001",
+      expect.objectContaining({ pr: null }),
+    );
+  });
+});
+
+describe("size proxy", () => {
+  it("AC-5 changes only the signed customer's variant in one write", async () => {
+    changeVariantMock.mockResolvedValue([
+      {
+        p: "111",
+        v: "333",
+        t: "2026-12-21T12:00:00.000Z",
+        i: null,
+        s: "storefront",
+        w: "pdp",
+        pr: null,
+      },
+    ]);
+    const query = signedQuery();
+    const request = new Request(
+      `https://app.example/apps/saved-items/size?${query}`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          marketKey: "acb9f40e6001",
+          productId: "111",
+          variantId: "333",
+          customerId: "999",
+        }),
+      },
+    );
+    const response = await handleSizeRequest(request, SECRET, getAdmin, NOW);
+    expect(response.status).toBe(200);
+    expect(changeVariantMock).toHaveBeenCalledWith(
+      expect.anything(),
+      "42",
+      "acb9f40e6001",
+      "111",
+      "333",
+    );
   });
 });
 

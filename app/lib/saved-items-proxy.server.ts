@@ -6,8 +6,10 @@ import {
 } from "./proxy-auth.server";
 import {
   addItem,
+  changeVariant,
   removeItem,
   type SavedItem,
+  type SavedItemPrice,
 } from "./saved-items.server";
 import {
   recordSavedItemRemoved,
@@ -26,6 +28,8 @@ type WriteBody = {
   variantId?: unknown;
   surface?: unknown;
   customerId?: unknown;
+  priceWhenSaved?: unknown;
+  pr?: unknown;
 };
 
 async function readBody(request: Request): Promise<WriteBody> {
@@ -42,6 +46,8 @@ async function readBody(request: Request): Promise<WriteBody> {
         variantId: form.get("variantId"),
         surface: form.get("surface"),
         customerId: form.get("customerId"),
+        priceWhenSaved: form.get("priceWhenSaved"),
+        pr: form.get("pr"),
       };
     }
   } catch {
@@ -88,9 +94,40 @@ function parseWriteInput(body: WriteBody):
   };
 }
 
+const PRICE_AMOUNT = /^\d+(\.\d+)?$/;
+const CURRENCY = /^[A-Z]{3}$/;
+
+export function parsePriceWhenSaved(value: unknown): SavedItemPrice | null {
+  if (value == null || value === "") return null;
+  let parsed: unknown = value;
+  if (typeof value === "string") {
+    try {
+      parsed = JSON.parse(value) as unknown;
+    } catch {
+      return null;
+    }
+  }
+  if (!parsed || typeof parsed !== "object") return null;
+  const record = parsed as { amount?: unknown; currency?: unknown };
+  const amount =
+    typeof record.amount === "number" ? String(record.amount) : record.amount;
+  const currency = record.currency;
+  if (
+    typeof amount !== "string" ||
+    !PRICE_AMOUNT.test(amount) ||
+    typeof currency !== "string" ||
+    !CURRENCY.test(currency)
+  ) {
+    return null;
+  }
+  return { amount, currency };
+}
+
 function storefrontItem(
   productId: string,
   variantId: string | null,
+  priceWhenSaved: SavedItemPrice | null,
+  surface: SavedItem["w"] = "pdp",
 ): SavedItem {
   return {
     p: productId,
@@ -98,11 +135,13 @@ function storefrontItem(
     t: new Date().toISOString(),
     i: null,
     s: "storefront",
-    w: "pdp",
-    // Price-when-saved stays unset until a market-context lookup can be
-    // done without trusting the client or adding an unmeasured Admin cost.
-    pr: null,
+    w: surface,
+    pr: priceWhenSaved,
   };
+}
+
+function surfaceFrom(body: WriteBody): "pdp" | "saved-page" {
+  return body.surface === "saved-page" ? "saved-page" : "pdp";
 }
 
 export async function handleSaveRequest(
@@ -136,18 +175,22 @@ export async function handleSaveRequest(
 
   try {
     const admin = await getAdmin(verified.shop);
+    const priceWhenSaved = parsePriceWhenSaved(
+      body.priceWhenSaved ?? body.pr,
+    );
+    const surface = surfaceFrom(body);
     const result = await addItem(
       admin,
       verified.loggedInCustomerId,
       input.marketKey,
-      storefrontItem(input.productId, input.variantId),
+      storefrontItem(input.productId, input.variantId, priceWhenSaved, surface),
     );
     const event = {
       productId: input.productId,
       variantId: input.variantId,
       marketKey: input.marketKey,
-      surface: "pdp" as const,
-      priceWhenSaved: null,
+      surface,
+      priceWhenSaved,
     };
     recordSavedItemSaved(event);
     if (result.removed) {
@@ -213,8 +256,8 @@ export async function handleRemoveRequest(
       productId: input.productId,
       variantId: input.variantId,
       marketKey: input.marketKey,
-      surface: "pdp",
-      priceWhenSaved: null,
+      surface: surfaceFrom(body),
+      priceWhenSaved: parsePriceWhenSaved(body.priceWhenSaved ?? body.pr),
     });
     return Response.json({
       items: idsOnly(list),
@@ -308,7 +351,7 @@ export async function handleSeedRequest(
       admin,
       verified.loggedInCustomerId,
       marketKey,
-      storefrontItem(productId, variantId),
+      storefrontItem(productId, variantId, null),
     );
     return Response.json({
       customerId: verified.loggedInCustomerId,
@@ -318,6 +361,57 @@ export async function handleSeedRequest(
     });
   } catch (error) {
     logError("saved_items_seed_failed", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return jsonError(503, "unavailable");
+  }
+}
+
+export async function handleSizeRequest(
+  request: Request,
+  clientSecret: string | undefined,
+  getAdmin: ProxyAdminLoader,
+  nowSeconds?: number,
+): Promise<Response> {
+  if (request.method !== "POST") {
+    return jsonError(405, "method_not_allowed");
+  }
+
+  const verified = verifyAppProxyQuery(
+    queryStringFrom(request),
+    clientSecret,
+    nowSeconds,
+  );
+  if (!verified.ok) {
+    return jsonError(verified.status, "unauthorized");
+  }
+  if (!verified.loggedInCustomerId) {
+    return jsonError(401, "unauthorized");
+  }
+
+  const body = await readBody(request);
+  customerIdFromBody(body);
+  const input = parseWriteInput(body);
+  if (!input.ok) {
+    return jsonError(400, "invalid_request");
+  }
+
+  try {
+    const admin = await getAdmin(verified.shop);
+    const list = await changeVariant(
+      admin,
+      verified.loggedInCustomerId,
+      input.marketKey,
+      input.productId,
+      input.variantId,
+    );
+    return Response.json({
+      items: idsOnly(list),
+      count: list.length,
+      removed: null,
+    });
+  } catch (error) {
+    logError("saved_items_size_failed", {
       error: error instanceof Error ? error.message : String(error),
     });
     return jsonError(503, "unavailable");
