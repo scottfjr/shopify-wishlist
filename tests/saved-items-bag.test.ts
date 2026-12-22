@@ -167,6 +167,7 @@ function cartHtml(options: {
   lines: Array<Record<string, unknown>>;
   containers: string;
   lineSelector?: string;
+  keySelector?: string;
 }) {
   const state = {
     marketKey: "640264ab53e5",
@@ -184,7 +185,7 @@ function cartHtml(options: {
     <div
       data-saved-items-cart
       data-line-selector="${options.lineSelector || "#main-cart-items .cart-item"}"
-      data-line-key-selector="[data-quantity-line-key]"
+      data-line-key-selector="${options.keySelector || "[data-quantity-line-key]"}"
       data-currency="GBP"
     >
       <script type="application/json" data-saved-items-cart-lines>${JSON.stringify(options.lines)}</script>
@@ -979,6 +980,39 @@ describe("bag moves", () => {
     ]);
   });
 
+  it("does not add when availability is missing or null", async () => {
+    async function attempt(available: unknown) {
+      const item = {
+        p: "11",
+        v: "111",
+        t: "2026-12-22T10:00:00.000Z",
+        pr: null,
+      };
+      const product = productFixture({ id: "11", title: "Coat" });
+      product.variants.nodes[0]!.availableForSale = available as boolean;
+      const window = prepareSavedPage(pageHtml({ signedIn: true, items: [item] }));
+      mockFetch(window, (call) => {
+        if (call.url.includes("cart/add.js")) {
+          throw new Error("cart should not be called");
+        }
+        return catalogue(call, product) || {};
+      });
+      startSavedPage(window);
+      await readyMove(window);
+      click(window, "[data-saved-items-page-bag]");
+      await vi.waitFor(() =>
+        expect(window.document.body.textContent).toContain(
+          "Could not add this item to the bag. Please try again.",
+        ),
+      );
+      expect(window.document.body.textContent).not.toContain("That size sold out.");
+      expect(fetches.every((call) => !call.url.includes("cart/add.js"))).toBe(true);
+      expect(window.document.querySelector("[data-saved-items-entry]")).toBeTruthy();
+    }
+    await attempt(undefined);
+    await attempt(null);
+  });
+
   it("refreshes the configured cart sections after a confirmed add", async () => {
     const item = {
       p: "11",
@@ -1026,11 +1060,286 @@ describe("bag moves", () => {
     );
   });
 
-  it("associates Dawn cart rows from the remove-link key and shows the control in the row", () => {
+  it("discards a superseded section refresh and keeps one add per click", async () => {
+    const items = [
+      {
+        p: "11",
+        v: "111",
+        t: "2026-12-22T10:00:00.000Z",
+        pr: null,
+      },
+      {
+        p: "22",
+        v: "222",
+        t: "2026-12-22T10:01:00.000Z",
+        pr: null,
+      },
+    ];
+    const window = prepareSavedPage(
+      `${pageHtml({ signedIn: true, items })}
+       <div id="CartDrawer">empty drawer</div>
+       <a id="cart-icon-bubble">0</a>`,
+    );
+    let releaseFirst: ((value: unknown) => void) | undefined;
+    let sectionCalls = 0;
+    mockFetch(window, (call) => {
+      if (call.url.includes("cart/add.js")) {
+        const id = JSON.parse(call.body).id === "111" ? 111 : 222;
+        return { id, quantity: 1, variant_id: id, key: `${id}:k` };
+      }
+      if (call.url.includes("sections=")) {
+        sectionCalls += 1;
+        const count = String(sectionCalls);
+        const body = {
+          "cart-drawer": `<div class="shopify-section"><div id="CartDrawer">count ${count}</div></div>`,
+          "cart-icon-bubble": `<div class="shopify-section"><a id="cart-icon-bubble">${count}</a></div>`,
+        };
+        if (sectionCalls === 1) {
+          return new Promise((resolve) => {
+            releaseFirst = resolve;
+          }).then(() => body);
+        }
+        return body;
+      }
+      if (call.url.includes("graphql")) {
+        const second = call.body.includes("22");
+        return {
+          data: {
+            nodes: [
+              productFixture({
+                id: second ? "22" : "11",
+                title: second ? "Scarf" : "Coat",
+                variant: second ? "222" : "111",
+              }),
+            ],
+          },
+        };
+      }
+      return {};
+    });
+    startSavedPage(window);
+    await vi.waitFor(() =>
+      expect(window.document.querySelectorAll("[data-saved-items-page-bag]")).toHaveLength(2),
+    );
+    click(window, "[data-product-id='11'][data-saved-items-page-bag]");
+    await vi.waitFor(() => expect(releaseFirst).toBeTypeOf("function"));
+    click(window, "[data-product-id='22'][data-saved-items-page-bag]");
+    await vi.waitFor(() =>
+      expect(window.document.querySelector("#cart-icon-bubble")?.textContent).toBe("2"),
+    );
+    releaseFirst?.({});
+    await vi.waitFor(() =>
+      expect(fetches.filter((call) => call.url.includes("sections="))).toHaveLength(2),
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(window.document.querySelector("#cart-icon-bubble")?.textContent).toBe("2");
+    expect(window.document.querySelector("#CartDrawer")?.textContent).toContain("count 2");
+    expect(fetches.filter((call) => call.url.includes("cart/add.js"))).toHaveLength(2);
+
+    fetches.length = 0;
+    const rejected = prepareSavedPage(
+      `${pageHtml({ signedIn: true, items: [items[0]!] })}
+       <a id="cart-icon-bubble">0</a>`,
+    );
+    mockFetch(rejected, (call) => {
+      if (call.url.includes("cart/add.js")) {
+        return { id: 111, quantity: 1, variant_id: 111 };
+      }
+      if (call.url.includes("sections=")) throw new Error("refresh failed");
+      return catalogue(call) || {};
+    });
+    startSavedPage(rejected);
+    await readyMove(rejected);
+    click(rejected, "[data-saved-items-page-bag]");
+    await vi.waitFor(() =>
+      expect(rejected.document.body.textContent).toContain("Added to bag"),
+    );
+    expect(fetches.filter((call) => call.url.includes("cart/add.js"))).toHaveLength(1);
+  });
+
+  it("renders a confirmed add through the theme drawer and notification", async () => {
+    const item = {
+      p: "11",
+      v: "111",
+      t: "2026-12-22T10:00:00.000Z",
+      pr: null,
+    };
+    const window = prepareSavedPage(
+      `${pageHtml({ signedIn: true, items: [item] })}
+       <cart-drawer>
+         <div id="CartDrawer-Overlay"></div>
+         <div id="CartDrawer">empty drawer</div>
+       </cart-drawer>
+       <a id="cart-icon-bubble">0</a>`,
+    );
+    const drawer = window.document.querySelector("cart-drawer") as unknown as {
+      renderContents: (state: {
+        id?: number;
+        key?: string;
+        sections: Record<string, string>;
+      }) => void;
+      close: () => void;
+      open: () => void;
+    };
+    const drawerRenders: Array<{ id?: number; key?: string }> = [];
+    drawer.close = () => {
+      window.document.querySelector("cart-drawer")?.setAttribute("data-closed", "1");
+    };
+    drawer.open = () => {};
+    drawer.renderContents = (state) => {
+      drawerRenders.push({ id: state.id, key: state.key });
+      const next = new window.DOMParser()
+        .parseFromString(state.sections["cart-drawer"] || "", "text/html")
+        .querySelector("#CartDrawer");
+      const host = window.document.querySelector("#CartDrawer");
+      if (host && next) host.innerHTML = next.innerHTML;
+      window.document
+        .querySelector("#CartDrawer-Overlay")
+        ?.addEventListener("click", () => drawer.close());
+    };
+    mockFetch(window, (call) => {
+      if (call.url.includes("cart/add.js")) {
+        return { id: 111, key: "111:aaa", variant_id: 111, product_id: 11 };
+      }
+      if (call.url.includes("sections=")) {
+        return {
+          "cart-drawer":
+            '<div class="shopify-section"><div id="CartDrawer">drawer holds M</div></div>',
+          "cart-icon-bubble":
+            '<div class="shopify-section"><a id="cart-icon-bubble">1</a></div>',
+        };
+      }
+      return catalogue(call) || {};
+    });
+    startSavedPage(window);
+    await readyMove(window);
+    click(window, "[data-saved-items-page-bag]");
+    await vi.waitFor(() =>
+      expect(window.document.querySelector("#CartDrawer")?.textContent).toContain(
+        "drawer holds M",
+      ),
+    );
+    expect(drawerRenders).toEqual([{ id: 111, key: "111:aaa" }]);
+    (window.document.querySelector("#CartDrawer-Overlay") as unknown as { click: () => void }).click();
+    expect(window.document.querySelector("cart-drawer")?.getAttribute("data-closed")).toBe(
+      "1",
+    );
+
+    const noteWindow = prepareSavedPage(
+      `${pageHtml({ signedIn: true, items: [item] }).replace(
+        'data-cart-sections="cart-drawer,cart-icon-bubble"',
+        'data-cart-sections="cart-notification-product,cart-notification-button,cart-icon-bubble"',
+      )}
+       <cart-notification>
+         <div id="cart-notification-product">old</div>
+         <div id="cart-notification-button">View bag</div>
+       </cart-notification>
+       <a id="cart-icon-bubble">0</a>`,
+    );
+    const note = noteWindow.document.querySelector("cart-notification") as unknown as {
+      renderContents: (state: { key?: string; sections: Record<string, string> }) => void;
+    };
+    const noteRenders: Array<string | undefined> = [];
+    note.renderContents = (state) => {
+      noteRenders.push(state.key);
+      const parsed = new noteWindow.DOMParser().parseFromString(
+        state.sections["cart-notification-product"] || "",
+        "text/html",
+      );
+      const line = parsed.querySelector(
+        `[id="cart-notification-product-${state.key}"]`,
+      );
+      const host = noteWindow.document.querySelector("#cart-notification-product");
+      if (host && line) host.innerHTML = line.innerHTML;
+    };
+    mockFetch(noteWindow, (call) => {
+      if (call.url.includes("cart/add.js")) {
+        return { id: 111, key: "111:aaa", variant_id: 111, product_id: 11 };
+      }
+      if (call.url.includes("sections=")) {
+        return {
+          "cart-notification-product":
+            '<div class="shopify-section"><div id="cart-notification-product-111:aaa">Hoodie</div><div id="cart-notification-product-222:bbb">Scarf</div></div>',
+          "cart-notification-button":
+            '<div class="shopify-section"><div id="cart-notification-button">View bag</div></div>',
+          "cart-icon-bubble":
+            '<div class="shopify-section"><a id="cart-icon-bubble">2</a></div>',
+        };
+      }
+      return catalogue(call) || {};
+    });
+    startSavedPage(noteWindow);
+    await readyMove(noteWindow);
+    click(noteWindow, "[data-saved-items-page-bag]");
+    await vi.waitFor(() =>
+      expect(
+        noteWindow.document.querySelector("#cart-notification-product")?.textContent,
+      ).toContain("Hoodie"),
+    );
+    expect(
+      noteWindow.document.querySelector("#cart-notification-product")?.textContent,
+    ).not.toContain("Scarf");
+    expect(noteRenders).toEqual(["111:aaa"]);
+  });
+
+  it("rebinds drawer overlay dismissal when the theme has no renderer", async () => {
+    const item = {
+      p: "11",
+      v: "111",
+      t: "2026-12-22T10:00:00.000Z",
+      pr: null,
+    };
+    const window = prepareSavedPage(
+      `${pageHtml({ signedIn: true, items: [item] })}
+       <cart-drawer>
+         <div id="CartDrawer-Overlay"></div>
+         <div id="CartDrawer">empty drawer</div>
+       </cart-drawer>
+       <a id="cart-icon-bubble">0</a>`,
+    );
+    const drawer = window.document.querySelector("cart-drawer") as unknown as {
+      close: () => void;
+      open: () => void;
+    };
+    drawer.close = () => {
+      window.document.querySelector("cart-drawer")?.setAttribute("data-closed", "1");
+    };
+    drawer.open = () => {};
+    mockFetch(window, (call) => {
+      if (call.url.includes("cart/add.js")) {
+        return { id: 111, key: "111:aaa", variant_id: 111, product_id: 11 };
+      }
+      if (call.url.includes("sections=")) {
+        return {
+          "cart-drawer":
+            '<div class="shopify-section"><div id="CartDrawer">drawer holds M</div></div>',
+          "cart-icon-bubble":
+            '<div class="shopify-section"><a id="cart-icon-bubble">1</a></div>',
+        };
+      }
+      return catalogue(call) || {};
+    });
+    startSavedPage(window);
+    await readyMove(window);
+    click(window, "[data-saved-items-page-bag]");
+    await vi.waitFor(() =>
+      expect(window.document.querySelector("#CartDrawer")?.textContent).toContain(
+        "drawer holds M",
+      ),
+    );
+    (window.document.querySelector("#CartDrawer-Overlay") as unknown as { click: () => void }).click();
+    expect(window.document.querySelector("cart-drawer")?.getAttribute("data-closed")).toBe(
+      "1",
+    );
+  });
+
+  it("associates Dawn cart rows from the remove-link key and shows the control in the row", async () => {
     const window = loadCart(
       cartHtml({
         signedIn: false,
         lineSelector: "#main-cart-items .cart-item",
+        keySelector: "[data-quantity-line-key], a[href*='/cart/change']",
         lines: [
           {
             key: "111:aaa",
@@ -1109,6 +1418,91 @@ describe("bag moves", () => {
         "#CartDrawer-Item-1 [data-saved-items-cart-move]",
       ),
     ).toBeNull();
+    const reload = vi.fn();
+    Object.defineProperty(window, "location", {
+      value: { reload },
+      configurable: true,
+    });
+    let cartItems = [
+      { key: "111:aaa", variant_id: 111, product_id: 11, final_price: 2000 },
+      { key: "222:bbb", variant_id: 222, product_id: 22, final_price: 1500 },
+    ];
+    mockFetch(window, (call) => {
+      if (call.url.includes("cart.js") && !call.url.includes("change.js")) {
+        return { items: cartItems };
+      }
+      if (call.url.includes("cart/change.js")) {
+        const body = JSON.parse(call.body) as { id: string };
+        cartItems = cartItems.filter((line) => line.key !== body.id);
+        return { items: cartItems };
+      }
+      throw new Error("unexpected " + call.url);
+    });
+    click(window, "#CartItem-1 [data-saved-items-cart-move]");
+    await vi.waitFor(() => expect(reload).toHaveBeenCalled());
+    expect(storedGuest(window)[0]).toMatchObject({
+      p: "11",
+      v: "111",
+      w: "bag",
+    });
+    const change = fetches.find((call) => call.url.includes("cart/change.js"));
+    expect(JSON.parse(change!.body)).toEqual({ id: "111:aaa", quantity: 0 });
+  });
+
+  it("gives no control when a row's markers disagree", async () => {
+    async function attempt(keySelector: string, href: string) {
+      const window = loadCart(
+        cartHtml({
+          signedIn: false,
+          keySelector,
+          lines: [
+            {
+              key: "111:aaa",
+              variantId: 111,
+              productId: 11,
+              price: { amount: 20, currency: "GBP" },
+            },
+            {
+              key: "222:bbb",
+              variantId: 222,
+              productId: 22,
+              price: { amount: 15, currency: "GBP" },
+            },
+          ],
+          containers: `
+            <div id="main-cart-items">
+              <table>
+                <tr class="cart-item" id="CartItem-1">
+                  <td class="cart-item__quantity">
+                    <input data-quantity-line-key="111:aaa" />
+                    <a href="${href}">Remove</a>
+                  </td>
+                </tr>
+              </table>
+            </div>
+          `,
+        }),
+      );
+      mockFetch(window, () => {
+        throw new Error("cart should not be called");
+      });
+      expect(
+        window.document.querySelector("[data-saved-items-cart-move]"),
+      ).toBeNull();
+      expect(fetches).toHaveLength(0);
+    }
+    await attempt(
+      "[data-quantity-line-key], a[href*='/cart/change']",
+      "/cart/change?id=222:bbb&quantity=0",
+    );
+    await attempt(
+      "[data-quantity-line-key]",
+      "/cart/change?id=222:bbb&quantity=0",
+    );
+    await attempt(
+      "[data-quantity-line-key], a[href*='/cart/change']",
+      "/cart/change?id=111:aaa&id=222:bbb&quantity=0",
+    );
   });
 
   it("AC-8/11 saves the bag line first and removes it only after the write", async () => {
