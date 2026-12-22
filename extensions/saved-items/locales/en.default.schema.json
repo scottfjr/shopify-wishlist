@@ -58,7 +58,11 @@
     },
     "cart_line_key_selector": {
       "label": "Cart line key selector",
-      "info": "CSS selector, inside the line container, for the cart line key. Dawn uses [data-quantity-line-key]."
+      "info": "CSS selector, inside the line container, for the cart line key. Dawn 15.5 and later write [data-quantity-line-key]. Earlier Dawn writes the key on the remove link, a[href*='/cart/change']."
+    },
+    "page_cart_sections": {
+      "label": "Cart section IDs",
+      "info": "Comma-separated section IDs to re-render after a move to the bag. Dawn uses cart-drawer,cart-icon-bubble."
     }
   }
 }

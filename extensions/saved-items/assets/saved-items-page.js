@@ -72,8 +72,25 @@
                     },
                     function () {
                       loadScript(
-                        src.replace(/saved-items-page\.js/, "saved-items-page-bag.js"),
-                        "data-saved-items-page-bag",
+                        src.replace(
+                          /saved-items-page\.js/,
+                          "saved-items-page-bag-refresh.js",
+                        ),
+                        "data-saved-items-page-bag-refresh",
+                      );
+                      whenReady(
+                        function () {
+                          return Boolean(root.SavedItemsPageBagRefresh);
+                        },
+                        function () {
+                          loadScript(
+                            src.replace(
+                              /saved-items-page\.js/,
+                              "saved-items-page-bag.js",
+                            ),
+                            "data-saved-items-page-bag",
+                          );
+                        },
                       );
                     },
                   );

@@ -35,6 +35,10 @@
   if empty_cta == blank
     assign empty_cta = "saved_page_empty_cta" | t
   endif
+  assign cart_sections = block.settings.cart_sections
+  if cart_sections == blank
+    assign cart_sections = "cart-drawer,cart-icon-bubble"
+  endif
 -%}
 <section
   class="saved-items-page"
@@ -44,6 +48,7 @@
   data-storefront-path="/api/2026-07/graphql.json"
   data-unavailable-items="{{ unavailable_items }}"
   data-empty-link="{{ empty_link | escape }}"
+  data-cart-sections="{{ cart_sections | escape }}"
 >
   <h1 class="saved-items-page__heading">{{ heading }}</h1>
   {%- if market_key == blank -%}
@@ -128,6 +133,13 @@
       "id": "empty_link",
       "label": "t:settings.page_empty_link.label",
       "info": "t:settings.page_empty_link.info"
+    },
+    {
+      "type": "text",
+      "id": "cart_sections",
+      "label": "t:settings.page_cart_sections.label",
+      "default": "cart-drawer,cart-icon-bubble",
+      "info": "t:settings.page_cart_sections.info"
     }
   ]
 }
