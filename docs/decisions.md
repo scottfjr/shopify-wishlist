@@ -633,13 +633,16 @@ id on the quantity input and the line key on the remove link
 quantity-input attribute, so they never covered that table row or the
 remove-link key. The default key selector now matches either marker.
 When the configured marker is absent, the block reads a unique
-cart-change link inside the same line. Conflicting markers, including a
-remove link with two different `id` values, make the line unassociable.
+cart-change link inside the same line. Each source is read on its own,
+including when one element carries both markers. Conflicting markers,
+including a remove link with two different `id` values, make the line
+unassociable.
 The control is mounted in the row's quantity cell. A line that still
 has no unique key gets no control.
 
 Section refreshes are generation-ordered, so an older response cannot
 replace a newer bag. Where Dawn exposes a cart drawer or notification
 renderer, the confirmed add and returned sections go through that
-renderer.
+renderer. A successful drawer render then clears the host's `is-empty`
+class, as Dawn's product form does.
 

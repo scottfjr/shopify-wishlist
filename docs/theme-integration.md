@@ -38,10 +38,11 @@ it can uniquely associate. Association uses two block settings:
   earlier write that key only on the remove link, as the `id` query
   value of `url_to_remove`. The control reads the key from the matched
   marker. If the configured marker is absent from a line, the block
-  reads a unique cart-change remove link inside that same line. Markers
-  that disagree, or a remove link with more than one different `id`,
-  make the line unassociable. A line with no unique key still gets no
-  control.
+  reads a unique cart-change remove link inside that same line. Each
+  source is read on its own, including when one element carries both a
+  quantity key and a remove-link `id`. Markers that disagree, or a
+  remove link with more than one different `id`, make the line
+  unassociable. A line with no unique key still gets no control.
 
 The move control is placed inside the line. On Dawn the line is a
 table row, so the control goes in that row's quantity cell.
@@ -54,7 +55,9 @@ theme cart sections named in the **Cart section IDs** setting, default
 count. If the theme exposes `cart-drawer.renderContents` or
 `cart-notification.renderContents`, the confirmed add and the returned
 sections are passed to that renderer, so Dawn can rebind overlay
-dismissal and show the added line by key. A theme that uses the cart
+dismissal and show the added line by key. After a successful drawer
+render the host's `is-empty` class is cleared, matching Dawn's product
+form. A theme that uses the cart
 notification instead can name
 `cart-notification-product,cart-notification-button,cart-icon-bubble`.
 A refresh response overtaken by a newer add is discarded. The add
