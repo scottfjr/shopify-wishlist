@@ -18,5 +18,14 @@
   "saved_page_loading": "Loading saved item",
   "saved_page_item_failed": "This item could not be loaded.",
   "saved_page_retry": "Try again",
-  "saved_page_colour": "Colour"
+  "saved_page_colour": "Colour",
+  "saved_page_move_to_bag": "Move to bag",
+  "saved_page_choose_size": "Choose a size before moving this item to the bag.",
+  "saved_page_moved_to_bag": "Added to bag",
+  "bag_sold_out": "That size sold out.",
+  "bag_max_quantity": "The maximum quantity of this item is already in the bag.",
+  "bag_full": "The bag is full.",
+  "bag_failed": "Could not add this item to the bag. Please try again.",
+  "cart_move_to_saved": "Move to saved items",
+  "cart_move_failed": "Could not move this item to saved items. Please try again."
 }

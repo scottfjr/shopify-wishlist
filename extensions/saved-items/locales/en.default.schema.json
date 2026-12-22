@@ -45,6 +45,20 @@
     "page_empty_link": {
       "label": "Empty state link",
       "info": "Leave blank to use the storefront home page."
+    },
+    "page_move_to_bag": {
+      "label": "Move to bag label"
+    },
+    "cart_move_to_saved": {
+      "label": "Move to saved items label"
+    },
+    "cart_line_selector": {
+      "label": "Cart line selector",
+      "info": "CSS selector for one bag line container. Dawn uses .cart-item."
+    },
+    "cart_line_key_selector": {
+      "label": "Cart line key selector",
+      "info": "CSS selector, inside the line container, for the cart line key. Dawn uses [data-quantity-line-key]."
     }
   }
 }

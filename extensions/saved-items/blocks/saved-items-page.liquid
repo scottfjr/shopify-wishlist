@@ -23,6 +23,10 @@
   if label_size == blank
     assign label_size = "saved_page_size" | t
   endif
+  assign label_move = block.settings.label_move_to_bag
+  if label_move == blank
+    assign label_move = "saved_page_move_to_bag" | t
+  endif
   assign empty_text = block.settings.empty_text
   if empty_text == blank
     assign empty_text = "saved_page_empty" | t
@@ -63,6 +67,13 @@
     <span data-label-colour>{{ "saved_page_colour" | t }}</span>
     <span data-label-failed-write>{{ "save_item_failed" | t }}</span>
     <span data-label-retry>{{ "saved_page_retry" | t }}</span>
+    <span data-label-move>{{ label_move }}</span>
+    <span data-label-choose-size>{{ "saved_page_choose_size" | t }}</span>
+    <span data-label-moved>{{ "saved_page_moved_to_bag" | t }}</span>
+    <span data-label-sold-out>{{ "bag_sold_out" | t }}</span>
+    <span data-label-max>{{ "bag_max_quantity" | t }}</span>
+    <span data-label-full>{{ "bag_full" | t }}</span>
+    <span data-label-bag-failed>{{ "bag_failed" | t }}</span>
   </template>
 </section>
 
@@ -92,6 +103,12 @@
       "type": "text",
       "id": "label_size",
       "label": "t:settings.page_size.label",
+      "info": "t:settings.label_save.info"
+    },
+    {
+      "type": "text",
+      "id": "label_move_to_bag",
+      "label": "t:settings.page_move_to_bag.label",
       "info": "t:settings.label_save.info"
     },
     {

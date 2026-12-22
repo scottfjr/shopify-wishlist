@@ -66,6 +66,17 @@
                     src.replace(/saved-items-page\.js/, "saved-items-page-ui.js"),
                     "data-saved-items-page-ui",
                   );
+                  whenReady(
+                    function () {
+                      return Boolean(root.SavedItemsPage);
+                    },
+                    function () {
+                      loadScript(
+                        src.replace(/saved-items-page\.js/, "saved-items-page-bag.js"),
+                        "data-saved-items-page-bag",
+                      );
+                    },
+                  );
                 },
               );
             },

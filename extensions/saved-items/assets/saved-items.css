@@ -44,3 +44,12 @@
 .saved-items-page__price s {
   margin-right: 0.35rem;
 }
+
+.saved-items-page__item button + button,
+.saved-items-cart-move {
+  margin-left: 0.5rem;
+}
+
+.saved-items-cart-move__status {
+  margin: 0.35rem 0 0;
+}

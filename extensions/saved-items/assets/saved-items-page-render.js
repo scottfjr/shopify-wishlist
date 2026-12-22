@@ -33,6 +33,7 @@
       colour: text("colour"),
       failedWrite: text("failed-write"),
       retry: text("retry"),
+      move: text("move"),
     };
   }
 
@@ -198,11 +199,18 @@
           escapeHtml(strings.retry) +
           "</button>"
         : "") +
+      '<button type="button" data-saved-items-page-bag data-product-id="' +
+      escapeHtml(item.p) +
+      '">' +
+      escapeHtml(strings.move) +
+      "</button>" +
       '<button type="button" data-saved-items-page-remove data-product-id="' +
       escapeHtml(item.p) +
       '">' +
       escapeHtml(strings.remove) +
-      "</button></div></article>"
+      "</button>" +
+      '<p class="saved-items-page__status" data-saved-items-entry-status hidden></p>' +
+      "</div></article>"
     );
   }
 

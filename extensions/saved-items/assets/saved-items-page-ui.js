@@ -207,7 +207,18 @@
     if (page) bind(page);
   }
 
-  root.SavedItemsPage = { bind: bind, start: start, state: pageState };
+  function refresh() {
+    var page = document.querySelector("[data-saved-items-page]");
+    var state = readJson("[data-saved-items-state]");
+    if (page && state) render(page, state, root.localStorage);
+  }
+
+  root.SavedItemsPage = {
+    bind: bind,
+    start: start,
+    state: pageState,
+    refresh: refresh,
+  };
 
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", start);
