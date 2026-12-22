@@ -8,25 +8,7 @@
   var liveLines = null;
   var cartUnknown = false;
   var placing = false;
-
-  function labels(block) {
-    var template = block.querySelector("[data-saved-items-cart-labels]");
-    var rootNode = template ? template.content || template : block;
-    function text(name) {
-      var node = rootNode.querySelector("[data-label-" + name + "]");
-      return node ? node.textContent : "";
-    }
-    return {
-      move: text("move"),
-      failed: text("failed"),
-      saved: text("saved"),
-      removedOldest: text("removed-oldest"),
-    };
-  }
-
-  function interpolate(template, productId) {
-    return String(template || "").replace(/\{product\}/g, String(productId));
-  }
+  var readGen = 0;
 
   function currentLines() {
     if (cartUnknown) return [];
@@ -35,8 +17,8 @@
 
   function lineIdentity(line) {
     return {
-      productId: String((line && (line.productId || line.product_id)) || ""),
-      variantId: String((line && (line.variantId || line.variant_id)) || ""),
+      productId: api.scalarId(line && (line.productId || line.product_id)) || "",
+      variantId: api.scalarId(line && (line.variantId || line.variant_id)) || "",
     };
   }
 
@@ -51,30 +33,6 @@
       }
     }
     return null;
-  }
-
-  function setStatus(container, message) {
-    var status = container.querySelector("[data-saved-items-cart-status]");
-    if (!status) {
-      status = document.createElement("p");
-      status.className = "saved-items-cart-move__status";
-      status.setAttribute("data-saved-items-cart-status", "");
-      container.appendChild(status);
-    }
-    status.hidden = !message;
-    status.textContent = message || "";
-  }
-
-  function announce(message) {
-    var live = document.querySelector("[data-saved-items-live]");
-    if (!live) {
-      live = document.createElement("div");
-      live.setAttribute("data-saved-items-live", "");
-      live.setAttribute("aria-live", "polite");
-      live.className = "saved-items-live";
-      document.body.appendChild(live);
-    }
-    live.textContent = message;
   }
 
   function placeControls(block, strings) {
@@ -126,20 +84,29 @@
     return true;
   }
 
-  function refreshLines(block, strings) {
-    return move
-      .readCart()
-      .then(function (cart) {
-        applyCart(block, strings, cart);
-      })
-      .catch(function () {
+  function readCart(block, strings) {
+    var gen = ++readGen;
+    return move.readCart().then(
+      function (cart) {
+        if (gen !== readGen) return { stale: true };
+        if (!applyCart(block, strings, cart)) return { unknown: true };
+        return { cart: cart };
+      },
+      function () {
+        if (gen !== readGen) return { stale: true };
         markUnknown(block, strings);
-      });
+        return { unknown: true };
+      },
+    );
+  }
+
+  function refreshLines(block, strings) {
+    return readCart(block, strings);
   }
 
   function freshMatch(block, strings, container, key, productId, variantId) {
-    return move.readCart().then(function (cart) {
-      if (!applyCart(block, strings, cart)) throw new Error("cart_unknown");
+    return readCart(block, strings).then(function (result) {
+      if (result.stale || result.unknown) throw new Error("cart_unknown");
       var matched = matchFor(block, container, key);
       if (!matched) throw new Error("line_unconfirmed");
       var identity = lineIdentity(matched.line);
@@ -153,7 +120,7 @@
   function bind(block) {
     var state = assoc.readJson("[data-saved-items-state]");
     if (!state || !state.marketKey || !state.savingAvailable) return;
-    var strings = labels(block);
+    var strings = assoc.labels(block);
     var storage = root.localStorage;
     var currency = block.getAttribute("data-currency") || "";
     placeControls(block, strings);
@@ -184,17 +151,20 @@
       if (pending[key]) return;
       pending[key] = true;
       button.disabled = true;
-      setStatus(container, "");
+        assoc.setStatus(container, "");
 
       var productId = identity.productId;
       var variantId = identity.variantId;
+      var saved = false;
       function fail() {
-        setStatus(container, strings.failed);
-        announce(strings.failed);
+        var message = saved ? strings.savedUnremoved : strings.failed;
+        assoc.setStatus(container, message);
+        assoc.announce(message);
         delete pending[key];
-        button.disabled = false;
+        if (!cartUnknown) button.disabled = false;
       }
       function afterSave(removed) {
+        saved = true;
         return freshMatch(
           block,
           strings,
@@ -204,13 +174,14 @@
           variantId,
         ).then(function () {
           return move.removeLine(key).then(function () {
-            return move.readCart().then(function (cart) {
-              var holds = move.cartHoldsKey(cart, key);
+            return readCart(block, strings).then(function (result) {
+              if (result.stale || result.unknown) throw new Error("cart_unconfirmed");
+              var holds = move.cartHoldsKey(result.cart, key);
               if (holds !== false) throw new Error("cart_unconfirmed");
               if (removed) {
-                announce(interpolate(strings.removedOldest, removed.p));
+                assoc.announce(assoc.interpolate(strings.removedOldest, removed.p));
               } else {
-                announce(strings.saved);
+                assoc.announce(strings.saved);
               }
               root.location.reload();
             });
@@ -243,6 +214,7 @@
             ) {
               throw new Error("save_unconfirmed");
             }
+            saved = true;
             return afterSave(guest.removed);
           }
           return move
@@ -257,6 +229,7 @@
               if (!move.saveConfirmed(result, productId, variantId)) {
                 throw new Error("save_unconfirmed");
               }
+              saved = true;
               return afterSave(result.removed);
             });
         })

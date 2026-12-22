@@ -27,5 +27,6 @@
   "bag_full": "The bag is full.",
   "bag_failed": "Could not add this item to the bag. Please try again.",
   "cart_move_to_saved": "Move to saved items",
-  "cart_move_failed": "Could not move this item to saved items. Please try again."
+  "cart_move_failed": "Could not move this item to saved items. Please try again.",
+  "cart_move_saved_unremoved": "Saved, but this item could not be confirmed as removed from the bag."
 }

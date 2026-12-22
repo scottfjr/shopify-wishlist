@@ -85,9 +85,19 @@
     );
   }
 
+  function inOwnControl(node) {
+    var current = node;
+    while (current) {
+      if (ownNode(current)) return true;
+      current = current.parentNode;
+    }
+    return false;
+  }
+
   function externalChange(records) {
     for (var i = 0; i < records.length; i += 1) {
       var record = records[i];
+      if (inOwnControl(record.target)) continue;
       var nodes = [];
       var a;
       for (a = 0; a < record.addedNodes.length; a += 1) {
@@ -97,7 +107,7 @@
         nodes.push(record.removedNodes[a]);
       }
       for (a = 0; a < nodes.length; a += 1) {
-        if (!ownNode(nodes[a])) return true;
+        if (!inOwnControl(nodes[a])) return true;
       }
     }
     return false;
@@ -114,10 +124,58 @@
     return document.body;
   }
 
+  function labels(block) {
+    var template = block.querySelector("[data-saved-items-cart-labels]");
+    var rootNode = template ? template.content || template : block;
+    function text(name) {
+      var node = rootNode.querySelector("[data-label-" + name + "]");
+      return node ? node.textContent : "";
+    }
+    return {
+      move: text("move"),
+      failed: text("failed"),
+      saved: text("saved"),
+      savedUnremoved: text("saved-unremoved"),
+      removedOldest: text("removed-oldest"),
+    };
+  }
+
+  function interpolate(template, productId) {
+    return String(template || "").replace(/\{product\}/g, String(productId));
+  }
+
+  function setStatus(container, message) {
+    var status = container.querySelector("[data-saved-items-cart-status]");
+    if (!status) {
+      status = document.createElement("p");
+      status.className = "saved-items-cart-move__status";
+      status.setAttribute("data-saved-items-cart-status", "");
+      container.appendChild(status);
+    }
+    status.hidden = !message;
+    status.textContent = message || "";
+  }
+
+  function announce(message) {
+    var live = document.querySelector("[data-saved-items-live]");
+    if (!live) {
+      live = document.createElement("div");
+      live.setAttribute("data-saved-items-live", "");
+      live.setAttribute("aria-live", "polite");
+      live.className = "saved-items-live";
+      document.body.appendChild(live);
+    }
+    live.textContent = message;
+  }
+
   root.SavedItemsCartAssociate = {
     readJson: readJson,
     associate: associate,
     externalChange: externalChange,
     observeRoot: observeRoot,
+    labels: labels,
+    interpolate: interpolate,
+    setStatus: setStatus,
+    announce: announce,
   };
 })(typeof window !== "undefined" ? window : global);
