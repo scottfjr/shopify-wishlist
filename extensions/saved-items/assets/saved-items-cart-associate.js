@@ -36,24 +36,37 @@
     return found ? marker("ok", found) : marker("absent");
   }
 
+  function takeMarker(found, value) {
+    if (value.kind === "conflict") return marker("conflict");
+    if (value.kind !== "ok") return marker("ok", found);
+    if (found && found !== value.key) return marker("conflict");
+    return marker("ok", value.key);
+  }
+
   function nodeMarker(node, selector) {
+    var found = "";
     var href = node.getAttribute && node.getAttribute("href");
-    if (href) {
-      var fromHref = hrefMarker(href);
-      if (fromHref.kind !== "absent") return fromHref;
-    }
+    var next = takeMarker(found, href ? hrefMarker(href) : marker("absent"));
+    if (next.kind === "conflict") return next;
+    found = next.key;
     var attr = String(selector || "").match(/\[([^[\]=\s*]+)/);
-    if (attr && attr[1] !== "href") {
+    if (attr && attr[1] !== "href" && node.hasAttribute(attr[1])) {
       var named = api.cartKey(node.getAttribute(attr[1]));
-      if (named) return marker("ok", named);
-      if (node.hasAttribute(attr[1])) return marker("conflict");
+      next = takeMarker(found, named ? marker("ok", named) : marker("conflict"));
+      if (next.kind === "conflict") return next;
+      found = next.key;
     }
     var lineKey = node.getAttribute("data-quantity-line-key");
     if (lineKey != null) {
       var namedKey = api.cartKey(lineKey);
-      return namedKey ? marker("ok", namedKey) : marker("conflict");
+      next = takeMarker(
+        found,
+        namedKey ? marker("ok", namedKey) : marker("conflict"),
+      );
+      if (next.kind === "conflict") return next;
+      found = next.key;
     }
-    return marker("absent");
+    return found ? marker("ok", found) : marker("absent");
   }
 
   function combineMarkers(nodes, selector) {
