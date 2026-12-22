@@ -1,5 +1,6 @@
 (function (root) {
   var CONFIRM_MS = 120000;
+  var has = Object.prototype.hasOwnProperty;
 
   function confirmedKey(customerId, marketKey) {
     return "saved_items_confirmed_" + customerId + "_" + marketKey;
@@ -50,6 +51,35 @@
     return null;
   }
 
+  function stamp(item, fallback) {
+    var copy = {
+      p: String(item.p),
+      v: item.v == null ? null : item.v,
+      t: item.t,
+      pr: item.pr,
+      at: item.at || fallback || Date.now(),
+    };
+    return copy;
+  }
+
+  function live(items, fallback) {
+    var kept = [];
+    var now = Date.now();
+    for (var i = 0; i < items.length; i += 1) {
+      var item = stamp(items[i], fallback);
+      if (now - Number(item.at) <= CONFIRM_MS) kept.push(item);
+    }
+    return kept;
+  }
+
+  function withoutId(items, productId) {
+    var kept = [];
+    for (var i = 0; i < items.length; i += 1) {
+      if (String(items[i].p) !== String(productId)) kept.push(items[i]);
+    }
+    return kept;
+  }
+
   function writePending(customerId, marketKey, additions, held) {
     if (!root.sessionStorage || !customerId || !marketKey) return;
     try {
@@ -63,7 +93,6 @@
         JSON.stringify({
           customerId: customerId,
           marketKey: marketKey,
-          at: Date.now(),
           additions: additions,
           held: held,
         }),
@@ -82,16 +111,17 @@
       var pending = JSON.parse(raw);
       var additions = pendingList(pending, "additions");
       var held = pendingList(pending, "held") || additions;
-      if (
-        !additions ||
-        String(pending.customerId) !== customerId ||
-        pending.marketKey !== marketKey ||
-        Date.now() - Number(pending.at) > CONFIRM_MS
-      ) {
+      if (!additions || String(pending.customerId) !== customerId || pending.marketKey !== marketKey) {
         dropConfirmed(customerId, marketKey);
         return empty;
       }
-      return { additions: additions, held: held || [] };
+      additions = live(additions, pending.at);
+      held = live(held || [], pending.at);
+      if (!additions.length && !held.length) {
+        dropConfirmed(customerId, marketKey);
+        return empty;
+      }
+      return { additions: additions, held: held };
     } catch (error) {
       return empty;
     }
@@ -103,6 +133,31 @@
       if (!named[String(items[i].p)]) kept.push(items[i]);
     }
     return kept;
+  }
+
+  function paintHeld(held, incoming) {
+    var map = {};
+    var i;
+    held = held || [];
+    incoming = incoming || [];
+    for (i = 0; i < incoming.length; i += 1) map[String(incoming[i].p)] = incoming[i] || {};
+    var out = [];
+    for (i = 0; i < held.length; i += 1) {
+      var item = held[i];
+      var next = map[String(item.p)];
+      if (!next) {
+        out.push(item);
+        continue;
+      }
+      out.push({
+        p: String(item.p),
+        v: has.call(next, "v") ? next.v : item.v,
+        t: has.call(next, "t") ? next.t : item.t,
+        pr: has.call(next, "pr") ? next.pr : item.pr,
+        at: item.at,
+      });
+    }
+    return out;
   }
 
   function apply(state) {
@@ -133,38 +188,73 @@
     return state;
   }
 
-  function noteAddition(state, item) {
+  function noteAddition(state, item, previous, removedId) {
     var customerId = shopperId(state);
     if (!customerId || !state.marketKey || !item) return;
     var pending = readPending(customerId, state.marketKey);
-    var next = [];
-    var id = String(item.p);
-    for (var i = 0; i < pending.additions.length; i += 1) {
-      if (String(pending.additions[i].p) !== id) next.push(pending.additions[i]);
+    var additions = withoutId(pending.additions, item.p);
+    var held = pending.held.slice();
+    var seen = idsOf(held);
+    previous = previous || [];
+    for (var i = 0; i < previous.length; i += 1) {
+      var id = String(previous[i].p);
+      if (!seen[id] && id !== String(item.p)) {
+        held.push(stamp(previous[i]));
+        seen[id] = true;
+      }
     }
-    next.push(item);
-    writePending(customerId, state.marketKey, next, state.items || []);
+    held = paintHeld(held, state.items || []);
+    if (removedId) {
+      additions = withoutId(additions, removedId);
+      held = withoutId(held, removedId);
+    }
+    var confirmed = stamp(item, Date.now());
+    confirmed.at = Date.now();
+    additions.push(confirmed);
+    writePending(customerId, state.marketKey, additions, held);
   }
 
   function noteRemoval(state, productId) {
     var customerId = shopperId(state);
     if (!customerId || !state.marketKey || !productId) return;
     var pending = readPending(customerId, state.marketKey);
-    var additions = [];
-    var held = [];
+    writePending(
+      customerId,
+      state.marketKey,
+      withoutId(pending.additions, productId),
+      withoutId(pending.held, productId),
+    );
+  }
+
+  function noteMerge(state, submitted, result) {
+    var customerId = shopperId(state);
+    if (!customerId || !state.marketKey) return;
+    var pending = readPending(customerId, state.marketKey);
+    var kept = idsOf((result && result.items) || []);
+    var dropped = {};
+    var notKept = (result && result.notKept) || [];
     var i;
-    for (i = 0; i < pending.additions.length; i += 1) {
-      if (String(pending.additions[i].p) !== String(productId)) additions.push(pending.additions[i]);
+    for (i = 0; i < notKept.length; i += 1) {
+      if (notKept[i] && notKept[i].p) dropped[String(notKept[i].p)] = true;
     }
-    for (i = 0; i < pending.held.length; i += 1) {
-      if (String(pending.held[i].p) !== String(productId)) held.push(pending.held[i]);
+    var additions = pending.additions.slice();
+    submitted = submitted || [];
+    for (i = 0; i < submitted.length; i += 1) {
+      var id = String(submitted[i].p);
+      if (!kept[id] || dropped[id]) continue;
+      additions = withoutId(additions, id);
+      var confirmed = submitted[i];
+      var items = (result && result.items) || [];
+      for (var n = 0; n < items.length; n += 1) {
+        if (String(items[n].p) === id) confirmed = items[n];
+      }
+      additions.push(stamp(confirmed, Date.now()));
     }
-    writePending(customerId, state.marketKey, additions, held);
+    writePending(customerId, state.marketKey, additions, paintHeld(pending.held, result && result.items));
   }
 
   function carryItems(held, incoming) {
     var map = {};
-    var has = Object.prototype.hasOwnProperty;
     var i;
     held = held || [];
     incoming = incoming || [];
@@ -187,6 +277,8 @@
     apply: apply,
     noteAddition: noteAddition,
     noteRemoval: noteRemoval,
+    noteMerge: noteMerge,
+    paintHeld: paintHeld,
     carryItems: carryItems,
   };
 })(typeof window !== "undefined" ? window : global);

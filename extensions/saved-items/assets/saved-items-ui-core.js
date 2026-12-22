@@ -185,6 +185,10 @@
     refreshState: refreshState,
     noteAddition: fromConfirm("noteAddition"),
     noteRemoval: fromConfirm("noteRemoval"),
+    noteMerge: fromConfirm("noteMerge"),
+    paintHeld: fromConfirm("paintHeld", function (held) {
+      return held || [];
+    }),
     carryItems: fromConfirm("carryItems", function (held, incoming) {
       return incoming || [];
     }),

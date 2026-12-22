@@ -178,7 +178,8 @@
       core.postProxy(state, path, payload)
         .then(
           settle(function (result) {
-            var held = (state.items || []).slice();
+            var previous = (state.items || []).slice();
+            var held = previous.slice();
             if (!previousSaved) {
               held.push({
                 p: String(productId),
@@ -187,8 +188,19 @@
                 pr: priceWhenSaved,
               });
             }
-            state.items = core.carryItems(held, result.items || []);
-            state.count = result.count || 0;
+            // Response IDs update metadata of products already held. They do
+            // not add membership this tab did not confirm.
+            state.items = previousSaved
+              ? core.carryItems(held, result.items || [])
+              : core.paintHeld(held, result.items || []);
+            if (result.removed) {
+              var kept = [];
+              for (var r = 0; r < state.items.length; r += 1) {
+                if (String(state.items[r].p) !== String(result.removed.p)) kept.push(state.items[r]);
+              }
+              state.items = kept;
+            }
+            state.count = state.items.length;
             core.writeState(state);
             if (previousSaved) core.noteRemoval(state, productId);
             else {
@@ -196,7 +208,12 @@
               for (var n = 0; n < state.items.length; n += 1) {
                 if (String(state.items[n].p) === String(productId)) confirmed = state.items[n];
               }
-              core.noteAddition(state, confirmed || held[held.length - 1]);
+              core.noteAddition(
+                state,
+                confirmed || held[held.length - 1],
+                previous,
+                result.removed && result.removed.p,
+              );
             }
             var confirmedSaved = api.hasProduct(state.items, productId);
             core.renderAll(state, storage);
@@ -238,7 +255,6 @@
     boundState = state;
     core.renderAll(state, root.localStorage);
     if (root.SavedItemsTiles && root.SavedItemsTiles.scan) root.SavedItemsTiles.scan();
-    if (root.SavedItemsPage && root.SavedItemsPage.refresh) root.SavedItemsPage.refresh();
   }
 
   if (document.readyState === "loading") {

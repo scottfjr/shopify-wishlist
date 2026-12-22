@@ -1944,3 +1944,85 @@ describe("fix round 8 saved page", () => {
     expect(saved?.t).toBeTruthy();
   });
 });
+
+describe("fix round 9 saved page", () => {
+  afterEach(() => {
+    delete (globalThis as { window?: unknown }).window;
+    delete (globalThis as { document?: unknown }).document;
+    vi.restoreAllMocks();
+    delete require.cache[
+      require.resolve("../extensions/saved-items/assets/saved-items.js")
+    ];
+  });
+
+  it("runs one catalogue batch on a bound-page restore and on ordinary pageshow", async () => {
+    const window = loadPage(`
+      <div data-saved-items-embed hidden></div>
+      ${pageHtml({ signedIn: true, items: [] }).replace(
+        '"signedIn":true',
+        '"signedIn":true,"customerId":"101"',
+      )}
+    `);
+    window.eval(readAsset("saved-items-confirm.js"));
+    window.eval(readAsset("saved-items-ui-core.js"));
+    window.eval(readAsset("saved-items-ui.js"));
+    const fetches: FetchCall[] = [];
+    window.fetch = (async (input: unknown, init?: RequestInit) => {
+      fetches.push({
+        url: String(input),
+        method: init?.method || "GET",
+        body: String(init?.body || ""),
+      });
+      return new Response(
+        JSON.stringify({
+          data: { nodes: [productFixture({ id: "11", title: "Coat" })] },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }) as unknown as typeof window.fetch;
+    startPage(window);
+    await vi.waitFor(() =>
+      expect(
+        (
+          window.document.querySelector(
+            "[data-saved-items-page-empty]",
+          ) as unknown as { hidden: boolean }
+        ).hidden,
+      ).toBe(false),
+    );
+
+    window.sessionStorage.setItem("saved_items_shopper_640264ab53e5", "101");
+    window.sessionStorage.setItem(
+      "saved_items_confirmed_101_640264ab53e5",
+      JSON.stringify({
+        customerId: "101",
+        marketKey: "640264ab53e5",
+        additions: [
+          {
+            p: "11",
+            v: "111",
+            t: "2026-12-22T10:00:00.000Z",
+            pr: { amount: "25.00", currency: "GBP" },
+            at: Date.now(),
+          },
+        ],
+        held: [],
+      }),
+    );
+
+    const catalogCalls = () =>
+      fetches.filter((call) => call.url.includes("/api/2026-07/graphql.json")).length;
+
+    const persisted = new window.Event("pageshow");
+    Object.defineProperty(persisted, "persisted", { value: true });
+    window.dispatchEvent(persisted);
+    await vi.waitFor(() =>
+      expect(window.document.body.textContent).toContain("Coat"),
+    );
+    expect(catalogCalls()).toBe(1);
+
+    window.dispatchEvent(new window.Event("pageshow"));
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(catalogCalls()).toBe(2);
+  });
+});

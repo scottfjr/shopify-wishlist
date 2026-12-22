@@ -1988,3 +1988,284 @@ describe("fix round 8", () => {
   });
 });
 
+describe("fix round 9", () => {
+  const market = "640264ab53e5";
+
+  async function loadListing(
+    html: string,
+    previous?: Window,
+    extras?: { merge?: boolean; local?: string; now?: () => number },
+  ) {
+    const window = new Window({ url: "https://shop.example/collections/all" });
+    window.document.body.innerHTML = html;
+    if (previous) {
+      for (let i = 0; i < previous.sessionStorage.length; i += 1) {
+        const key = previous.sessionStorage.key(i);
+        if (key) window.sessionStorage.setItem(key, previous.sessionStorage.getItem(key) || "");
+      }
+    }
+    if (extras?.local) window.localStorage.setItem(`saved_items_${market}`, extras.local);
+    if (extras?.now) {
+      const clock = extras.now;
+      window.Date.now = () => clock();
+    }
+    (globalThis as unknown as { window: Window }).window = window;
+    (globalThis as unknown as { document: typeof window.document }).document = window.document;
+    delete require.cache[require.resolve("../extensions/saved-items/assets/saved-items.js")];
+    require("../extensions/saved-items/assets/saved-items.js");
+    window.eval(readAsset("saved-items-form.js"));
+    window.eval(readAsset("saved-items-confirm.js"));
+    window.eval(readAsset("saved-items-ui-core.js"));
+    window.eval(readAsset("saved-items-ui.js"));
+    window.eval(readAsset("saved-items-tiles-config.js"));
+    window.eval(readAsset("saved-items-tiles-dom.js"));
+    window.eval(readAsset("saved-items-tiles.js"));
+    if (extras?.merge) window.eval(readAsset("saved-items-merge.js"));
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    return window;
+  }
+
+  function shown(window: Window) {
+    const pressed = (id: string) =>
+      window.document
+        .querySelector(`#CardLink-template--1__grid-${id}`)
+        ?.closest(".product-card-wrapper")
+        ?.querySelector("[data-saved-items-toggle]")
+        ?.getAttribute("aria-pressed");
+    return {
+      eleven: pressed("11"),
+      twentyTwo: pressed("22"),
+      count: window.document.querySelector("[data-saved-items-count]")?.textContent,
+    };
+  }
+
+  function listingHtml(
+    items: Array<{ p: string; v: string | null }>,
+    extras: { signedIn?: boolean; limit?: number } = {},
+  ) {
+    const signedIn = extras.signedIn !== false;
+    return `
+      <script type="application/json" data-saved-items-state>${JSON.stringify({
+        marketKey: market,
+        signedIn,
+        customerId: signedIn ? "101" : null,
+        items,
+        count: items.length,
+        limit: extras.limit ?? 250,
+        savingAvailable: true,
+        resolutionFailed: false,
+        proxyPath: "/apps/saved-items",
+        strings: {
+          save: "Save",
+          saved: "Saved",
+          savedAnnounce: "Item saved",
+          removedAnnounce: "Item removed",
+          removedOldest: "Removed {product}",
+          failed: "Failed",
+          merged: "Your saved items were merged.",
+          mergeNotKept: "Some items were not kept because the list is full: {products}.",
+          mergeInvalid: "Some items could not be merged: {products}.",
+          saveNamed: "Save {product}",
+          removeNamed: "Remove {product} from saved items",
+        },
+      })}</script>
+      <span data-saved-items-count></span>
+      ${dawnTile("11", "One")}
+      ${dawnTile("22", "Twenty-two")}
+    `;
+  }
+
+  function clickTile(window: Window, productId: string) {
+    (
+      window.document
+        .querySelector(`#CardLink-template--1__grid-${productId}`)
+        ?.closest(".product-card-wrapper")
+        ?.querySelector("[data-saved-items-toggle]") as unknown as { click: () => void }
+    ).click();
+  }
+
+  it("does not treat a response-only ID as pending membership", async () => {
+    const listing = await loadListing(
+      listingHtml([
+        {
+          p: "22",
+          v: null,
+          t: "2026-01-01T00:00:00.000Z",
+          pr: { amount: "29.00", currency: "GBP" },
+        } as unknown as { p: string; v: string | null },
+      ]),
+    );
+    listing.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          items: [
+            { p: "22", v: null },
+            { p: "11", v: null },
+            { p: "33", v: null },
+          ],
+          count: 3,
+          removed: null,
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      )) as unknown as typeof listing.fetch;
+    clickTile(listing, "11");
+    await vi.waitFor(() =>
+      expect(listing.sessionStorage.getItem(`saved_items_confirmed_101_${market}`)).toBeTruthy(),
+    );
+
+    const namedFirst = await loadListing(listingHtml([{ p: "11", v: null }]), listing);
+    expect(shown(namedFirst)).toEqual({ eleven: "true", twentyTwo: "true", count: "2" });
+    expect(
+      namedFirst.document
+        .querySelector("#CardLink-template--1__grid-22")
+        ?.closest(".product-card-wrapper")
+        ?.querySelector("[data-saved-items-toggle]")
+        ?.getAttribute("aria-pressed"),
+    ).toBe("true");
+
+    const empty = await loadListing(listingHtml([]), namedFirst);
+    expect(shown(empty)).toEqual({ eleven: "false", twentyTwo: "true", count: "1" });
+
+    const responseOnly = await loadListing(listingHtml([]));
+    responseOnly.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          items: [
+            { p: "11", v: null },
+            { p: "22", v: null },
+          ],
+          count: 2,
+          removed: null,
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      )) as unknown as typeof responseOnly.fetch;
+    clickTile(responseOnly, "11");
+    await vi.waitFor(() =>
+      expect(
+        responseOnly.sessionStorage.getItem(`saved_items_confirmed_101_${market}`),
+      ).toBeTruthy(),
+    );
+    const afterFirst = await loadListing(listingHtml([{ p: "11", v: null }]), responseOnly);
+    expect(shown(afterFirst)).toEqual({ eleven: "true", twentyTwo: "false", count: "1" });
+    const afterEmpty = await loadListing(listingHtml([]), afterFirst);
+    expect(shown(afterEmpty)).toEqual({ eleven: "false", twentyTwo: "false", count: "0" });
+  });
+
+  it("retires a confirmed limit eviction across documents", async () => {
+    const first = await loadListing(listingHtml([], { limit: 1 }));
+    first.fetch = (async () =>
+      new Response(JSON.stringify({ items: [{ p: "11", v: null }], count: 1, removed: null }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      })) as unknown as typeof first.fetch;
+    clickTile(first, "11");
+    await vi.waitFor(() =>
+      expect(first.sessionStorage.getItem(`saved_items_confirmed_101_${market}`)).toBeTruthy(),
+    );
+
+    const second = await loadListing(listingHtml([], { limit: 1 }), first);
+    second.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          items: [{ p: "22", v: null }],
+          count: 1,
+          removed: { p: "11", v: null },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      )) as unknown as typeof second.fetch;
+    clickTile(second, "22");
+    await vi.waitFor(() => {
+      const pending = JSON.parse(
+        second.sessionStorage.getItem(`saved_items_confirmed_101_${market}`) || "{}",
+      ) as { additions?: Array<{ p: string }> };
+      expect(pending.additions?.map((item) => item.p)).toEqual(["22"]);
+    });
+    expect(shown(second)).toEqual({ eleven: "false", twentyTwo: "true", count: "1" });
+
+    const lagging = await loadListing(listingHtml([], { limit: 1 }), second);
+    expect(shown(lagging)).toEqual({ eleven: "false", twentyTwo: "true", count: "1" });
+  });
+
+  it("keeps merged guest items on a lagging signed-in render", async () => {
+    const guest = JSON.stringify([
+      {
+        p: "11",
+        v: null,
+        t: "2026-12-22T12:00:00.000Z",
+        i: null,
+        s: "storefront",
+        w: "tile",
+        pr: null,
+      },
+    ]);
+    const signedIn = await loadListing(listingHtml([]), undefined, { local: guest });
+    signedIn.fetch = (async (input: unknown) => {
+      if (String(input).includes("/merge")) {
+        return new Response(
+          JSON.stringify({
+            items: [
+              { p: "11", v: null, t: "2026-12-22T12:00:00.000Z", pr: null },
+              { p: "22", v: null, t: "2026-12-22T11:00:00.000Z", pr: null },
+            ],
+            count: 2,
+            notKept: [],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      throw new Error("unexpected fetch");
+    }) as unknown as typeof signedIn.fetch;
+    signedIn.eval(readAsset("saved-items-merge.js"));
+    await vi.waitFor(() => expect(signedIn.localStorage.getItem(`saved_items_${market}`)).toBeNull());
+    expect(shown(signedIn).eleven).toBe("true");
+
+    const lagging = await loadListing(listingHtml([]), signedIn);
+    expect(shown(lagging)).toEqual({ eleven: "true", twentyTwo: "false", count: "1" });
+
+    const caughtUp = await loadListing(listingHtml([{ p: "11", v: null }]), lagging);
+    expect(shown(caughtUp)).toEqual({ eleven: "true", twentyTwo: "false", count: "1" });
+    expect(caughtUp.sessionStorage.getItem(`saved_items_confirmed_101_${market}`)).toBeNull();
+  });
+
+  it("keeps each pending addition on its own two-minute lifetime", async () => {
+    let now = 1_000_000;
+    const clock = () => now;
+    const first = await loadListing(listingHtml([]), undefined, { now: clock });
+    first.fetch = (async () =>
+      new Response(JSON.stringify({ items: [{ p: "11", v: null }], count: 1, removed: null }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      })) as unknown as typeof first.fetch;
+    clickTile(first, "11");
+    await vi.waitFor(() =>
+      expect(first.sessionStorage.getItem(`saved_items_confirmed_101_${market}`)).toBeTruthy(),
+    );
+
+    now += 90_000;
+    const second = await loadListing(listingHtml([]), first, { now: clock });
+    second.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          items: [
+            { p: "11", v: null },
+            { p: "22", v: null },
+          ],
+          count: 2,
+          removed: null,
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      )) as unknown as typeof second.fetch;
+    clickTile(second, "22");
+    await vi.waitFor(() => {
+      const pending = JSON.parse(
+        second.sessionStorage.getItem(`saved_items_confirmed_101_${market}`) || "{}",
+      ) as { additions?: Array<{ p: string }> };
+      expect(pending.additions?.map((item) => item.p)).toEqual(["11", "22"]);
+    });
+
+    now += 40_000;
+    const later = await loadListing(listingHtml([]), second, { now: clock });
+    expect(shown(later)).toEqual({ eleven: "false", twentyTwo: "true", count: "1" });
+  });
+});
+

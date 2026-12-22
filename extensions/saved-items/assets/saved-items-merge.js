@@ -129,6 +129,9 @@
     if (root.SavedItemsPage && root.SavedItemsPage.applyMergedItems) {
       root.SavedItemsPage.applyMergedItems(state.items);
     }
+    if (root.SavedItemsUICore && root.SavedItemsUICore.noteMerge) {
+      root.SavedItemsUICore.noteMerge(state, submittedItems, result);
+    }
   }
 
   function resourceId(value) {

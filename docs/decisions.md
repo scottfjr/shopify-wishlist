@@ -879,3 +879,24 @@ body, and a shopper who moves on is not pulled back. The confirmation
 overlay lives in `saved-items-confirm.js` so every JavaScript asset
 stays under 10,000 B.
 
+## D-038 — Overlay membership comes only from confirmed operations
+
+Date: 22 Dec 2026
+Status: implemented for Brief #7 fix round 9
+
+The round 8 overlay still treated a save or merge response list as
+membership. A product this tab never saved could stay pressed after a
+later render, a limit eviction could return on lagging Liquid, and a
+successful guest merge no longer survived the first signed-in
+navigation.
+
+A save now records a pending addition for its own product only.
+Response data may update the known metadata of products already held;
+it creates no membership. A save result that reports a product as
+removed at the limit retires that product's pending addition. A
+successful merge records only the submitted guest items the merge kept.
+Each pending addition keeps the expiry set when it was confirmed.
+Later writes and other additions retiring do not refresh it. The
+saved-items page owns its own `pageshow` restore, so one restore issues
+one catalogue batch.
+
