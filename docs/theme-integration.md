@@ -47,7 +47,11 @@ stores `pr` as null. Dawn tiles carry no price marker, so on Dawn the
 expected price-when-saved for a tile save is null.
 
 The heart sits outside the tile's link. Activating it must not follow
-the product URL.
+the product URL. When the tile itself sits inside a link, the control
+is placed after that link. The embed keeps the recorded association
+between that live tile and its control, including across rescans, so
+price-when-saved and retirement still follow the tile that owns the
+control.
 
 ### Standard tile
 

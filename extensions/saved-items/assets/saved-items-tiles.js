@@ -10,6 +10,14 @@
   var placing = false;
   var ownerSeq = 0;
   var owners = typeof WeakMap === "function" ? new WeakMap() : null;
+  var links =
+    typeof WeakMap === "function"
+      ? root.SavedItemsTileLinks ||
+        (root.SavedItemsTileLinks = {
+          hosts: new WeakMap(),
+          controls: new WeakMap(),
+        })
+      : null;
   var diagnostics = {
     tilesProcessed: 0,
     controlsAttached: 0,
@@ -96,58 +104,41 @@
     return id;
   }
 
-  function enclosingTile(control) {
-    var node = control.parentElement;
-    while (node) {
-      if (node.getAttribute && node.getAttribute("data-saved-items-tile") === "true") return node;
-      try {
-        if (node.matches(config.tileContainerSelector)) return node;
-      } catch (error) {
-        return null;
-      }
-      node = node.parentElement;
-    }
-    return null;
-  }
-
-  function hostedBy(control, tile) {
-    var host = enclosingTile(control);
-    if (host) return host === tile;
-    var previous = control.previousElementSibling;
-    if (previous === tile) return true;
-    return Boolean(
-      previous &&
-        (previous === tile || tile.contains(previous)) &&
-        previous.matches &&
-        previous.matches("a"),
-    );
+  function bindControl(tile, control) {
+    if (!links) return;
+    links.hosts.set(tile, control);
+    links.controls.set(control, tile);
   }
 
   function tileControl(tile) {
-    var found = document.querySelectorAll("[data-saved-items-tile-control]");
-    for (var i = 0; i < found.length; i += 1) {
-      if (hostedBy(found[i], tile)) return found[i];
-    }
+    if (!links) return null;
+    var control = links.hosts.get(tile);
+    if (control && control.parentNode && links.controls.get(control) === tile) return control;
     return null;
   }
 
-  function retireOrphans(tiles) {
-    var claimed = [];
-    for (var i = 0; i < tiles.length; i += 1) {
-      var control = tileControl(tiles[i]);
-      if (control) claimed.push(control);
+  function dropControl(control) {
+    if (links) {
+      var host = links.controls.get(control);
+      if (host) links.hosts.delete(host);
+      links.controls.delete(control);
     }
+    if (control.parentNode) control.parentNode.removeChild(control);
+  }
+
+  function retireOrphans(tiles) {
+    var live = [];
+    for (var i = 0; i < tiles.length; i += 1) live.push(tiles[i]);
     var controls = document.querySelectorAll("[data-saved-items-tile-control]");
     for (var c = 0; c < controls.length; c += 1) {
-      if (claimed.indexOf(controls[c]) < 0) controls[c].parentNode.removeChild(controls[c]);
+      var host = links ? links.controls.get(controls[c]) : null;
+      if (!host || live.indexOf(host) < 0 || host.isConnected === false) dropControl(controls[c]);
     }
   }
 
   function retire(tile) {
-    var controls = document.querySelectorAll("[data-saved-items-tile-control]");
-    for (var i = 0; i < controls.length; i += 1) {
-      if (hostedBy(controls[i], tile)) controls[i].parentNode.removeChild(controls[i]);
-    }
+    var control = tileControl(tile);
+    if (control) dropControl(control);
     tile.removeAttribute("data-saved-items-tile");
     tile.removeAttribute("data-saved-items-skip");
   }
@@ -180,6 +171,7 @@
     var saved = api.hasProduct(currentItems(state, storage), identity.id);
     var strings = (state && state.strings) || {};
     if (existing && existing.getAttribute("data-product-id") === identity.id) {
+      bindControl(tile, existing);
       existing.setAttribute("data-surface", surface);
       existing.setAttribute("data-saved-items-for", ownerId(tile));
       if (name) existing.setAttribute("data-product-name", name);
@@ -189,11 +181,12 @@
       if (core && state) core.renderBlock(existing, state, storage);
       return;
     }
-    if (existing) existing.parentNode.removeChild(existing);
+    if (existing) dropControl(existing);
     var control = dom.controlMarkup(identity.id, name, surface, saved, strings);
     control.setAttribute("data-saved-items-tile-control", "");
     control.setAttribute("data-saved-items-for", ownerId(tile));
     control.setAttribute("data-tile", "true");
+    bindControl(tile, control);
     var placeholder = cfgApi.ownMatch
       ? cfgApi.ownMatch(tile, config.heartPlaceholderSelector, config)
       : null;

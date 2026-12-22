@@ -209,15 +209,8 @@
   }
 
   function tileHost(block) {
-    var tile = block.closest("[data-saved-items-tile]");
-    if (tile) return tile;
-    var previous = block.previousElementSibling;
-    if (previous && previous.getAttribute("data-saved-items-tile") === "true") return previous;
-    if (previous && previous.closest) {
-      var linked = previous.closest("[data-saved-items-tile]");
-      if (linked) return linked;
-    }
-    return block.parentElement;
+    var links = root.SavedItemsTileLinks;
+    return links && links.controls ? links.controls.get(block) || null : null;
   }
 
   function tilePrice(block, config) {

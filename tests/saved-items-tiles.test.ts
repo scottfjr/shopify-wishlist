@@ -1290,3 +1290,122 @@ describe("fix round 3", () => {
   });
 });
 
+describe("fix round 4", () => {
+  function storedItems(window: { localStorage: { getItem: (key: string) => string | null } }) {
+    return JSON.parse(window.localStorage.getItem("saved_items_640264ab53e5") || "[]") as Array<{
+      p: string;
+      pr: unknown;
+    }>;
+  }
+
+  function clickProduct(
+    document: {
+      querySelector: (selector: string) => {
+        querySelector: (selector: string) => unknown;
+      } | null;
+    },
+    productId: string,
+  ) {
+    const control = document.querySelector(
+      `[data-saved-items-tile-control][data-product-id="${productId}"]`,
+    );
+    (
+      control?.querySelector("[data-saved-items-toggle]") as unknown as { click: () => void }
+    ).click();
+  }
+
+  it("keeps a displaced control on a tile that sits inside a link", async () => {
+    const { document, window, tiles } = await loadTiles(`
+      ${stateBlock({ signedIn: false, items: [] })}
+      <a href="/products/a">
+        <div data-saved-items-product="11" data-saved-items-price="12" data-saved-items-currency="USD">A</div>
+      </a>
+    `);
+    const link = document.querySelector("a")!;
+    const tile = document.querySelector("[data-saved-items-product='11']")!;
+    const control = document.querySelector("[data-saved-items-tile-control]")!;
+    expect(link.nextElementSibling).toBe(control);
+    expect(tile.contains(control)).toBe(false);
+    expect(control.getAttribute("data-product-id")).toBe("11");
+    expect(tiles.diagnostics.tilesProcessed).toBe(1);
+    expect(tiles.diagnostics.controlsAttached).toBe(1);
+    expect(tiles.diagnostics.skipped.unidentified + tiles.diagnostics.skipped.conflict).toBe(0);
+
+    clickProduct(document, "11");
+    expect(storedItems(window)).toEqual([
+      expect.objectContaining({ p: "11", pr: { amount: "12", currency: "USD" } }),
+    ]);
+
+    document.body.insertAdjacentHTML("beforeend", "<p>rescan</p>");
+    await vi.waitFor(() => expect(tiles.scanCount).toBeGreaterThan(1));
+    expect(document.querySelectorAll("[data-saved-items-tile-control]")).toHaveLength(1);
+    expect(tiles.diagnostics.controlsAttached).toBe(1);
+    clickProduct(document, "11");
+    expect(storedItems(window)).toEqual([]);
+    clickProduct(document, "11");
+    expect(storedItems(window)).toEqual([
+      expect.objectContaining({ p: "11", pr: { amount: "12", currency: "USD" } }),
+    ]);
+
+    link.remove();
+    await vi.waitFor(() =>
+      expect(document.querySelector("[data-saved-items-tile-control]")).toBeNull(),
+    );
+    expect(tiles.diagnostics.controlsAttached).toBe(0);
+  });
+
+  it("keeps a nested link tile's control and price on the inner host", async () => {
+    const { document, window, tiles } = await loadTiles(`
+      ${stateBlock({ signedIn: false, items: [] })}
+      <article data-saved-items-product="11" data-saved-items-price="11" data-saved-items-currency="GBP">
+        <a href="/products/22" data-saved-items-product="22" data-saved-items-price="22" data-saved-items-currency="GBP">Two</a>
+      </article>
+    `);
+    expect(document.querySelectorAll("[data-saved-items-tile-control]")).toHaveLength(2);
+    expect(
+      document.querySelector("[data-saved-items-product='22']")?.nextElementSibling?.getAttribute(
+        "data-product-id",
+      ),
+    ).toBe("22");
+
+    clickProduct(document, "11");
+    clickProduct(document, "22");
+    const before = storedItems(window);
+    expect(before.find((item) => item.p === "11")?.pr).toEqual({
+      amount: "11",
+      currency: "GBP",
+    });
+    expect(before.find((item) => item.p === "22")?.pr).toEqual({
+      amount: "22",
+      currency: "GBP",
+    });
+
+    document.body.insertAdjacentHTML("beforeend", "<p>rescan</p>");
+    await vi.waitFor(() => expect(tiles.scanCount).toBeGreaterThan(1));
+    expect(document.querySelectorAll("[data-saved-items-tile-control]")).toHaveLength(2);
+    clickProduct(document, "11");
+    clickProduct(document, "22");
+    expect(storedItems(window)).toEqual([]);
+    clickProduct(document, "11");
+    clickProduct(document, "22");
+    const after = storedItems(window);
+    expect(after.find((item) => item.p === "11")?.pr).toEqual({
+      amount: "11",
+      currency: "GBP",
+    });
+    expect(after.find((item) => item.p === "22")?.pr).toEqual({
+      amount: "22",
+      currency: "GBP",
+    });
+
+    document.querySelector("a[data-saved-items-product='22']")!.remove();
+    await vi.waitFor(() =>
+      expect(document.querySelectorAll("[data-saved-items-tile-control]")).toHaveLength(1),
+    );
+    expect(
+      document.querySelector("[data-saved-items-tile-control]")?.getAttribute("data-product-id"),
+    ).toBe("11");
+    expect(tiles.diagnostics.controlsAttached).toBe(1);
+  });
+});
+
