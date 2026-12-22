@@ -47,6 +47,7 @@
     {
       "marketKey": {% if market_key != blank %}{{ market_key | json }}{% else %}null{% endif %},
       "signedIn": {% if signed_in %}true{% else %}false{% endif %},
+      "customerId": {% if customer %}{{ customer.id | json }}{% else %}null{% endif %},
       "items": [
         {%- if signed_in and saved_list != blank -%}
           {%- assign needs_comma = false -%}

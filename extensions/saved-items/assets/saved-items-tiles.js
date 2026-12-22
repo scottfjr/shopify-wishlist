@@ -5,7 +5,7 @@
   var core = root.SavedItemsUICore;
   if (!api || !cfgApi || !dom || typeof document === "undefined") return;
 
-  var config = cfgApi.readConfig();
+  var config = null;
   var scanCount = 0;
   var placing = false;
   var ownerSeq = 0;
@@ -219,6 +219,7 @@
   }
 
   function scan() {
+    if (!config) return;
     scanCount += 1;
     placing = true;
     try {
@@ -256,6 +257,7 @@
       setTimeout(start, 20);
       return;
     }
+    config = cfgApi.readConfig();
     applyFootprint();
     scan();
     if (typeof MutationObserver !== "function") return;
@@ -273,7 +275,9 @@
     tilePrice: function (block) {
       return cfgApi.tilePrice(block, config);
     },
-    countSelector: config.countMarkerSelector,
+    get countSelector() {
+      return (config && config.countMarkerSelector) || "[data-saved-items-count]";
+    },
     get scanCount() {
       return scanCount;
     },

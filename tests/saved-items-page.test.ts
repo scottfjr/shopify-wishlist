@@ -1665,3 +1665,82 @@ describe("saved items page", () => {
     ).toContain("25.0");
   });
 });
+
+describe("fix round 7 saved page", () => {
+  afterEach(() => {
+    delete (globalThis as { window?: unknown }).window;
+    delete (globalThis as { document?: unknown }).document;
+    vi.restoreAllMocks();
+    delete require.cache[
+      require.resolve("../extensions/saved-items/assets/saved-items.js")
+    ];
+  });
+
+  it("lists a confirmed item when the saved page Liquid is still empty", async () => {
+    const html = `
+      <div data-saved-items-embed hidden></div>
+      ${pageHtml({ signedIn: true, items: [] }).replace(
+        '"signedIn":true',
+        '"signedIn":true,"customerId":"101"',
+      )}
+    `;
+    const window = loadPage(html);
+    window.sessionStorage.setItem("saved_items_shopper_640264ab53e5", "101");
+    window.sessionStorage.setItem(
+      "saved_items_confirmed_101_640264ab53e5",
+      JSON.stringify({
+        customerId: "101",
+        marketKey: "640264ab53e5",
+        at: Date.now(),
+        items: [
+          {
+            p: "11",
+            v: "111",
+            t: "2026-12-22T10:00:00.000Z",
+            pr: { amount: "25.00", currency: "GBP" },
+          },
+        ],
+      }),
+    );
+    window.eval(readAsset("saved-items-ui-core.js"));
+    window.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          data: { nodes: [productFixture({ id: "11", title: "Coat" })] },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      )) as unknown as typeof window.fetch;
+    startPage(window);
+    await vi.waitFor(() =>
+      expect(window.document.body.textContent).toContain("Coat"),
+    );
+    expect(
+      (
+        window.document.querySelector(
+          "[data-saved-items-page-empty]",
+        ) as unknown as { hidden: boolean }
+      ).hidden,
+    ).toBe(true);
+    const page = (
+      window as unknown as {
+        SavedItemsPage: {
+          state: {
+            items: Array<{
+              p: string;
+              t: string;
+              pr: { amount: string; currency: string } | null;
+            }>;
+          };
+        };
+      }
+    ).SavedItemsPage;
+    expect(page.state.items).toEqual([
+      {
+        p: "11",
+        v: "111",
+        t: "2026-12-22T10:00:00.000Z",
+        pr: { amount: "25.00", currency: "GBP" },
+      },
+    ]);
+  });
+});

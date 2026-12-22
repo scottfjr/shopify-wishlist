@@ -50,6 +50,7 @@ function storefrontContext(
     request: { locale: { iso_code: "en" } },
     customer: customer
       ? {
+          id: 5625411010625,
           metafields: {
             $app: metafields,
           },
@@ -237,6 +238,7 @@ describe("Liquid state block", () => {
     );
     const state = readState(html);
     expect(state.signedIn).toBe(true);
+    expect(state.customerId).toBe(5625411010625);
     expect(state.marketKey).toBe("acb9f40e6001");
     expect(state.items).toEqual([
       {
@@ -263,6 +265,7 @@ describe("Liquid state block", () => {
     );
     const state = readState(html);
     expect(state.signedIn).toBe(false);
+    expect(state.customerId).toBeNull();
     expect(state.items).toEqual([]);
     expect(state.count).toBe(0);
     expect(JSON.stringify(state)).not.toContain("111");

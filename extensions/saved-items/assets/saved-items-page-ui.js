@@ -65,8 +65,13 @@
     status.textContent = message || "";
   }
 
+  function embedState() {
+    var core = root.SavedItemsUICore;
+    return (core && core.readState && core.readState()) || readJson("[data-saved-items-state]");
+  }
+
   function bind(page) {
-    var state = readJson("[data-saved-items-state]");
+    var state = embedState();
     if (!state || !page) return;
     var storage = root.localStorage;
     if (state.signedIn) {
@@ -191,10 +196,7 @@
             return item.p !== String(productId);
           });
           var nextItems = result && result.items ? result.items : pageState.items;
-          var nextCount =
-            result && typeof result.count === "number"
-              ? result.count
-              : pageState.items.length;
+          var nextCount = result && typeof result.count === "number" ? result.count : pageState.items.length;
           syncEmbed(nextItems, nextCount);
         } else {
           syncEmbed(null, api.readGuestList(state.marketKey, storage).length);
@@ -223,12 +225,19 @@
 
   function start() {
     var page = document.querySelector("[data-saved-items-page]");
-    if (page) bind(page);
+    var core = root.SavedItemsUICore;
+    if (!page) return;
+    if (
+      (document.querySelector("[data-saved-items-embed]") && !(core && core.readState)) ||
+      !embedState()
+    )
+      return setTimeout(start, 20);
+    bind(page);
   }
 
   function refresh() {
     var page = document.querySelector("[data-saved-items-page]");
-    var state = readJson("[data-saved-items-state]");
+    var state = embedState();
     if (page && state) render(page, state, root.localStorage);
   }
 
@@ -241,10 +250,7 @@
 
   function applyConfirmedList(items) {
     var page = document.querySelector("[data-saved-items-page]");
-    var state =
-      (root.SavedItemsUICore && root.SavedItemsUICore.readState
-        ? root.SavedItemsUICore.readState()
-        : null) || readJson("[data-saved-items-state]");
+    var state = embedState();
     if (!page || !state) return;
     var source = state.signedIn
       ? items || []
@@ -256,14 +262,8 @@
         return {
           p: String(item.p),
           v: has.call(item, "v") ? api.variantKey(item.v) : held ? held.v : null,
-          t: has.call(item, "t")
-            ? item.t
-            : (held && held.t) || new Date().toISOString(),
-          pr: has.call(item, "pr")
-            ? api.parsePrice(item.pr)
-            : held
-              ? held.pr
-              : null,
+          t: has.call(item, "t") ? item.t : (held && held.t) || new Date().toISOString(),
+          pr: has.call(item, "pr") ? api.parsePrice(item.pr) : held ? held.pr : null,
         };
       }),
     );

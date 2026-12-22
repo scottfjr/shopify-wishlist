@@ -26,10 +26,6 @@
     }
   }
 
-  function keepFocus(button) {
-    if (button && button.isConnected && document.activeElement !== button) button.focus();
-  }
-
   function surfaceOf(block) {
     return block.getAttribute("data-surface") || "pdp";
   }
@@ -50,10 +46,12 @@
     }
     boundState = state;
     var storage = root.localStorage;
-    var strings = state.strings || {};
     core.renderAll(state, storage);
 
     document.addEventListener("change", function (event) {
+      var current = core.readState() || boundState;
+      if (!current) return;
+      boundState = current;
       var target = event.target;
       if (!target || !target.matches) return;
       var blocks = document.querySelectorAll("[data-saved-items-block]");
@@ -68,7 +66,7 @@
         } else {
           block.removeAttribute("data-variant-id");
         }
-        core.renderBlock(block, state, storage);
+        core.renderBlock(block, current, storage);
       }
     });
 
@@ -84,7 +82,10 @@
       if (event.stopPropagation) event.stopPropagation();
       if (event.stopImmediatePropagation) event.stopImmediatePropagation();
       var block = button.closest("[data-saved-items-block]");
-      if (!block || !state.savingAvailable || !state.marketKey) return;
+      var state = core.readState() || boundState;
+      if (!block || !state || !state.savingAvailable || !state.marketKey) return;
+      boundState = state;
+      var strings = state.strings || {};
 
       var productId = block.getAttribute("data-product-id");
       if (!productId || pendingByProduct[productId]) {
@@ -107,7 +108,6 @@
       var priceWhenSaved = previousSaved
         ? null
         : core.selectedPrice(block, variantId);
-      var hadFocus = document.activeElement === button;
 
       setPending(block, productId, true);
       block.setAttribute("data-pending-request", requestId);
@@ -124,7 +124,6 @@
             if (stillMine) {
               block.removeAttribute("data-pending-request");
               setPending(block, productId, false);
-              if (hadFocus) keepFocus(button);
             }
           }
         };
@@ -172,7 +171,6 @@
         }
         block.removeAttribute("data-pending-request");
         setPending(block, productId, false);
-        if (hadFocus) keepFocus(button);
         return;
       }
 

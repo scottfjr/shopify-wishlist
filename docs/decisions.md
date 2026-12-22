@@ -836,5 +836,24 @@ A tile toggle now leaves the same button in the document, writes the
 next label into the existing text node, and never writes an empty
 label. The tile button stays enabled so focus survives; `aria-disabled`
 and the existing per-product pending guard still ignore a second click
-until the request settles.
+until the request settles. A completing request does not move focus.
+
+## D-036 — Confirmed saves overlay one shopper for a short time
+
+Date: 22 Dec 2026
+Status: implemented for Brief #7 fix round 7
+
+The round 6 `sessionStorage` list was keyed only by market and replaced
+the rendered membership wholesale. In one tab that could show shopper
+A's save to shopper B, and an older overlay could hide a newer rendered
+list after Liquid had already caught up.
+
+A pending confirmation now belongs to one `customer.id` and one market.
+It is discarded on sign-out or an identity change, retired when the
+rendered membership matches it, and expires after two minutes. Until
+then it only adds products the rendered list does not yet name. It does
+not remove a product the rendered list still asserts. The saved-items
+page, tile controls, and header count all read that reconciled
+membership. Tile configuration is read when the embed state is
+available, not when the tiles script first evaluates.
 

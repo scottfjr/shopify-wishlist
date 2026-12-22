@@ -20,10 +20,12 @@ function readAsset(name: string) {
 function stateBlock(options: {
   signedIn: boolean;
   items: Array<{ p: string; v: string | null }>;
+  customerId?: string | null;
 }) {
   return `<script type="application/json" data-saved-items-state>${JSON.stringify({
     marketKey: "640264ab53e5",
     signedIn: options.signedIn,
+    customerId: options.signedIn ? (options.customerId ?? "101") : null,
     items: options.items,
     count: options.items.length,
     limit: 250,
@@ -1485,7 +1487,16 @@ describe("fix round 6", () => {
     document.body.innerHTML = html;
     if (seed?.local) window.localStorage.setItem("saved_items_640264ab53e5", seed.local);
     if (seed?.session) {
-      window.sessionStorage.setItem("saved_items_confirmed_640264ab53e5", seed.session);
+      window.sessionStorage.setItem("saved_items_shopper_640264ab53e5", "101");
+      window.sessionStorage.setItem(
+        "saved_items_confirmed_101_640264ab53e5",
+        JSON.stringify({
+          customerId: "101",
+          marketKey: "640264ab53e5",
+          at: Date.now(),
+          items: JSON.parse(seed.session),
+        }),
+      );
     }
     (globalThis as unknown as { window: Window }).window = window;
     (globalThis as unknown as { document: typeof document }).document = document;
@@ -1605,6 +1616,287 @@ describe("fix round 6", () => {
     expect(document.querySelector("[data-saved-items-toggle]")?.getAttribute("aria-pressed")).toBe(
       "true",
     );
+  });
+});
+
+describe("fix round 7", () => {
+  const market = "640264ab53e5";
+  const overlayItem = {
+    p: "11",
+    v: null,
+    t: "2026-12-22T10:00:00.000Z",
+    pr: { amount: "19.99", currency: "GBP" },
+  };
+
+  function overlayHtml(options: {
+    signedIn: boolean;
+    items: Array<{ p: string; v: string | null }>;
+    customerId?: string | null;
+  }) {
+    return `
+      ${stateBlock(options)}
+      <span data-saved-items-count></span>
+      ${dawnTile("11", "One")}
+      ${dawnTile("12", "Two")}
+      ${dawnTile("22", "Twenty-two")}
+    `;
+  }
+
+  function seedOverlay(
+    window: Window,
+    customerId: string,
+    items: Array<Record<string, unknown>>,
+  ) {
+    window.sessionStorage.setItem(`saved_items_shopper_${market}`, customerId);
+    window.sessionStorage.setItem(
+      `saved_items_confirmed_${customerId}_${market}`,
+      JSON.stringify({
+        customerId,
+        marketKey: market,
+        at: Date.now(),
+        items,
+      }),
+    );
+  }
+
+  function copySession(from: Window, to: Window) {
+    for (let i = 0; i < from.sessionStorage.length; i += 1) {
+      const key = from.sessionStorage.key(i);
+      if (!key) continue;
+      to.sessionStorage.setItem(key, from.sessionStorage.getItem(key) || "");
+    }
+  }
+
+  async function loadShopper(html: string, previous?: Window) {
+    const window = new Window({ url: "https://shop.example/collections/all" });
+    const document = window.document;
+    document.body.innerHTML = html;
+    if (previous) copySession(previous, window);
+    (globalThis as unknown as { window: Window }).window = window;
+    (globalThis as unknown as { document: typeof document }).document = document;
+    delete require.cache[require.resolve("../extensions/saved-items/assets/saved-items.js")];
+    require("../extensions/saved-items/assets/saved-items.js");
+    window.eval(readAsset("saved-items-form.js"));
+    window.eval(readAsset("saved-items-ui-core.js"));
+    window.eval(readAsset("saved-items-ui.js"));
+    window.eval(readAsset("saved-items-tiles-config.js"));
+    window.eval(readAsset("saved-items-tiles-dom.js"));
+    window.eval(readAsset("saved-items-tiles.js"));
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    return { window, document };
+  }
+
+  function membership(document: Window["document"]) {
+    const pressed = (id: string) =>
+      document
+        .querySelector(`#CardLink-template--1__grid-${id}`)
+        ?.closest(".product-card-wrapper")
+        ?.querySelector("[data-saved-items-toggle]")
+        ?.getAttribute("aria-pressed");
+    return {
+      eleven: pressed("11"),
+      twelve: pressed("12"),
+      twentyTwo: pressed("22"),
+      count: document.querySelector("[data-saved-items-count]")?.textContent,
+    };
+  }
+
+  it("keeps a pending confirmation on one shopper across an account switch", async () => {
+    const seed = new Window({ url: "https://shop.example/collections/all" });
+    seedOverlay(seed, "101", [overlayItem]);
+    const first = await loadShopper(
+      overlayHtml({ signedIn: true, items: [], customerId: "101" }),
+      seed,
+    );
+    expect(membership(first.document)).toEqual({
+      eleven: "true",
+      twelve: "false",
+      twentyTwo: "false",
+      count: "1",
+    });
+
+    const switched = await loadShopper(
+      overlayHtml({
+        signedIn: true,
+        items: [{ p: "22", v: null }],
+        customerId: "202",
+      }),
+      first.window,
+    );
+    expect(membership(switched.document)).toEqual({
+      eleven: "false",
+      twelve: "false",
+      twentyTwo: "true",
+      count: "1",
+    });
+    expect(
+      switched.window.sessionStorage.getItem(`saved_items_confirmed_101_${market}`),
+    ).toBeNull();
+
+    const signedOut = await loadShopper(
+      overlayHtml({ signedIn: false, items: [] }),
+      switched.window,
+    );
+    expect(membership(signedOut.document)).toEqual({
+      eleven: "false",
+      twelve: "false",
+      twentyTwo: "false",
+      count: "0",
+    });
+  });
+
+  it("retires a caught-up confirmation and then shows a newer rendered list", async () => {
+    const seed = new Window({ url: "https://shop.example/collections/all" });
+    seedOverlay(seed, "101", [overlayItem]);
+    const lagging = await loadShopper(
+      overlayHtml({ signedIn: true, items: [], customerId: "101" }),
+      seed,
+    );
+    expect(membership(lagging.document)).toEqual({
+      eleven: "true",
+      twelve: "false",
+      twentyTwo: "false",
+      count: "1",
+    });
+
+    const caughtUp = await loadShopper(
+      overlayHtml({
+        signedIn: true,
+        items: [{ p: "11", v: null }],
+        customerId: "101",
+      }),
+      lagging.window,
+    );
+    expect(membership(caughtUp.document)).toEqual({
+      eleven: "true",
+      twelve: "false",
+      twentyTwo: "false",
+      count: "1",
+    });
+    expect(
+      caughtUp.window.sessionStorage.getItem(`saved_items_confirmed_101_${market}`),
+    ).toBeNull();
+
+    const newer = await loadShopper(
+      overlayHtml({
+        signedIn: true,
+        items: [
+          { p: "11", v: null },
+          { p: "12", v: null },
+        ],
+        customerId: "101",
+      }),
+      caughtUp.window,
+    );
+    expect(membership(newer.document)).toEqual({
+      eleven: "true",
+      twelve: "true",
+      twentyTwo: "false",
+      count: "2",
+    });
+  });
+
+  it("sends remove when a restored pressed control is clicked", async () => {
+    const window = new Window({ url: "https://shop.example/collections/all" });
+    const document = window.document;
+    document.body.innerHTML = overlayHtml({
+      signedIn: true,
+      items: [],
+      customerId: "101",
+    });
+    seedOverlay(window, "101", [overlayItem]);
+    (globalThis as unknown as { window: Window }).window = window;
+    (globalThis as unknown as { document: typeof document }).document = document;
+    delete require.cache[require.resolve("../extensions/saved-items/assets/saved-items.js")];
+    require("../extensions/saved-items/assets/saved-items.js");
+    window.eval(readAsset("saved-items-form.js"));
+    window.eval(readAsset("saved-items-ui-core.js"));
+    window.eval(readAsset("saved-items-ui.js"));
+    window.eval(readAsset("saved-items-tiles-config.js"));
+    window.eval(readAsset("saved-items-tiles-dom.js"));
+    window.eval(readAsset("saved-items-tiles.js"));
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    const fetches: FetchCall[] = [];
+    window.fetch = (async (input: unknown, init?: RequestInit) => {
+      fetches.push({
+        url: String(input),
+        method: init?.method || "GET",
+        body: String(init?.body || ""),
+      });
+      return new Response(JSON.stringify({ items: [], count: 0, removed: null }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as unknown as typeof window.fetch;
+
+    const button = document.querySelector(
+      ".product-card-wrapper [data-saved-items-toggle]",
+    ) as unknown as { click: () => void; getAttribute: (name: string) => string | null };
+    expect(button.getAttribute("aria-pressed")).toBe("true");
+    const pageshow = new window.Event("pageshow");
+    Object.defineProperty(pageshow, "persisted", { value: true });
+    window.dispatchEvent(pageshow);
+    expect(
+      document
+        .querySelector(".product-card-wrapper [data-saved-items-toggle]")
+        ?.getAttribute("aria-pressed"),
+    ).toBe("true");
+    (
+      document.querySelector(
+        ".product-card-wrapper [data-saved-items-toggle]",
+      ) as unknown as { click: () => void }
+    ).click();
+    await vi.waitFor(() => expect(fetches).toHaveLength(1));
+    expect(fetches[0]?.url).toContain("/remove");
+    expect(JSON.parse(fetches[0]!.body)).toMatchObject({ productId: "11" });
+  });
+
+  it("reads custom markers and a 40px footprint after scripts evaluate first", async () => {
+    const window = new Window({ url: "https://shop.example/collections/all" });
+    const document = window.document;
+    document.body.innerHTML = "";
+    (globalThis as unknown as { window: Window }).window = window;
+    (globalThis as unknown as { document: typeof document }).document = document;
+    delete require.cache[require.resolve("../extensions/saved-items/assets/saved-items.js")];
+    require("../extensions/saved-items/assets/saved-items.js");
+    window.eval(readAsset("saved-items-form.js"));
+    window.eval(readAsset("saved-items-ui-core.js"));
+    window.eval(readAsset("saved-items-ui.js"));
+    window.eval(readAsset("saved-items-tiles-config.js"));
+    window.eval(readAsset("saved-items-tiles-dom.js"));
+    window.eval(readAsset("saved-items-tiles.js"));
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(document.querySelector("[data-saved-items-toggle]")).toBeNull();
+
+    document.body.innerHTML = `
+      ${stateBlock({ signedIn: true, items: [{ p: "11", v: null }], customerId: "101" })}
+      <script type="application/json" data-saved-items-config>${JSON.stringify({
+        tileContainerSelector: ".wish-tile",
+        countMarkerSelector: "[data-count-here]",
+        heartFootprintWidth: 40,
+        heartFootprintHeight: 40,
+      })}</script>
+      <span data-count-here></span>
+      <article class="wish-tile" data-saved-items-product="11">
+        <span data-saved-items-name>One</span>
+        <span data-saved-items-heart></span>
+      </article>
+    `;
+    await vi.waitFor(() =>
+      expect(document.querySelector(".wish-tile [data-saved-items-toggle]")).toBeTruthy(),
+    );
+    expect(document.querySelector("[data-count-here]")?.textContent).toBe("1");
+    expect(document.documentElement.style.getPropertyValue("--saved-items-heart-width")).toBe(
+      "40px",
+    );
+    expect(document.documentElement.style.getPropertyValue("--saved-items-heart-height")).toBe(
+      "40px",
+    );
+    expect(
+      (window as unknown as { SavedItemsTiles: { countSelector: string } }).SavedItemsTiles
+        .countSelector,
+    ).toBe("[data-count-here]");
   });
 });
 

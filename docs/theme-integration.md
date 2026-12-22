@@ -96,7 +96,7 @@ accessible name still uses the product-specific save or remove text.
   <a href="/products/example"><img src="example.jpg" alt=""></a>
   <div class="product-tile__copy">
     <span data-saved-items-name>Example product</span>
-    <span data-saved-items-price="19.99" data-saved-items-currency="GBP"></span>
+    <span data-saved-items-price="19.99" data-saved-items-currency="GBP">£19.99</span>
     <span data-saved-items-heart></span>
   </div>
 </article>
@@ -109,12 +109,21 @@ accessible name still uses the product-specific save or remove text.
 ```css
 .product-tile__copy { display: flex; align-items: center; gap: 0.5rem; }
 .product-tile__copy [data-saved-items-heart] { margin-left: auto; }
-.product-tile__copy .saved-items-block__label {
+.product-tile__copy [data-saved-items-label] {
   position: absolute;
   width: 1px;
   height: 1px;
   overflow: hidden;
   clip: rect(0 0 0 0);
+}
+.product-tile__copy .saved-items-block__button::before {
+  content: "♡";
+  font-size: 22px;
+  line-height: 40px;
+}
+.product-tile__copy .saved-items-block__button[aria-pressed="true"]::before {
+  content: "♥";
+  color: #9b1c1c;
 }
 ```
 

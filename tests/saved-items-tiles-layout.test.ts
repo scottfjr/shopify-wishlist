@@ -288,4 +288,186 @@ describe("tile toggle in place", () => {
       await browser.close();
     }
   }, 60000);
+
+  it("leaves focus where the shopper moved it when a pending save completes", async () => {
+    const browser = await chromium.launch({ timeout: 45000 });
+    const page = await browser.newPage();
+    try {
+      const signedInState = {
+        ...state,
+        signedIn: true,
+        customerId: "101",
+        proxyPath: "/apps/saved-items",
+        strings: {
+          save: "Save item",
+          saved: "Saved",
+          saveNamed: "Save {product}",
+          removeNamed: "Remove {product} from saved items",
+          savedAnnounce: "Item saved",
+          removedAnnounce: "Item removed",
+        },
+      };
+      const html = `<!doctype html>
+        <html>
+          <head>
+            <style>${readAsset("saved-items.css")}</style>
+          </head>
+          <body>
+            <script type="application/json" data-saved-items-state>${JSON.stringify(signedInState)}</script>
+            <article data-saved-items-product="11">
+              <a href="/products/11">Example product</a>
+              <span data-saved-items-name>Example product</span>
+              <span data-saved-items-heart></span>
+            </article>
+            <button type="button" id="after-heart">Next</button>
+          </body>
+        </html>`;
+      await page.route("https://shop.example/**", async (route) => {
+        const url = route.request().url();
+        if (url.includes("/apps/saved-items/")) {
+          await new Promise((resolve) => setTimeout(resolve, 250));
+          return route.fulfill({
+            contentType: "application/json",
+            body: JSON.stringify({
+              items: [{ p: "11", v: null }],
+              count: 1,
+              removed: null,
+            }),
+          });
+        }
+        return route.fulfill({ contentType: "text/html", body: html });
+      });
+      await page.goto("https://shop.example/collections/all");
+      await loadEmbed(page);
+      await page.waitForSelector("[data-saved-items-heart] [data-saved-items-toggle]");
+      await page.click("[data-saved-items-toggle]");
+      await page.focus("#after-heart");
+      expect(await page.evaluate(() => document.activeElement?.id)).toBe("after-heart");
+      await page.waitForFunction(
+        () =>
+          document.querySelector("[data-saved-items-toggle]")?.getAttribute("aria-pressed") ===
+          "true",
+      );
+      await page.waitForTimeout(80);
+      expect(await page.evaluate(() => document.activeElement?.id)).toBe("after-heart");
+    } finally {
+      await browser.close();
+    }
+  }, 60000);
+});
+
+describe("guide icon recipe", () => {
+  it("applies the recipe CSS to a real 40px control without clipping the price or name", async () => {
+    const guide = readFileSync(join(root, "docs/theme-integration.md"), "utf8");
+    const recipe = guide.match(/### Icon in the price row[\s\S]*?```css\n([\s\S]*?)```/);
+    expect(recipe?.[1]).toBeTruthy();
+    const browser = await chromium.launch({ timeout: 45000 });
+    const page = await browser.newPage();
+    try {
+      const signedInState = {
+        marketKey: "640264ab53e5",
+        signedIn: false,
+        items: [],
+        count: 0,
+        limit: 250,
+        savingAvailable: true,
+        strings: {
+          save: "Save item",
+          saved: "Saved",
+          saveNamed: "Save {product}",
+          removeNamed: "Remove {product} from saved items",
+        },
+      };
+      const html = `<!doctype html>
+        <html>
+          <head>
+            <meta charset="utf-8">
+            <style>
+              :root {
+                --saved-items-heart-width: 40px;
+                --saved-items-heart-height: 40px;
+              }
+              ${readAsset("saved-items.css")}
+              ${recipe![1]}
+            </style>
+          </head>
+          <body>
+            <script type="application/json" data-saved-items-state>${JSON.stringify(signedInState)}</script>
+            <script type="application/json" data-saved-items-config>${JSON.stringify({
+              heartFootprintWidth: 40,
+              heartFootprintHeight: 40,
+            })}</script>
+            <article class="product-tile" data-saved-items-product="15664162865491">
+              <a href="/products/example"><img src="example.jpg" alt=""></a>
+              <div class="product-tile__copy">
+                <span data-saved-items-name>Example product</span>
+                <span data-saved-items-price="19.99" data-saved-items-currency="GBP">£19.99</span>
+                <span data-saved-items-heart></span>
+              </div>
+            </article>
+          </body>
+        </html>`;
+      await page.route("https://shop.example/**", (route) =>
+        route.fulfill({ contentType: "text/html; charset=utf-8", body: html }),
+      );
+      await page.goto("https://shop.example/collections/all");
+      await loadEmbed(page);
+      await page.waitForSelector("[data-saved-items-heart] [data-saved-items-toggle]");
+
+      const snapshot = async () =>
+        page.evaluate(() => {
+          const button = document.querySelector("[data-saved-items-toggle]");
+          const label = document.querySelector("[data-saved-items-label]");
+          const price = document.querySelector("[data-saved-items-price]");
+          const heart = document.querySelector("[data-saved-items-heart]");
+          if (!(button instanceof HTMLButtonElement) || !label || !price || !heart) {
+            throw new Error("recipe control missing");
+          }
+          const labelBox = label.getBoundingClientRect();
+          const priceBox = price.getBoundingClientRect();
+          const heartBox = heart.getBoundingClientRect();
+          const before = getComputedStyle(button, "::before");
+          return {
+            name: button.getAttribute("aria-label"),
+            pressed: button.getAttribute("aria-pressed"),
+            unpressedHeart: [...before.content].some((ch) => ch.codePointAt(0) === 0x2661),
+            pressedHeart: [...before.content].some((ch) => ch.codePointAt(0) === 0x2665),
+            heartColor: before.color,
+            labelWidth: labelBox.width,
+            priceText: price.textContent,
+            priceVisible: priceBox.width > 0 && priceBox.height > 0,
+            priceClipped: price.scrollWidth > price.clientWidth + 1,
+            heartWidth: heartBox.width,
+            heartHeight: heartBox.height,
+          };
+        });
+
+      const unpressed = await snapshot();
+      expect(unpressed.name).toBe("Save Example product");
+      expect(unpressed.pressed).toBe("false");
+      expect(unpressed.unpressedHeart).toBe(true);
+      expect(unpressed.labelWidth).toBeLessThanOrEqual(1);
+      expect(unpressed.priceText).toBe("£19.99");
+      expect(unpressed.priceVisible).toBe(true);
+      expect(unpressed.priceClipped).toBe(false);
+      expect(unpressed.heartWidth).toBe(40);
+      expect(unpressed.heartHeight).toBe(40);
+
+      await page.click("[data-saved-items-toggle]");
+      await page.waitForFunction(
+        () =>
+          document.querySelector("[data-saved-items-toggle]")?.getAttribute("aria-pressed") ===
+          "true",
+      );
+      const pressed = await snapshot();
+      expect(pressed.name).toBe("Remove Example product from saved items");
+      expect(pressed.pressed).toBe("true");
+      expect(pressed.pressedHeart).toBe(true);
+      expect(pressed.labelWidth).toBeLessThanOrEqual(1);
+      expect(pressed.priceVisible).toBe(true);
+      expect(pressed.priceClipped).toBe(false);
+    } finally {
+      await browser.close();
+    }
+  }, 60000);
 });
