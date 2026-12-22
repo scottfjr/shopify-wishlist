@@ -663,6 +663,16 @@ A payload whose `items` value is not a list, or that carries more than
 the D-008 shape is excluded and reported as not kept. Missing `s` or
 `w` is invalid; those fields are not filled with storefront defaults.
 A malformed `pr` makes the entry invalid rather than storing `pr` null.
+An omitted `pr` is also invalid. `pr: null` is the only accepted empty
+price. Numeric product and variant IDs are accepted only when they are
+safe integers whose decimal representation is a Shopify resource ID.
+Timestamps must be real ISO-8601 instants, including a valid offset;
+calendar rollover values such as 30 February are refused.
+
+A merge write is confirmed only when a read-back of the customer field
+matches the value just written. An empty mutation payload with no
+`userErrors` is not confirmation. The already-persisted no-op path still
+succeeds without a write.
 
 The merge response returns the account list as `{ p, v, t, pr }` so
 hearts and the saved items page can update without another read, plus
@@ -679,9 +689,14 @@ to the saved items page status when that page is open. There is still
 no header-count control in this piece; `state.count` is updated from
 the merge response. Brief #7 owns tile and header chrome.
 
-Clear-on-success removes the current market's `localStorage` key
-entirely, including not-kept entries. Other markets' keys are not read
-for merge, not sent, and not cleared.
+Clear-on-success removes the submitted snapshot from the current
+market's `localStorage` key, including not-kept entries. If the stored
+list changed while the request was in flight, only the submitted
+entries are removed and anything added afterwards stays for a later
+merge. A 200 whose `count` does not match `items`, or whose entries are
+the wrong shape, confirms nothing: the client applies no state and
+deletes nothing. Other markets' keys are not read for merge, not sent,
+and not cleared.
 
 Exact timestamp ties keep the account entry, as Brief #6 recorded.
 

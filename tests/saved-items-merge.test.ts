@@ -44,6 +44,7 @@ function mockCustomerAdmin(options?: {
   fields?: Record<string, FieldState>;
   alwaysStale?: boolean;
   refuseGuard?: boolean;
+  emptyWriteResult?: boolean;
 }): {
   admin: AdminGraphqlClient;
   fields: Record<string, FieldState>;
@@ -122,8 +123,10 @@ function mockCustomerAdmin(options?: {
               },
             });
           }
-          fields[field.key] = { value: field.value, digest: digestOf(field.value) };
-          writes.push(field);
+          if (!options?.emptyWriteResult) {
+            fields[field.key] = { value: field.value, digest: digestOf(field.value) };
+            writes.push(field);
+          }
         }
         return Response.json({
           data: { metafieldsSet: { metafields: [], userErrors: [] } },
@@ -181,6 +184,31 @@ describe("merge payload validation", () => {
     ]);
     expect(parseGuestMergeItem({ p: "111", v: "222" })).toBeNull();
   });
+
+  it("rejects unsafe numeric IDs and malformed timestamps or prices", () => {
+    const valid = item("111", "222", "2026-12-21T12:00:00.000Z");
+    expect(parseGuestMergeItem({ ...valid, p: 1e21 })).toBeNull();
+    expect(
+      parseGuestMergeItem({ ...valid, v: Number("9007199254740993") }),
+    ).toBeNull();
+    expect(parseGuestMergeItem({ ...valid, p: 111 })).toMatchObject({ p: "111" });
+    expect(parseGuestMergeItem({ ...valid, t: "2026-02-30T12:00:00Z" })).toBeNull();
+    expect(parseGuestMergeItem({ ...valid, t: "1" })).toBeNull();
+    expect(
+      parseGuestMergeItem({ ...valid, t: "2026-12-21T12:00:00+00:00" }),
+    ).toMatchObject({ t: "2026-12-21T12:00:00.000Z" });
+    expect(parseGuestMergeItem({ ...valid, pr: "" })).toBeNull();
+    expect(parseGuestMergeItem({ ...valid, pr: null })).toMatchObject({ pr: null });
+
+    const partitioned = partitionGuestItems([
+      valid,
+      { ...valid, p: 1e21 },
+      { ...valid, p: "333", t: "2026-02-30T12:00:00Z" },
+      { ...valid, p: "444", pr: "" },
+    ]);
+    expect(partitioned.valid).toHaveLength(1);
+    expect(partitioned.invalid).toHaveLength(3);
+  });
 });
 
 describe("merge semantics", () => {
@@ -193,6 +221,19 @@ describe("merge semantics", () => {
     );
     expect(result.items).toHaveLength(1);
     expect(result.items[0]).toMatchObject({ p: "111", v: "L" });
+  });
+
+  it("keeps a newer account entry whole, including variant and metadata", () => {
+    const account = item("111", "M", "2026-12-21T13:00:00.000Z", {
+      w: "saved-page",
+      pr: { amount: "20.00", currency: "GBP" },
+    });
+    const guest = item("111", "L", "2026-12-21T12:00:00.000Z", {
+      w: "pdp",
+      pr: { amount: "10.00", currency: "GBP" },
+    });
+    const result = computeMerge([account], [guest], [], 50);
+    expect(result.items).toEqual([account]);
   });
 
   it("keeps the account entry on an exact timestamp tie", () => {
@@ -241,6 +282,33 @@ describe("merge semantics", () => {
     expect(result.notKept.every((entry) => entry.reason === "limit")).toBe(true);
     expect(result.items.some((entry) => entry.p === "A0")).toBe(false);
     expect(result.items.some((entry) => entry.p === "G9")).toBe(true);
+  });
+
+  it("AC-4 drops the exact oldest IDs when guest and account times interleave", () => {
+    const account = Array.from({ length: 45 }, (_, index) =>
+      item(
+        `A${index}`,
+        "1",
+        new Date(Date.UTC(2026, 0, 1, 0, 0, index * 2)).toISOString(),
+      ),
+    );
+    const guest = Array.from({ length: 10 }, (_, index) =>
+      item(
+        `G${index}`,
+        "1",
+        new Date(Date.UTC(2026, 0, 1, 0, 0, index * 2 + 1)).toISOString(),
+      ),
+    );
+    const result = computeMerge(account, guest, [], 50);
+    expect(result.notKept.map((entry) => entry.p).sort()).toEqual([
+      "A0",
+      "A1",
+      "A2",
+      "G0",
+      "G1",
+    ]);
+    expect(result.items.map((entry) => entry.p)).not.toContain("A0");
+    expect(result.items.map((entry) => entry.p)).toContain("G9");
   });
 });
 
@@ -292,7 +360,7 @@ describe("merge storage write", () => {
   });
 
   it("AC-7 merging the same guest list twice leaves the first result", async () => {
-    const { admin, fields } = mockCustomerAdmin({ limit: 50 });
+    const { admin, fields, writes } = mockCustomerAdmin({ limit: 50 });
     const account = Array.from({ length: 45 }, (_, index) =>
       item(
         `${1000 + index}`,
@@ -309,8 +377,27 @@ describe("merge storage write", () => {
     );
     seedList(fields, MARKET_A, account);
     const first = await mergeGuestList(admin, CUSTOMER, MARKET_A, guest, []);
+    const writesAfterFirst = writes.length;
     const second = await mergeGuestList(admin, CUSTOMER, MARKET_A, guest, []);
     expect(second.list).toEqual(first.list);
     expect(second.list).toHaveLength(50);
+    expect(writesAfterFirst).toBe(1);
+    expect(writes).toHaveLength(1);
+  });
+
+  it("refuses a merge whose mutation result did not persist the list", async () => {
+    const { admin, fields } = mockCustomerAdmin({ emptyWriteResult: true });
+    const original = [item("111", "222", "2026-12-21T10:00:00.000Z")];
+    seedList(fields, MARKET_A, original);
+    await expect(
+      mergeGuestList(
+        admin,
+        CUSTOMER,
+        MARKET_A,
+        [item("333", "444", "2026-12-21T12:00:00.000Z")],
+        [],
+      ),
+    ).rejects.toThrow(/not confirmed/);
+    expect(JSON.parse(fields[`list_${MARKET_A}`]!.value!)).toEqual(original);
   });
 });

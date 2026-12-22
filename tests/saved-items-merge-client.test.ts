@@ -249,3 +249,180 @@ describe("AC-8 sign-out after merge", () => {
     expect(SavedItems.readGuestList("640264ab53e5", window.localStorage)).toEqual([]);
   });
 });
+
+describe("merge confirmation and in-flight saves", () => {
+  it("does not clear storage or apply state on a malformed 200 body", async () => {
+    const window = new Window({ url: "https://shop.example/products/demo" });
+    const document = window.document;
+    document.body.innerHTML = pageHtml({ signedIn: true });
+    (globalThis as unknown as { window: Window }).window = window;
+    (globalThis as unknown as { document: typeof document }).document = document;
+    window.localStorage.setItem(
+      "saved_items_640264ab53e5",
+      JSON.stringify([guestItem("111", "222")]),
+    );
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ items: [], count: 1, notKept: [] }),
+    }));
+    (window as unknown as { fetch: typeof fetchMock }).fetch = fetchMock;
+    (globalThis as unknown as { fetch: typeof fetchMock }).fetch = fetchMock;
+    delete require.cache[require.resolve("../extensions/saved-items/assets/saved-items.js")];
+    require("../extensions/saved-items/assets/saved-items.js");
+    window.eval(
+      readFileSync(join(root, "extensions/saved-items/assets/saved-items-ui.js"), "utf8"),
+    );
+    window.eval(
+      readFileSync(join(root, "extensions/saved-items/assets/saved-items-merge.js"), "utf8"),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(window.localStorage.getItem("saved_items_640264ab53e5")).toBeTruthy();
+    expect(
+      document.querySelector("[data-saved-items-toggle]")?.getAttribute("aria-pressed"),
+    ).toBe("false");
+  });
+
+  it("keeps a save added while the merge response is pending", async () => {
+    const window = new Window({ url: "https://shop.example/products/demo" });
+    const document = window.document;
+    document.body.innerHTML = pageHtml({ signedIn: true });
+    (globalThis as unknown as { window: Window }).window = window;
+    (globalThis as unknown as { document: typeof document }).document = document;
+    window.localStorage.setItem(
+      "saved_items_640264ab53e5",
+      JSON.stringify([guestItem("111", "222")]),
+    );
+    let release: (value: unknown) => void = () => undefined;
+    const pending = new Promise((resolve) => {
+      release = resolve;
+    });
+    const fetchMock = vi.fn(async () => {
+      await pending;
+      return {
+        ok: true,
+        json: async () => ({
+          items: [{ p: "111", v: "222", t: "2026-12-22T12:00:00.000Z", pr: null }],
+          count: 1,
+          notKept: [],
+        }),
+      };
+    });
+    (window as unknown as { fetch: typeof fetchMock }).fetch = fetchMock;
+    (globalThis as unknown as { fetch: typeof fetchMock }).fetch = fetchMock;
+    delete require.cache[require.resolve("../extensions/saved-items/assets/saved-items.js")];
+    require("../extensions/saved-items/assets/saved-items.js");
+    window.eval(
+      readFileSync(join(root, "extensions/saved-items/assets/saved-items-ui.js"), "utf8"),
+    );
+    window.eval(
+      readFileSync(join(root, "extensions/saved-items/assets/saved-items-merge.js"), "utf8"),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    window.localStorage.setItem(
+      "saved_items_640264ab53e5",
+      JSON.stringify([guestItem("111", "222"), guestItem("333", "444")]),
+    );
+    release(null);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(JSON.parse(window.localStorage.getItem("saved_items_640264ab53e5") || "[]")).toEqual([
+      guestItem("333", "444"),
+    ]);
+  });
+
+  it("AC-13 updates the heart from the merge response", async () => {
+    const { document } = await loadMergePage(pageHtml({ signedIn: true }), {
+      saved_items_640264ab53e5: JSON.stringify([guestItem("111", "222")]),
+    });
+    expect(
+      document.querySelector("[data-saved-items-toggle]")?.getAttribute("aria-pressed"),
+    ).toBe("true");
+  });
+
+  it("AC-13 renders the merged list on the saved items page", async () => {
+    const window = new Window({ url: "https://shop.example/pages/saved" });
+    const document = window.document;
+    document.body.innerHTML = `
+      ${pageHtml({ signedIn: true, items: [] })}
+      <section data-saved-items-page data-country="GB" data-language="EN" data-storefront-path="/api/2026-07/graphql.json" data-unavailable-items="show" data-empty-link="/">
+        <p data-saved-items-page-status hidden></p>
+        <div data-saved-items-page-list></div>
+        <div data-saved-items-page-empty hidden><p>You have no saved items.</p></div>
+        <template data-saved-items-page-labels>
+          <span data-label-remove>Remove</span>
+          <span data-label-size>Size</span>
+          <span data-label-unavailable>No longer available</span>
+          <span data-label-oos>Out of stock</span>
+          <span data-label-cheaper>Now cheaper</span>
+          <span data-label-loading>Loading saved item</span>
+          <span data-label-failed>This item could not be loaded.</span>
+          <span data-label-colour>Colour</span>
+          <span data-label-failed-write>Failed</span>
+          <span data-label-retry>Try again</span>
+        </template>
+      </section>
+    `;
+    (globalThis as unknown as { window: Window }).window = window;
+    (globalThis as unknown as { document: typeof document }).document = document;
+    window.localStorage.setItem(
+      "saved_items_640264ab53e5",
+      JSON.stringify([guestItem("111", "222")]),
+    );
+    const fetchMock = vi.fn(async (url: string) => {
+      if (String(url).includes("/merge")) {
+        return {
+          ok: true,
+          json: async () => ({
+            items: [{ p: "111", v: "222", t: "2026-12-22T12:00:00.000Z", pr: null }],
+            count: 1,
+            notKept: [],
+          }),
+        };
+      }
+      return {
+        ok: true,
+        json: async () => ({
+          data: {
+            nodes: [
+              {
+                id: "gid://shopify/Product/111",
+                title: "Merged shirt",
+                handle: "merged-shirt",
+                availableForSale: true,
+                featuredImage: null,
+                options: [],
+                variants: {
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                  nodes: [
+                    {
+                      id: "gid://shopify/ProductVariant/222",
+                      availableForSale: true,
+                      price: { amount: "20.0", currencyCode: "GBP" },
+                      compareAtPrice: null,
+                      selectedOptions: [],
+                      image: null,
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        }),
+      };
+    });
+    (window as unknown as { fetch: typeof fetchMock }).fetch = fetchMock;
+    (globalThis as unknown as { fetch: typeof fetchMock }).fetch = fetchMock;
+    delete require.cache[require.resolve("../extensions/saved-items/assets/saved-items.js")];
+    require("../extensions/saved-items/assets/saved-items.js");
+    window.eval(readFileSync(join(root, "extensions/saved-items/assets/saved-items-ui.js"), "utf8"));
+    window.eval(readFileSync(join(root, "extensions/saved-items/assets/saved-items-catalog.js"), "utf8"));
+    window.eval(readFileSync(join(root, "extensions/saved-items/assets/saved-items-page-options.js"), "utf8"));
+    window.eval(readFileSync(join(root, "extensions/saved-items/assets/saved-items-page-render.js"), "utf8"));
+    window.eval(readFileSync(join(root, "extensions/saved-items/assets/saved-items-page-ui.js"), "utf8"));
+    window.eval(readFileSync(join(root, "extensions/saved-items/assets/saved-items-merge.js"), "utf8"));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(document.querySelector("[data-saved-items-page-list]")?.textContent).toContain(
+      "Merged shirt",
+    );
+  });
+});
+

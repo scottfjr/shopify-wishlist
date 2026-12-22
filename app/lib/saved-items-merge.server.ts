@@ -30,15 +30,17 @@ export type MergeComputation = {
 };
 
 function resourceId(value: unknown): string | null {
-  if (typeof value === "number" && Number.isInteger(value) && value > 0) {
-    return String(value);
+  if (typeof value === "number") {
+    if (!Number.isSafeInteger(value) || value < 1) return null;
+    const asString = String(value);
+    return isShopifyResourceId(asString) ? asString : null;
   }
   if (isShopifyResourceId(value)) return value;
   return null;
 }
 
 function parsePrice(value: unknown): SavedItemPrice | null | undefined {
-  if (value == null || value === "") return null;
+  if (value === null) return null;
   if (!value || typeof value !== "object") return undefined;
   const record = value as { amount?: unknown; currency?: unknown };
   const amount =
@@ -55,8 +57,30 @@ function parsePrice(value: unknown): SavedItemPrice | null | undefined {
   return { amount, currency };
 }
 
+const INSTANT =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?(Z|[+-]\d{2}:\d{2})$/;
+
 function parseInstant(value: unknown): string | null {
   if (typeof value !== "string" || value === "") return null;
+  const match = INSTANT.exec(value);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  if (month < 1 || month > 12 || hour > 23 || minute > 59 || second > 59) {
+    return null;
+  }
+  const calendar = new Date(Date.UTC(year, month - 1, day));
+  if (
+    calendar.getUTCFullYear() !== year ||
+    calendar.getUTCMonth() !== month - 1 ||
+    calendar.getUTCDate() !== day
+  ) {
+    return null;
+  }
   const ms = Date.parse(value);
   if (Number.isNaN(ms)) return null;
   return new Date(ms).toISOString();
@@ -94,6 +118,7 @@ export function parseGuestMergeItem(raw: unknown): SavedItem | null {
   if (typeof record.s !== "string" || !SOURCES.has(record.s)) return null;
   if (typeof record.w !== "string" || !SURFACES.has(record.w)) return null;
 
+  if (!("pr" in record)) return null;
   const pr = parsePrice(record.pr);
   if (pr === undefined) return null;
 

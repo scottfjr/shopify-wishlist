@@ -83,11 +83,45 @@
     return message;
   }
 
-  function applyMerged(state, result, storage) {
-    state.items = result.items || [];
-    state.count = result.count || 0;
+  function itemToken(item) {
+    return JSON.stringify({
+      p: item && item.p != null ? String(item.p) : null,
+      v: item && item.v != null && item.v !== "" ? String(item.v) : null,
+      t: item && item.t != null ? String(item.t) : null,
+    });
+  }
+
+  function clearSubmitted(marketKey, storage, submittedRaw, submittedItems) {
+    var key = api.storageKey(marketKey);
+    var currentRaw = storage.getItem(key);
+    if (currentRaw === submittedRaw) {
+      storage.removeItem(key);
+      return;
+    }
+    var current;
+    try {
+      current = JSON.parse(currentRaw);
+    } catch (error) {
+      return;
+    }
+    if (!Array.isArray(current)) return;
+    var submitted = {};
+    for (var i = 0; i < submittedItems.length; i += 1) {
+      submitted[itemToken(submittedItems[i])] = true;
+    }
+    var kept = [];
+    for (var j = 0; j < current.length; j += 1) {
+      if (!submitted[itemToken(current[j])]) kept.push(current[j]);
+    }
+    if (!kept.length) storage.removeItem(key);
+    else storage.setItem(key, JSON.stringify(kept));
+  }
+
+  function applyMerged(state, result, storage, submittedRaw, submittedItems) {
+    state.items = result.items;
+    state.count = result.count;
     writeState(state);
-    storage.removeItem(api.storageKey(state.marketKey));
+    clearSubmitted(state.marketKey, storage, submittedRaw, submittedItems);
     if (root.SavedItemsUI && root.SavedItemsUI.applyMergedState) {
       root.SavedItemsUI.applyMergedState(state.items, state.count);
     }
@@ -96,13 +130,26 @@
     }
   }
 
+  function confirmedItem(item) {
+    if (!item || typeof item !== "object") return false;
+    if (typeof item.p !== "string" || !/^[0-9]+$/.test(item.p)) return false;
+    if (item.v != null && (typeof item.v !== "string" || !/^[0-9]+$/.test(item.v))) {
+      return false;
+    }
+    return true;
+  }
+
   function confirmed(result) {
-    return (
-      result &&
-      Array.isArray(result.items) &&
-      Array.isArray(result.notKept) &&
-      typeof result.count === "number"
-    );
+    if (!result || !Array.isArray(result.items) || !Array.isArray(result.notKept)) {
+      return false;
+    }
+    if (typeof result.count !== "number" || result.count !== result.items.length) {
+      return false;
+    }
+    for (var i = 0; i < result.items.length; i += 1) {
+      if (!confirmedItem(result.items[i])) return false;
+    }
+    return true;
   }
 
   function run() {
@@ -115,6 +162,8 @@
     var guest = guestPayload(state.marketKey, storage);
     if (guest.empty || guest.unreadable) return;
     started = true;
+    var submittedRaw = storage.getItem(api.storageKey(state.marketKey));
+    var submittedItems = guest.items;
 
     var base = state.proxyPath || "/apps/saved-items";
     root
@@ -123,7 +172,7 @@
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           marketKey: state.marketKey,
-          items: guest.items,
+          items: submittedItems,
         }),
       })
       .then(function (response) {
@@ -132,7 +181,7 @@
       })
       .then(function (result) {
         if (!confirmed(result)) throw new Error("merge_unconfirmed");
-        applyMerged(state, result, storage);
+        applyMerged(state, result, storage, submittedRaw, submittedItems);
         announce(outcomeMessage(state.strings || {}, result.notKept));
       })
       .catch(function () {

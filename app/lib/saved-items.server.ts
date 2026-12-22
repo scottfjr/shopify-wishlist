@@ -478,6 +478,13 @@ export async function mergeGuestList(
     try {
       const outcome = await writeStoredList(admin, stored, items);
       if (outcome === "written") {
+        const confirmed = await readStoredList(admin, customerId, marketKey);
+        const expected = serializeList(items);
+        if (confirmed.rawValue !== expected) {
+          throw new SavedItemsError(
+            "saved-items merge write was not confirmed",
+          );
+        }
         return {
           list: newestFirst(items),
           notKept: computed.notKept,
