@@ -54,6 +54,7 @@ describe("settings limit validation", () => {
     await expect(writeSettings(admin, { savedItemsLimit: 500 })).resolves.toEqual({
       savedItemsLimit: 500,
       systemMax: 500,
+      unavailableItems: "show",
     });
     expect(writes).toHaveLength(1);
   });
@@ -63,6 +64,7 @@ describe("settings limit validation", () => {
     await expect(writeSettings(admin, { savedItemsLimit: 250 })).resolves.toEqual({
       savedItemsLimit: 250,
       systemMax: 500,
+      unavailableItems: "show",
     });
     expect(writes).toHaveLength(1);
   });

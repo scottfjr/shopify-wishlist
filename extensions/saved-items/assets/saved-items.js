@@ -38,6 +38,16 @@
     return value == null || value === "" ? null : String(value);
   }
 
+  function parsePrice(value) {
+    if (!value || typeof value !== "object") return null;
+    var amount =
+      typeof value.amount === "number" ? String(value.amount) : value.amount;
+    var currency = value.currency || value.currencyCode;
+    if (typeof amount !== "string" || !/^\d+(\.\d+)?$/.test(amount)) return null;
+    if (typeof currency !== "string" || !/^[A-Z]{3}$/.test(currency)) return null;
+    return { amount: amount, currency: currency };
+  }
+
   function copyItem(item) {
     return {
       p: String(item.p),
@@ -46,7 +56,7 @@
       i: item.i == null ? null : item.i,
       s: item.s || "storefront",
       w: item.w || "pdp",
-      pr: item.pr == null ? null : item.pr,
+      pr: parsePrice(item.pr),
     };
   }
 
@@ -80,7 +90,7 @@
       i: null,
       s: "storefront",
       w: item.w || "pdp",
-      pr: null,
+      pr: parsePrice(item.pr),
     });
     var sameVariant = -1;
     var sameProduct = -1;
@@ -113,6 +123,25 @@
     return newestFirst(items);
   }
 
+  function changeGuestVariant(marketKey, productId, variantId, storage) {
+    var items = readGuestList(marketKey, storage).map(copyItem);
+    var wanted = String(productId);
+    for (var i = 0; i < items.length; i += 1) {
+      if (items[i].p === wanted) {
+        items[i].v = variantKey(variantId);
+      }
+    }
+    writeGuestList(marketKey, items, storage);
+    return newestFirst(items);
+  }
+
+  function hasProduct(items, productId) {
+    for (var i = 0; i < items.length; i += 1) {
+      if (String(items[i].p) === String(productId)) return true;
+    }
+    return false;
+  }
+
   function idsOnly(items) {
     return items.map(function (item) {
       return { p: String(item.p), v: variantKey(item.v) };
@@ -140,15 +169,117 @@
     return Boolean(signedIn);
   }
 
-  function productForm(block) {
-    if (!block || !block.closest) return null;
-    var form = block.closest("form");
-    if (form) return form;
+  function ownerId(form, block) {
+    try {
+      var owner = form.querySelector(
+        block.getAttribute("data-product-id-selector") || '[name="product-id"]',
+      );
+      return owner && owner.value ? String(owner.value) : "";
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function productFormChoice(block) {
+    if (!block || !block.closest) return { form: null, ambiguous: false };
+    var productId = String(block.getAttribute("data-product-id") || "");
+    var nested = block.closest("form");
+    if (nested) {
+      var nestedOwner = ownerId(nested, block);
+      if (nestedOwner === null) return { form: null, ambiguous: true };
+      if (!nestedOwner || nestedOwner === productId) {
+        return { form: nested, ambiguous: false };
+      }
+    }
+    var selector =
+      block.getAttribute("data-variant-input-selector") || '[name="id"]';
     var scope =
-      block.closest(
-        ".shopify-section, .shopify-block, product-info, .product, [data-section-id]",
-      ) || block.parentElement;
-    return scope && scope.querySelector ? scope.querySelector("form") : null;
+      block.closest("product-info") ||
+      block.closest(".shopify-section, .product, [data-section-id]") ||
+      block.parentElement;
+    if (!scope || !scope.querySelectorAll) return { form: null, ambiguous: false };
+    var forms = scope.querySelectorAll("form");
+    var matched = [];
+    var matchedCart = [];
+    var plain = [];
+    var plainCart = [];
+    for (var i = 0; i < forms.length; i += 1) {
+      var form = forms[i];
+      try {
+        if (!form.querySelector(selector)) continue;
+      } catch (error) {
+        return { form: null, ambiguous: true };
+      }
+      var id = ownerId(form, block);
+      if (id === null) return { form: null, ambiguous: true };
+      var cart = form.getAttribute("data-type") === "add-to-cart-form";
+      if (id) {
+        if (id !== productId) continue;
+        matched.push(form);
+        if (cart) matchedCart.push(form);
+      } else {
+        plain.push(form);
+        if (cart) plainCart.push(form);
+      }
+    }
+    if (matched.length === 1) return { form: matched[0], ambiguous: false };
+    if (matchedCart.length === 1) return { form: matchedCart[0], ambiguous: false };
+    if (matched.length > 1) return { form: null, ambiguous: true };
+    if (plainCart.length === 1) return { form: plainCart[0], ambiguous: false };
+    if (plain.length === 1) return { form: plain[0], ambiguous: false };
+    return { form: null, ambiguous: plain.length > 1 };
+  }
+
+  function productForm(block) {
+    var choice = productFormChoice(block);
+    return choice.ambiguous ? null : choice.form;
+  }
+
+  function logAmbiguousSave(productId, reason) {
+    console.log(
+      JSON.stringify({
+        level: "info",
+        message: "saved_items_ambiguous_size",
+        productId: String(productId),
+        reason: reason,
+        at: new Date().toISOString(),
+      }),
+    );
+  }
+
+  function postCatalog(path, body, timeoutMs) {
+    var controller =
+      typeof AbortController === "function" ? new AbortController() : null;
+    var timer = controller
+      ? setTimeout(function () {
+          controller.abort();
+        }, timeoutMs || 10000)
+      : null;
+    function done(value, error) {
+      if (timer) clearTimeout(timer);
+      if (error) throw error;
+      return value;
+    }
+    return root
+      .fetch(path, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+        signal: controller ? controller.signal : undefined,
+      })
+      .then(function (response) {
+        if (!response.ok) throw new Error("catalog_http");
+        return response.json();
+      })
+      .then(
+        function (payload) {
+          return done(payload);
+        },
+        function (error) {
+          return done(null, error);
+        },
+      );
   }
 
   function labelRoot(block) {
@@ -163,12 +294,18 @@
     readGuestList: readGuestList,
     addGuestItem: addGuestItem,
     removeGuestItem: removeGuestItem,
+    changeGuestVariant: changeGuestVariant,
+    hasProduct: hasProduct,
+    parsePrice: parsePrice,
     idsOnly: idsOnly,
     isSaved: isSaved,
     variantKey: variantKey,
     confirmOrRevert: confirmOrRevert,
     shouldContactProxy: shouldContactProxy,
     productForm: productForm,
+    productFormChoice: productFormChoice,
+    logAmbiguousSave: logAmbiguousSave,
+    postCatalog: postCatalog,
     labelRoot: labelRoot,
   };
 
@@ -179,8 +316,6 @@
 
   if (typeof document === "undefined") return;
 
-  // App blocks can declare only one schema javascript file, and that file
-  // must stay under Shopify's 10,000 B AssetSizeAppBlockJavaScript limit.
   var current = document.currentScript;
   var src = current && current.src;
   if (!src) {

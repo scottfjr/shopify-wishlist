@@ -52,11 +52,23 @@ playground repo:
   unless Scott asks.
 - Muse — orchestrator. Writes the briefs, routes work between agents,
   keeps these docs current, and merges or closes pull requests on
-  Scott's instruction.
+  Scott's instruction. Reviews posted on a pull request, including
+  Codex's, are input to the orchestrator. Muse adjudicates every
+  finding. Scott rules on anything behavioural. The resulting dispatch
+  is what the builder works from, and it may amend, narrow or override
+  what a review suggests. Dispatches are posted as pull-request
+  comments by the orchestrator.
+
+The builder starts fix rounds only from the orchestrator's dispatched
+brief, never directly from a reviewer's findings.
 
 The loop for a task: brief with acceptance criteria written down first,
-then Grok Build builds and opens the PR, Codex reviews it, Grok Build
-picks up the comments, Scott approves, Muse merges and updates the docs.
+then Grok Build builds and opens the PR, Codex reviews it, Muse
+adjudicates the review and posts a dispatch, Grok Build picks up that
+dispatch comment, Scott approves, Muse merges and updates the docs.
+If a review lands before a dispatch, the builder summarises it and waits.
+The pull-request thread is the single channel: review, then adjudicated
+dispatch, then fixes.
 
 Roles are defaults, not silos — Scott can reassign any task.
 

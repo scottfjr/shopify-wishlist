@@ -40,7 +40,7 @@
             {%- assign chunk_offset = offset_s | plus: 0 -%}
             {%- for item in saved_list offset: chunk_offset limit: 50 -%}
               {%- if needs_comma -%},{%- endif -%}
-              {"p":{{ item.p | json }},"v":{% if item.v == blank %}null{% else %}{{ item.v | json }}{% endif %}}
+              {"p":{{ item.p | json }},"v":{% if item.v == blank %}null{% else %}{{ item.v | json }}{% endif %},"t":{% if item.t == blank %}null{% else %}{{ item.t | json }}{% endif %},"pr":{% if item.pr == blank %}null{% else %}{{ item.pr | json }}{% endif %}}
               {%- assign needs_comma = true -%}
             {%- endfor -%}
           {%- endfor -%}

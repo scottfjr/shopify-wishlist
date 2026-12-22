@@ -104,6 +104,8 @@ After the app is installed:
 1. Open the embedded admin home and click **Sync markets**.
 2. In the theme editor, add the **Save item** app block to the
    product template and switch on the **Saved items embed**.
+   Create a storefront page for saved items and add the
+   **Saved items page** app block to it.
 3. Optional ping check, while `shopify app dev` is running: open
    `https://sfjr-wishlist-dev.myshopify.com/apps/saved-items/ping` while
    signed in as a customer. The JSON names the Shopify-supplied customer

@@ -50,7 +50,7 @@ describe("app proxy configuration", () => {
     expect(readRedirectUrls(auth)).toEqual(["https://example.com/api/auth"]);
     expect(webhooks).toMatch(/^\s*api_version\s*=\s*"2027-01"\s*$/m);
 
-    for (const route of ["ping", "seed", "save", "remove"]) {
+    for (const route of ["ping", "seed", "save", "remove", "size"]) {
       expect(
         existsSync(join(root, `app/routes/apps.saved-items.${route}.tsx`)),
       ).toBe(true);

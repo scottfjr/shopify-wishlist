@@ -310,5 +310,169 @@ empty in git.
 Proxy-dependent features must be verified through
 `https://<shop>/apps/saved-items/...` on the storefront, not only by
 direct route tests. `tests/app-proxy-config.test.ts` asserts the
-committed `[app_proxy]` section and that ping, seed, save, and remove
-hang off that route root.
+committed `[app_proxy]` section and that ping, seed, save, remove, and
+size hang off that route root.
+
+## D-013 — Price-when-saved comes from Shopify-rendered page data
+
+Date: 22 Dec 2026
+Status: recorded for Brief #4
+
+D-011's rejection of the Admin API `contextualPricing` route stands:
+this app still does not request `read_products`, and a market-to-country
+Admin lookup is still unmeasured. Brief #4 narrows D-011's blanket
+"leave `pr` unset".
+
+On save, the product-page control reads the variant price Shopify
+rendered into that page, as `{ amount, currency }` (D-008). The price
+map quotes every variant ID in the Liquid source so `JSON.parse` can
+read it. Signed-in saves send that value through the proxy; guest saves
+write the same value into the device list. The server stores a
+well-formed value as `pr` and stores `null` when the value is missing
+or malformed. The saved items page later reads live prices from
+the Storefront API. `pr` is display-and-events data only: the
+"now cheaper" badge (FR-LIST-06) and the FR-KLV-02 event field. It is
+never used for charging, alerts, or price-drop detection. A null `pr`
+shows no badge.
+
+## D-014 — Colour change in place is dropped
+
+Date: 22 Dec 2026
+Status: decided (Scott)
+
+FR-LIST-10's "change the colour in place" is not implemented. In this
+store model each colour is a separate Shopify product, a saved entry is
+a specific product, and colour is not an attribute of the entry. Saving
+another colour is saving another product, which Brief #3 already covers
+from that product's page.
+
+## D-015 — Catalogue reads use tokenless Storefront API from the browser
+
+Date: 22 Dec 2026
+Status: implemented
+
+The saved items page fetches live product details from
+`/api/2026-07/graphql.json` in the shopper's browser, with
+`@inContext` country and language from Liquid. Tokenless Storefront
+access covers products, prices, and `availableForSale`, so this piece
+adds no Storefront token and no new access scope. Requests stay on the
+shop origin and send the storefront session cookie, including the
+password-page cookie on this development store. Catalogue traffic for
+guests is product-ID lookup only; the guest list itself is not sent to
+the app (NFR-SEC-04). If a later store setup blocks tokenless access,
+a public Storefront token would be a Scott decision.
+
+Availability uses the saved variant's `availableForSale`, the same
+sellable test the product page uses for that variant. Sizes that are
+not sellable stay in the selector and are labelled out of stock. A
+Storefront `nodes` miss, or a saved variant that cannot be resolved,
+is "no longer available". A returned product whose saved variant is
+out of stock is out of stock, even when another size can still be
+sold. A failed variant lookup or variant page is a load failure, not
+"no longer available". The lookup is retried once. A failure that
+remains stays visible in both display modes, with Remove and retry,
+and still counts toward the list. Language
+context maps Liquid locale codes onto Storefront `LanguageCode`
+values, including regional codes such as `PT_BR`.
+
+## D-016 — Size change keeps saved date and price-when-saved
+
+Date: 22 Dec 2026
+Status: implemented
+
+Changing size on the saved items page updates only `v`. The entry keeps
+`t`, `pr`, and its newest-first position. Signed-in shoppers write
+through `/apps/saved-items/size` and `changeVariant`; guests update
+`localStorage` once. Re-saving from the product page still goes through
+`addItem` and refreshes `t`, as in Brief #3.
+
+## D-017 — Unavailable-item setting lives on the shop settings document
+
+Date: 22 Dec 2026
+Status: implemented
+
+The saved items page reads `unavailableItems` from
+`shop.metafields["$app"].settings`. Missing or unknown values mean
+`show`, the launch default. `hide` leaves the item in the list and
+counts it towards the limit. Brief #8 will add the admin screen,
+including any per-market override.
+
+## D-018 — Signed-in state block includes saved date and price-when-saved
+
+Date: 22 Dec 2026
+Status: implemented
+
+Brief #3's embed emitted `{ p, v }` only. The saved items page needs
+`t` for newest-first order and `pr` for the now-cheaper badge, and the
+brief requires that list to come from the state block with no extra
+request. The embed now also emits `t` and `pr`. Catalogue names,
+images, and live prices stay out of the state block.
+
+## D-019 — Product-page saves read the theme's current variant input
+
+Date: 22 Dec 2026
+Status: implemented
+
+Dawn marks the shopper's choice with option radios outside the product
+form, then writes the variant ID into the add-to-cart form's hidden
+`name="id"` input. Shopify wraps the save control in `.shopify-block`,
+so the control looks through that wrapper to the section and prefers
+the add-to-cart form over the installment form. A wrong variant read also stores the wrong price, because `pr`
+is looked up by variant ID. The Liquid `data-variant-id` is not used
+as a save fallback.
+
+Saved state on the product page is product-level: one entry per
+product. The control shows the product as saved whenever an entry with
+that product ID exists, whichever variant is selected and whichever
+variant the entry holds. Remove deletes that entry. The current form
+variant is read only when saving a product that is not already saved.
+Changing size in place stays on the saved items page. After a
+confirmed save or remove, every control for that product is refreshed.
+
+The form is chosen inside the control's own section, quick view, or
+tile, using the configured product-ID selector. The default selector
+is `[name="product-id"]`, the field Shopify product forms emit. The
+selector is a Save item block setting, the same configuration path as
+the variant input selector. One add-to-cart form may still be
+preferred over an installment form for the same product. A standalone
+variant lookup is kept only when that variant belongs to the saved
+product. A saved entry with no variant keeps the size choice empty
+until the shopper picks one.
+
+## D-020 — Unknown values stay unknown
+
+Date: 22 Dec 2026
+Status: decided (Scott)
+
+Unknown is never mapped to a default value. Wherever a variant, a
+price, or a lookup result cannot be uniquely determined, the app
+records or presents that unknown as unknown. It does not substitute a
+first, default, or stale value.
+
+If the product is identified and the size is not, a product-page save
+stores the product with `v` null and `pr` null. The save is refused
+only when the product itself cannot be identified. Each such save
+writes a structured `saved_items_ambiguous_size` log line for later
+monitoring.
+
+A catalogue lookup that errors or times out is retried once. The
+deadline stays in force until the response body is read. A transport
+failure that remains after that retry fails the request as a unit.
+Splitting is used only to retry affected slots when some slots in the
+same response succeeded. Only a complete, error-free response, or an
+explicit error-free null, counts as an answer. A GraphQL error, an
+absent field, or a truncated array is a failure. A saved-variant
+response is merged only when it names the requested variant and its
+parent product. A missing or different variant ID is a failure, not a
+confirmed absence. A failed slot is
+retried once while successful siblings stay. A lookup that still fails
+stays visible in show and hide modes, keeps Remove, offers retry, and
+still counts toward the list. Rendering is isolated per entry, so one
+malformed entry cannot stop the rest of the page.
+
+A product-page save reads one distinct selected ID across every
+matching control, including the selected options of a multi-select.
+Disagreement between those controls is unknown. A selector error during
+form or product resolution is unknown before a nested or unmarked form
+is accepted. The enclosing form is used only when its owner field is
+absent or matches the block's product.

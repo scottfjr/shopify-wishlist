@@ -4,6 +4,7 @@ import type { AdminGraphqlClient } from "../app/lib/admin";
 import {
   FIELD_SIZE_GUARD_BYTES,
   addItem,
+  changeVariant,
   fieldByteSize,
   getList,
   removeItem,
@@ -240,6 +241,29 @@ describe("saved items storage", () => {
     expect(result.list.some((entry) => entry.p === "NEW")).toBe(true);
     expect(result.list.some((entry) => entry.p === "P0")).toBe(false);
     expect(result.removed?.p).toBe("P0");
+    expect(result.removed?.pr).toBeNull();
+  });
+
+  it("FR-KLV-02 eviction returns the removed item's stored price", async () => {
+    const { admin, fields } = mockCustomerAdmin({ limit: 1 });
+    seedList(fields, MARKET_A, [
+      item("A", "M", "2026-12-21T12:00:00.000Z", {
+        pr: { amount: "20.00", currency: "GBP" },
+      }),
+    ]);
+    const result = await addItem(
+      admin,
+      CUSTOMER,
+      MARKET_A,
+      item("B", "L", "2026-12-22T12:00:00.000Z", {
+        pr: { amount: "40.00", currency: "GBP" },
+      }),
+    );
+    expect(result.removed).toMatchObject({
+      p: "A",
+      v: "M",
+      pr: { amount: "20.00", currency: "GBP" },
+    });
   });
 
   it("AC-4 a lowered limit does not shrink the list until the next new save", async () => {
@@ -418,13 +442,34 @@ describe("saved items storage", () => {
     );
   });
 
+  it("AC-5 size change keeps saved date and writes once", async () => {
+    const { admin, fields, writes } = mockCustomerAdmin();
+    seedList(fields, MARKET_A, [
+      item("P", "M", "2026-01-01T00:00:00.000Z", {
+        pr: { amount: "20.00", currency: "GBP" },
+      }),
+      item("Q", "S", "2026-01-02T00:00:00.000Z"),
+    ]);
+
+    const list = await changeVariant(admin, CUSTOMER, MARKET_A, "P", "L");
+    expect(list.find((entry) => entry.p === "P")).toMatchObject({
+      p: "P",
+      v: "L",
+      t: "2026-01-01T00:00:00.000Z",
+      pr: { amount: "20.00", currency: "GBP" },
+    });
+    expect(list.map((entry) => entry.p)).toEqual(["Q", "P"]);
+    expect(writes).toHaveLength(1);
+  });
+
   it("AC-9 removing a product that is not in the list succeeds and changes nothing", async () => {
     const { admin, fields, writes } = mockCustomerAdmin();
     seedList(fields, MARKET_A, [item("P", "M", "2026-01-01T00:00:00.000Z")]);
     const before = fields[`list_${MARKET_A}`]!.value;
 
-    const list = await removeItem(admin, CUSTOMER, MARKET_A, "MISSING");
-    expect(list).toHaveLength(1);
+    const result = await removeItem(admin, CUSTOMER, MARKET_A, "MISSING");
+    expect(result.list).toHaveLength(1);
+    expect(result.removed).toBeNull();
     expect(fields[`list_${MARKET_A}`]!.value).toBe(before);
     expect(writes).toHaveLength(0);
   });

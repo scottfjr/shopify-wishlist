@@ -6,11 +6,15 @@ export const SYSTEM_MAX = 500;
 export const DEFAULT_SETTINGS = {
   savedItemsLimit: 250,
   systemMax: SYSTEM_MAX,
+  unavailableItems: "show",
 } as const;
+
+export type UnavailableItemsSetting = "show" | "hide";
 
 export type AppSettings = {
   savedItemsLimit: number;
   systemMax: number;
+  unavailableItems: UnavailableItemsSetting;
 };
 
 const SHOP_SETTINGS_QUERY = `#graphql
@@ -46,9 +50,16 @@ export class SettingsValidationError extends Error {
   }
 }
 
+export function parseUnavailableItems(
+  value: unknown,
+): UnavailableItemsSetting {
+  return value === "hide" ? "hide" : "show";
+}
+
 export function validateSettings(input: {
   savedItemsLimit: number;
   systemMax?: number;
+  unavailableItems?: unknown;
 }): AppSettings {
   if (!Number.isInteger(input.savedItemsLimit)) {
     throw new SettingsValidationError(
@@ -66,6 +77,7 @@ export function validateSettings(input: {
   return {
     savedItemsLimit: input.savedItemsLimit,
     systemMax: SYSTEM_MAX,
+    unavailableItems: parseUnavailableItems(input.unavailableItems),
   };
 }
 
@@ -96,18 +108,32 @@ function parseStoredSettings(raw: string): AppSettings {
   const parsed = JSON.parse(raw) as {
     savedItemsLimit?: number;
     systemMax?: number;
+    unavailableItems?: unknown;
   };
   return validateSettings({
     savedItemsLimit: Number(parsed.savedItemsLimit),
     systemMax: parsed.systemMax,
+    unavailableItems: parsed.unavailableItems,
   });
 }
 
 export async function writeSettings(
   admin: AdminGraphqlClient,
-  input: { savedItemsLimit: number; systemMax?: number },
+  input: {
+    savedItemsLimit: number;
+    systemMax?: number;
+    unavailableItems?: unknown;
+  },
 ): Promise<AppSettings> {
-  const settings = validateSettings(input);
+  const current = await readSettings(admin);
+  const settings = validateSettings({
+    savedItemsLimit: input.savedItemsLimit,
+    systemMax: input.systemMax,
+    unavailableItems:
+      input.unavailableItems === undefined
+        ? current.unavailableItems
+        : input.unavailableItems,
+  });
   const { shopId } = await readShop(admin);
   const result = await adminJson<{
     metafieldsSet: {

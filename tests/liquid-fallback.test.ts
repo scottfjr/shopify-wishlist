@@ -39,7 +39,15 @@ function storefrontContext(
     }
   }
   return {
-    product: { id: 1234567890, selected_variant: null },
+    product: {
+      id: 1234567890,
+      selected_variant: null,
+      selected_or_first_available_variant: { id: 222, price: 1999 },
+      variants: [{ id: 222, price: 1999 }],
+    },
+    cart: { currency: { iso_code: "GBP" } },
+    routes: { root_url: "/" },
+    request: { locale: { iso_code: "en" } },
     customer: customer
       ? {
           metafields: {
@@ -55,6 +63,8 @@ function storefrontContext(
       },
     },
     localization: {
+      country: { iso_code: "GB" },
+      language: { iso_code: "en" },
       market: {
         metafields: {
           $app: {
@@ -74,6 +84,38 @@ function readState(html: string) {
   expect(jsonMatch?.[1]).toBeTruthy();
   return JSON.parse(jsonMatch![1]) as Record<string, unknown>;
 }
+
+describe("Save item Liquid prices", () => {
+  it("AC-11 quotes variant IDs so two sale prices parse as JSON", async () => {
+    const engine = createEngine();
+    const source = stripSchema(
+      readFileSync(
+        join(root, "extensions/saved-items/blocks/save-item.liquid"),
+        "utf8",
+      ),
+    );
+    const html = await engine.parseAndRender(source, {
+      ...storefrontContext("acb9f40e6001"),
+      product: {
+        id: 11,
+        selected_variant: { id: 222 },
+        selected_or_first_available_variant: { id: 222, price: 1999 },
+        variants: [
+          { id: 222, price: 1999 },
+          { id: 333, price: 1550 },
+        ],
+      },
+    });
+    const jsonMatch = html.match(
+      /<script type="application\/json" data-saved-items-prices>([\s\S]*?)<\/script>/,
+    );
+    expect(jsonMatch?.[1]).toBeTruthy();
+    expect(JSON.parse(jsonMatch![1])).toEqual({
+      "222": { amount: 19.99, currency: "GBP" },
+      "333": { amount: 15.5, currency: "GBP" },
+    });
+  });
+});
 
 describe("Liquid fail-soft when the market key is missing", () => {
   it("renders the Save item block and embed without throwing", async () => {
@@ -101,6 +143,8 @@ describe("Liquid fail-soft when the market key is missing", () => {
     );
 
     expect(blockHtml).toContain('data-product-id="1234567890"');
+    expect(blockHtml).toContain("data-product-id-selector=");
+    expect(blockHtml).toContain("product-id");
     expect(blockHtml).toContain("Saving is unavailable");
     expect(blockHtml).not.toContain("Market key");
 
@@ -112,6 +156,56 @@ describe("Liquid fail-soft when the market key is missing", () => {
       savingAvailable: false,
       resolutionFailed: true,
     });
+  });
+});
+
+describe("Saved items page Liquid", () => {
+  it("reads the unavailable-item setting and defaults the empty link home", async () => {
+    const engine = createEngine();
+    const source = stripSchema(
+      readFileSync(
+        join(root, "extensions/saved-items/blocks/saved-items-page.liquid"),
+        "utf8",
+      ),
+    );
+    const shown = await engine.parseAndRender(source, {
+      ...storefrontContext("acb9f40e6001"),
+      block: { settings: {} },
+    });
+    expect(shown).toContain('data-unavailable-items="show"');
+    expect(shown).toContain('data-empty-link="/"');
+    expect(shown).toContain('data-country="GB"');
+    expect(shown).toContain('data-language="EN"');
+
+    const regional = await engine.parseAndRender(source, {
+      ...storefrontContext("acb9f40e6001"),
+      localization: {
+        ...storefrontContext("acb9f40e6001").localization,
+        language: { iso_code: "pt-BR" },
+      },
+      block: { settings: {} },
+    });
+    expect(regional).toContain('data-language="PT-BR"');
+
+    const hidden = await engine.parseAndRender(source, {
+      ...storefrontContext("acb9f40e6001"),
+      shop: {
+        metafields: {
+          $app: {
+            settings: {
+              value: {
+                savedItemsLimit: 250,
+                systemMax: 500,
+                unavailableItems: "hide",
+              },
+            },
+          },
+        },
+      },
+      block: { settings: { empty_link: "/collections/all" } },
+    });
+    expect(hidden).toContain('data-unavailable-items="hide"');
+    expect(hidden).toContain('data-empty-link="/collections/all"');
   });
 });
 
@@ -143,10 +237,15 @@ describe("Liquid state block", () => {
     const state = readState(html);
     expect(state.signedIn).toBe(true);
     expect(state.marketKey).toBe("acb9f40e6001");
-    expect(state.items).toEqual([{ p: "111", v: "222" }]);
+    expect(state.items).toEqual([
+      {
+        p: "111",
+        v: "222",
+        t: "2026-12-21T12:00:00.000Z",
+        pr: { amount: "10.00", currency: "GBP" },
+      },
+    ]);
     expect(JSON.stringify(state)).not.toContain("999");
-    expect(JSON.stringify(state)).not.toContain("GBP");
-    expect(JSON.stringify(state)).not.toContain("10.00");
   });
 
   it("renders no customer data when signed out", async () => {
@@ -192,7 +291,7 @@ describe("Liquid state block", () => {
       const state = readState(html);
       expect(state.count).toBe(count);
       expect(state.items).toHaveLength(count);
-      expect((state.items as Array<{ p: string; v: string | null }>).at(-1)).toEqual({
+      expect((state.items as Array<{ p: string; v: string | null }>).at(-1)).toMatchObject({
         p: String(count),
         v: "last-variant",
       });

@@ -1,0 +1,117 @@
+{%- liquid
+  assign market_key = localization.market.metafields["$app"].saved_items_key.value
+  assign settings_value = shop.metafields["$app"].settings.value
+  assign unavailable_items = "show"
+  if settings_value.unavailableItems == "hide"
+    assign unavailable_items = "hide"
+  endif
+  assign empty_link = block.settings.empty_link
+  if empty_link == blank
+    assign empty_link = routes.root_url
+  endif
+  assign country_code = localization.country.iso_code
+  assign language_code = localization.language.iso_code | default: request.locale.iso_code
+  assign heading = block.settings.heading
+  if heading == blank
+    assign heading = "saved_page_heading" | t
+  endif
+  assign label_remove = block.settings.label_remove
+  if label_remove == blank
+    assign label_remove = "saved_page_remove" | t
+  endif
+  assign label_size = block.settings.label_size
+  if label_size == blank
+    assign label_size = "saved_page_size" | t
+  endif
+  assign empty_text = block.settings.empty_text
+  if empty_text == blank
+    assign empty_text = "saved_page_empty" | t
+  endif
+  assign empty_cta = block.settings.empty_cta
+  if empty_cta == blank
+    assign empty_cta = "saved_page_empty_cta" | t
+  endif
+-%}
+<section
+  class="saved-items-page"
+  data-saved-items-page
+  data-country="{{ country_code | escape }}"
+  data-language="{{ language_code | escape | upcase }}"
+  data-storefront-path="/api/2026-07/graphql.json"
+  data-unavailable-items="{{ unavailable_items }}"
+  data-empty-link="{{ empty_link | escape }}"
+>
+  <h1 class="saved-items-page__heading">{{ heading }}</h1>
+  {%- if market_key == blank -%}
+    <p class="saved-items-page__status">{{ "save_item_unavailable" | t }}</p>
+  {%- else -%}
+    <p class="saved-items-page__status" data-saved-items-page-status hidden></p>
+    <div data-saved-items-page-list></div>
+    <div class="saved-items-page__empty" data-saved-items-page-empty hidden>
+      <p>{{ empty_text }}</p>
+      <a href="{{ empty_link }}">{{ empty_cta }}</a>
+    </div>
+  {%- endif -%}
+  <template data-saved-items-page-labels>
+    <span data-label-remove>{{ label_remove }}</span>
+    <span data-label-size>{{ label_size }}</span>
+    <span data-label-unavailable>{{ "saved_page_unavailable" | t }}</span>
+    <span data-label-oos>{{ "saved_page_out_of_stock" | t }}</span>
+    <span data-label-cheaper>{{ "saved_page_now_cheaper" | t }}</span>
+    <span data-label-loading>{{ "saved_page_loading" | t }}</span>
+    <span data-label-failed>{{ "saved_page_item_failed" | t }}</span>
+    <span data-label-colour>{{ "saved_page_colour" | t }}</span>
+    <span data-label-failed-write>{{ "save_item_failed" | t }}</span>
+    <span data-label-retry>{{ "saved_page_retry" | t }}</span>
+  </template>
+</section>
+
+{% schema %}
+{
+  "name": "Saved items page",
+  "target": "content",
+  "enabled_on": {
+    "templates": ["page"]
+  },
+  "javascript": "saved-items-page.js",
+  "stylesheet": "saved-items.css",
+  "settings": [
+    {
+      "type": "text",
+      "id": "heading",
+      "label": "t:settings.page_heading.label",
+      "info": "t:settings.page_heading.info"
+    },
+    {
+      "type": "text",
+      "id": "label_remove",
+      "label": "t:settings.page_remove.label",
+      "info": "t:settings.label_save.info"
+    },
+    {
+      "type": "text",
+      "id": "label_size",
+      "label": "t:settings.page_size.label",
+      "info": "t:settings.label_save.info"
+    },
+    {
+      "type": "text",
+      "id": "empty_text",
+      "label": "t:settings.page_empty.label",
+      "info": "t:settings.label_save.info"
+    },
+    {
+      "type": "text",
+      "id": "empty_cta",
+      "label": "t:settings.page_empty_cta.label",
+      "info": "t:settings.label_save.info"
+    },
+    {
+      "type": "url",
+      "id": "empty_link",
+      "label": "t:settings.page_empty_link.label",
+      "info": "t:settings.page_empty_link.info"
+    }
+  ]
+}
+{% endschema %}

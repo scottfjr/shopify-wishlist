@@ -24,3 +24,23 @@
   overflow: hidden;
   clip: rect(0 0 0 0);
 }
+
+.saved-items-page__item {
+  display: flex;
+  gap: 1rem;
+  margin: 0 0 1.25rem;
+}
+
+.saved-items-page__item--unavailable {
+  opacity: 0.55;
+}
+
+.saved-items-page__image {
+  width: 6rem;
+  height: 6rem;
+  object-fit: cover;
+}
+
+.saved-items-page__price s {
+  margin-right: 0.35rem;
+}

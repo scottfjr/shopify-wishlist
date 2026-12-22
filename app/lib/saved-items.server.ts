@@ -414,9 +414,29 @@ export async function removeItem(
   customerId: string,
   marketKey: string,
   productId: string,
+): Promise<{ list: SavedItem[]; removed: SavedItem | null }> {
+  return mutateList(admin, customerId, marketKey, (items) => {
+    const removed = items.find((entry) => entry.p === productId) ?? null;
+    return {
+      items: items.filter((entry) => entry.p !== productId),
+      removed,
+    };
+  });
+}
+
+// Size change keeps the saved instant, source, and price-when-saved so the
+// entry stays in the same newest-first position (Brief #4 AC-5).
+export async function changeVariant(
+  admin: AdminGraphqlClient,
+  customerId: string,
+  marketKey: string,
+  productId: string,
+  variantId: string | null,
 ): Promise<SavedItem[]> {
   const result = await mutateList(admin, customerId, marketKey, (items) => ({
-    items: items.filter((entry) => entry.p !== productId),
+    items: items.map((entry) =>
+      entry.p === productId ? { ...entry, v: variantId } : entry,
+    ),
     removed: null,
   }));
   return result.list;
