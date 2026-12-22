@@ -323,10 +323,13 @@ this app still does not request `read_products`, and a market-to-country
 Admin lookup is still unmeasured. Brief #4 narrows D-011's blanket
 "leave `pr` unset".
 
-On save, the product-page control sends the variant price Shopify
-rendered into that page, as `{ amount, currency }` (D-008). The server
-stores a well-formed value as `pr` and stores `null` when the value is
-missing or malformed. The saved items page later reads live prices from
+On save, the product-page control reads the variant price Shopify
+rendered into that page, as `{ amount, currency }` (D-008). The price
+map quotes every variant ID in the Liquid source so `JSON.parse` can
+read it. Signed-in saves send that value through the proxy; guest saves
+write the same value into the device list. The server stores a
+well-formed value as `pr` and stores `null` when the value is missing
+or malformed. The saved items page later reads live prices from
 the Storefront API. `pr` is display-and-events data only: the
 "now cheaper" badge (FR-LIST-06) and the FR-KLV-02 event field. It is
 never used for charging, alerts, or price-drop detection. A null `pr`
@@ -365,7 +368,8 @@ not sellable stay in the selector and are labelled out of stock. A
 Storefront `nodes` miss, or a saved variant that cannot be resolved,
 is "no longer available". A returned product whose saved variant is
 out of stock is out of stock, even when another size can still be
-sold. Language context keeps a regional code such as `PT_BR`.
+sold. Language context maps Liquid locale codes onto Storefront
+`LanguageCode` values, including regional codes such as `PT_BR`.
 
 ## D-016 — Size change keeps saved date and price-when-saved
 

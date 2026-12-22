@@ -241,6 +241,29 @@ describe("saved items storage", () => {
     expect(result.list.some((entry) => entry.p === "NEW")).toBe(true);
     expect(result.list.some((entry) => entry.p === "P0")).toBe(false);
     expect(result.removed?.p).toBe("P0");
+    expect(result.removed?.pr).toBeNull();
+  });
+
+  it("FR-KLV-02 eviction returns the removed item's stored price", async () => {
+    const { admin, fields } = mockCustomerAdmin({ limit: 1 });
+    seedList(fields, MARKET_A, [
+      item("A", "M", "2026-12-21T12:00:00.000Z", {
+        pr: { amount: "20.00", currency: "GBP" },
+      }),
+    ]);
+    const result = await addItem(
+      admin,
+      CUSTOMER,
+      MARKET_A,
+      item("B", "L", "2026-12-22T12:00:00.000Z", {
+        pr: { amount: "40.00", currency: "GBP" },
+      }),
+    );
+    expect(result.removed).toMatchObject({
+      p: "A",
+      v: "M",
+      pr: { amount: "20.00", currency: "GBP" },
+    });
   });
 
   it("AC-4 a lowered limit does not shrink the list until the next new save", async () => {

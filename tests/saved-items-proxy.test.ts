@@ -355,6 +355,7 @@ describe("FR-KLV-02 removal events use the stored record", () => {
       },
     );
     await handleSaveRequest(request, SECRET, getAdmin, NOW);
+    expect(addItemMock).toHaveBeenCalled();
     expect(removedOldestMock).toHaveBeenCalledWith({
       productId: "111",
       variantId: "333",
