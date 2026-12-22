@@ -24,6 +24,7 @@ const state = {
 async function loadEmbed(page: import("@playwright/test").Page) {
   await page.addScriptTag({ content: readAsset("saved-items.js") });
   await page.addScriptTag({ content: readAsset("saved-items-form.js") });
+  await page.addScriptTag({ content: readAsset("saved-items-confirm.js") });
   await page.addScriptTag({ content: readAsset("saved-items-ui-core.js") });
   await page.addScriptTag({ content: readAsset("saved-items-ui.js") });
   await page.addScriptTag({ content: readAsset("saved-items-tiles-config.js") });
@@ -350,6 +351,104 @@ describe("tile toggle in place", () => {
       );
       await page.waitForTimeout(80);
       expect(await page.evaluate(() => document.activeElement?.id)).toBe("after-heart");
+    } finally {
+      await browser.close();
+    }
+  }, 60000);
+});
+
+describe("product page focus", () => {
+  async function loadProduct(page: import("@playwright/test").Page) {
+    const signedInState = {
+      marketKey: "640264ab53e5",
+      signedIn: true,
+      customerId: "101",
+      items: [],
+      count: 0,
+      limit: 250,
+      savingAvailable: true,
+      proxyPath: "/apps/saved-items",
+      strings: {
+        save: "Save item",
+        saved: "Saved",
+        saveNamed: "Save {product}",
+        removeNamed: "Remove {product} from saved items",
+        savedAnnounce: "Item saved",
+        removedAnnounce: "Item removed",
+      },
+    };
+    const html = `<!doctype html>
+      <html>
+        <body>
+          <script type="application/json" data-saved-items-state>${JSON.stringify(signedInState)}</script>
+          <form data-type="add-to-cart-form">
+            <input type="hidden" name="id" value="22" />
+            <input type="hidden" name="product-id" value="11" />
+          </form>
+          <div data-saved-items-block data-product-id="11" data-product-name="Example product" data-surface="pdp" data-variant-input-selector='[name="id"]'>
+            <button type="button" data-saved-items-toggle aria-pressed="false">
+              <span data-saved-items-label>Save item</span>
+            </button>
+          </div>
+          <button type="button" id="after-save">Next</button>
+        </body>
+      </html>`;
+    await page.route("https://shop.example/**", async (route) => {
+      const url = route.request().url();
+      if (url.includes("/apps/saved-items/")) {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        return route.fulfill({
+          contentType: "application/json",
+          body: JSON.stringify({
+            items: [{ p: "11", v: "22" }],
+            count: 1,
+            removed: null,
+          }),
+        });
+      }
+      return route.fulfill({ contentType: "text/html", body: html });
+    });
+    await page.goto("https://shop.example/products/demo");
+    await loadEmbed(page);
+    await page.waitForSelector("[data-saved-items-toggle]");
+  }
+
+  it("keeps focus on the product-page control after a completed save", async () => {
+    const browser = await chromium.launch({ timeout: 45000 });
+    const page = await browser.newPage();
+    try {
+      await loadProduct(page);
+      await page.focus("[data-saved-items-toggle]");
+      await page.keyboard.press("Enter");
+      await page.waitForFunction(
+        () =>
+          document.querySelector("[data-saved-items-toggle]")?.getAttribute("aria-pressed") ===
+          "true",
+      );
+      expect(
+        await page.evaluate(() =>
+          document.activeElement?.hasAttribute("data-saved-items-toggle"),
+        ),
+      ).toBe(true);
+    } finally {
+      await browser.close();
+    }
+  }, 60000);
+
+  it("does not pull product-page focus back after the shopper moves on", async () => {
+    const browser = await chromium.launch({ timeout: 45000 });
+    const page = await browser.newPage();
+    try {
+      await loadProduct(page);
+      await page.focus("[data-saved-items-toggle]");
+      await page.keyboard.press("Enter");
+      await page.focus("#after-save");
+      await page.waitForFunction(
+        () =>
+          document.querySelector("[data-saved-items-toggle]")?.getAttribute("aria-pressed") ===
+          "true",
+      );
+      expect(await page.evaluate(() => document.activeElement?.id)).toBe("after-save");
     } finally {
       await browser.close();
     }

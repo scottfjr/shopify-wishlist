@@ -857,3 +857,25 @@ page, tile controls, and header count all read that reconciled
 membership. Tile configuration is read when the embed state is
 available, not when the tiles script first evaluates.
 
+## D-037 — Pending additions retire one product at a time
+
+Date: 22 Dec 2026
+Status: implemented for Brief #7 fix round 8
+
+The round 7 overlay retired only when the rendered set matched the
+snapshot exactly. A later rendered list that named the pending product
+alongside newer ones left that addition pending, and a later removal
+elsewhere could put the product back.
+
+A pending addition now retires as soon as the rendered list names that
+product. The pending set records only the saves this tab confirmed. The
+last confirmed membership is kept beside those additions so a lagging
+empty render still has the previously held items and their datetime and
+price. A save response that omits a field carries the held value
+forward; an explicit null replaces it. The saved-items page rebuilds
+from that reconciled membership on a persisted restore. A pending
+control stays focusable, so the app does not drop focus to the page
+body, and a shopper who moves on is not pulled back. The confirmation
+overlay lives in `saved-items-confirm.js` so every JavaScript asset
+stays under 10,000 B.
+

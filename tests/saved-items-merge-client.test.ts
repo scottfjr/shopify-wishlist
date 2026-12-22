@@ -96,7 +96,10 @@ async function loadMergePage(html: string, storageSeed?: Record<string, string>)
     readFileSync(join(root, "extensions/saved-items/assets/saved-items-form.js"), "utf8"),
   );
   window.eval(
-    readFileSync(join(root, "extensions/saved-items/assets/saved-items-ui-core.js"), "utf8"),
+    readFileSync(join(root, "extensions/saved-items/assets/saved-items-confirm.js"), "utf8"),
+    );
+    window.eval(
+      readFileSync(join(root, "extensions/saved-items/assets/saved-items-ui-core.js"), "utf8"),
   );
   window.eval(
     readFileSync(join(root, "extensions/saved-items/assets/saved-items-ui.js"), "utf8"),
@@ -168,6 +171,9 @@ describe("AC-6 failed merge keeps the device list", () => {
     delete require.cache[require.resolve("../extensions/saved-items/assets/saved-items.js")];
     require("../extensions/saved-items/assets/saved-items.js");
     window.eval(
+      readFileSync(join(root, "extensions/saved-items/assets/saved-items-confirm.js"), "utf8"),
+    );
+    window.eval(
       readFileSync(join(root, "extensions/saved-items/assets/saved-items-ui-core.js"), "utf8"),
     );
     window.eval(
@@ -221,6 +227,9 @@ describe("AC-4 shopper is told when items were not kept", () => {
     (globalThis as unknown as { fetch: typeof fetchMock }).fetch = fetchMock;
     delete require.cache[require.resolve("../extensions/saved-items/assets/saved-items.js")];
     require("../extensions/saved-items/assets/saved-items.js");
+    window.eval(
+      readFileSync(join(root, "extensions/saved-items/assets/saved-items-confirm.js"), "utf8"),
+    );
     window.eval(
       readFileSync(join(root, "extensions/saved-items/assets/saved-items-ui-core.js"), "utf8"),
     );
@@ -279,6 +288,9 @@ describe("merge confirmation and in-flight saves", () => {
     delete require.cache[require.resolve("../extensions/saved-items/assets/saved-items.js")];
     require("../extensions/saved-items/assets/saved-items.js");
     window.eval(
+      readFileSync(join(root, "extensions/saved-items/assets/saved-items-confirm.js"), "utf8"),
+    );
+    window.eval(
       readFileSync(join(root, "extensions/saved-items/assets/saved-items-ui-core.js"), "utf8"),
     );
     window.eval(
@@ -310,6 +322,9 @@ describe("merge confirmation and in-flight saves", () => {
     (globalThis as unknown as { fetch: typeof fetchMock }).fetch = fetchMock;
     delete require.cache[require.resolve("../extensions/saved-items/assets/saved-items.js")];
     require("../extensions/saved-items/assets/saved-items.js");
+    window.eval(
+      readFileSync(join(root, "extensions/saved-items/assets/saved-items-confirm.js"), "utf8"),
+    );
     window.eval(
       readFileSync(join(root, "extensions/saved-items/assets/saved-items-ui-core.js"), "utf8"),
     );
@@ -366,7 +381,10 @@ describe("merge confirmation and in-flight saves", () => {
       delete require.cache[require.resolve("../extensions/saved-items/assets/saved-items.js")];
       require("../extensions/saved-items/assets/saved-items.js");
       window.eval(
-        readFileSync(join(root, "extensions/saved-items/assets/saved-items-ui-core.js"), "utf8"),
+        readFileSync(join(root, "extensions/saved-items/assets/saved-items-confirm.js"), "utf8"),
+    );
+    window.eval(
+      readFileSync(join(root, "extensions/saved-items/assets/saved-items-ui-core.js"), "utf8"),
       );
       window.eval(
         readFileSync(join(root, "extensions/saved-items/assets/saved-items-ui.js"), "utf8"),
@@ -411,6 +429,9 @@ describe("merge confirmation and in-flight saves", () => {
     (globalThis as unknown as { fetch: typeof fetchMock }).fetch = fetchMock;
     delete require.cache[require.resolve("../extensions/saved-items/assets/saved-items.js")];
     require("../extensions/saved-items/assets/saved-items.js");
+    window.eval(
+      readFileSync(join(root, "extensions/saved-items/assets/saved-items-confirm.js"), "utf8"),
+    );
     window.eval(
       readFileSync(join(root, "extensions/saved-items/assets/saved-items-ui-core.js"), "utf8"),
     );
@@ -474,6 +495,9 @@ describe("merge confirmation and in-flight saves", () => {
     delete require.cache[require.resolve("../extensions/saved-items/assets/saved-items.js")];
     require("../extensions/saved-items/assets/saved-items.js");
     window.eval(
+      readFileSync(join(root, "extensions/saved-items/assets/saved-items-confirm.js"), "utf8"),
+    );
+    window.eval(
       readFileSync(join(root, "extensions/saved-items/assets/saved-items-ui-core.js"), "utf8"),
     );
     window.eval(
@@ -518,6 +542,9 @@ describe("merge confirmation and in-flight saves", () => {
     (globalThis as unknown as { fetch: typeof fetchMock }).fetch = fetchMock;
     delete require.cache[require.resolve("../extensions/saved-items/assets/saved-items.js")];
     require("../extensions/saved-items/assets/saved-items.js");
+    window.eval(
+      readFileSync(join(root, "extensions/saved-items/assets/saved-items-confirm.js"), "utf8"),
+    );
     window.eval(
       readFileSync(join(root, "extensions/saved-items/assets/saved-items-ui-core.js"), "utf8"),
     );
@@ -624,6 +651,7 @@ describe("merge confirmation and in-flight saves", () => {
     (globalThis as unknown as { fetch: typeof fetchMock }).fetch = fetchMock;
     delete require.cache[require.resolve("../extensions/saved-items/assets/saved-items.js")];
     require("../extensions/saved-items/assets/saved-items.js");
+    window.eval(readFileSync(join(root, "extensions/saved-items/assets/saved-items-confirm.js"), "utf8"));
     window.eval(readFileSync(join(root, "extensions/saved-items/assets/saved-items-ui-core.js"), "utf8"));
     window.eval(readFileSync(join(root, "extensions/saved-items/assets/saved-items-ui.js"), "utf8"));
     window.eval(readFileSync(join(root, "extensions/saved-items/assets/saved-items-catalog.js"), "utf8"));

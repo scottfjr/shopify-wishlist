@@ -3,123 +3,15 @@
   if (!api) return;
 
   var liveState = null;
-  var CONFIRM_MS = 120000;
-
-  function confirmedKey(customerId, marketKey) {
-    return "saved_items_confirmed_" + customerId + "_" + marketKey;
-  }
-
-  function shopperKey(marketKey) {
-    return "saved_items_shopper_" + marketKey;
-  }
-
-  function shopperId(state) {
-    return state && state.signedIn && state.customerId ? String(state.customerId) : "";
-  }
-
-  function dropConfirmed(customerId, marketKey) {
-    if (!root.sessionStorage || !customerId || !marketKey) return;
-    try {
-      root.sessionStorage.removeItem(confirmedKey(customerId, marketKey));
-    } catch (error) {
-      void error;
-    }
-  }
-
-  function syncShopper(state) {
-    if (!state || !state.marketKey || !root.sessionStorage) return "";
-    var next = shopperId(state);
-    try {
-      var prev = root.sessionStorage.getItem(shopperKey(state.marketKey));
-      if (prev && prev !== next) dropConfirmed(prev, state.marketKey);
-      root.sessionStorage.removeItem("saved_items_confirmed_" + state.marketKey);
-      if (next) root.sessionStorage.setItem(shopperKey(state.marketKey), next);
-      else root.sessionStorage.removeItem(shopperKey(state.marketKey));
-    } catch (error) {
-      return next;
-    }
-    return next;
-  }
-
-  function idsOf(items) {
-    var ids = {};
-    for (var i = 0; i < items.length; i += 1) ids[String(items[i].p)] = true;
-    return ids;
-  }
-
-  function sameMembership(left, right) {
-    if (left.length !== right.length) return false;
-    var ids = idsOf(left);
-    for (var i = 0; i < right.length; i += 1) {
-      if (!ids[String(right[i].p)]) return false;
-    }
-    return true;
-  }
-
-  function supplement(rendered, overlay) {
-    var seen = idsOf(rendered);
-    var items = rendered.slice();
-    for (var i = 0; i < overlay.length; i += 1) {
-      if (!seen[String(overlay[i].p)]) items.push(overlay[i]);
-    }
-    return items;
-  }
-
-  function applyConfirmed(state) {
-    var customerId = syncShopper(state);
-    if (!customerId || !state.marketKey || !root.sessionStorage) return state;
-    try {
-      var raw = root.sessionStorage.getItem(confirmedKey(customerId, state.marketKey));
-      if (!raw) return state;
-      var pending = JSON.parse(raw);
-      var overlay = pending && Array.isArray(pending.items) ? pending.items : null;
-      if (
-        !overlay ||
-        String(pending.customerId) !== customerId ||
-        pending.marketKey !== state.marketKey ||
-        Date.now() - Number(pending.at) > CONFIRM_MS
-      ) {
-        dropConfirmed(customerId, state.marketKey);
-        return state;
-      }
-      var rendered = state.items || [];
-      if (sameMembership(rendered, overlay)) {
-        dropConfirmed(customerId, state.marketKey);
-        return state;
-      }
-      state.items = supplement(rendered, overlay);
-      state.count = state.items.length;
-    } catch (error) {
-      return state;
-    }
-    return state;
-  }
-
-  function persistConfirmed(state) {
-    var customerId = shopperId(state);
-    if (!customerId || !state.marketKey || !root.sessionStorage) return;
-    try {
-      root.sessionStorage.setItem(shopperKey(state.marketKey), customerId);
-      root.sessionStorage.setItem(
-        confirmedKey(customerId, state.marketKey),
-        JSON.stringify({
-          customerId: customerId,
-          marketKey: state.marketKey,
-          at: Date.now(),
-          items: state.items || [],
-        }),
-      );
-    } catch (error) {
-      void error;
-    }
-  }
 
   function readState() {
     if (liveState) return liveState;
     var node = document.querySelector("[data-saved-items-state]");
     if (!node || !node.textContent) return null;
     try {
-      liveState = applyConfirmed(JSON.parse(node.textContent));
+      var parsed = JSON.parse(node.textContent);
+      var confirmApi = root.SavedItemsConfirm;
+      liveState = confirmApi && confirmApi.apply ? confirmApi.apply(parsed) : parsed;
       return liveState;
     } catch (error) {
       return null;
@@ -129,7 +21,6 @@
   function writeState(state) {
     if (!state) return;
     liveState = state;
-    persistConfirmed(state);
     var node = document.querySelector("[data-saved-items-state]");
     if (node) node.textContent = JSON.stringify(state);
   }
@@ -280,10 +171,23 @@
     });
   }
 
+  function fromConfirm(name, fallback) {
+    return function () {
+      var apiConfirm = root.SavedItemsConfirm;
+      if (apiConfirm && apiConfirm[name]) return apiConfirm[name].apply(apiConfirm, arguments);
+      return fallback ? fallback.apply(null, arguments) : undefined;
+    };
+  }
+
   root.SavedItemsUICore = {
     readState: readState,
     writeState: writeState,
     refreshState: refreshState,
+    noteAddition: fromConfirm("noteAddition"),
+    noteRemoval: fromConfirm("noteRemoval"),
+    carryItems: fromConfirm("carryItems", function (held, incoming) {
+      return incoming || [];
+    }),
     announce: announce,
     interpolate: interpolate,
     currentItems: currentItems,

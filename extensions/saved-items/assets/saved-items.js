@@ -286,8 +286,19 @@
     },
     function () {
       loadScript(
-        src.replace(/saved-items\.js/, "saved-items-ui-core.js"),
-        "data-saved-items-ui-core",
+        src.replace(/saved-items\.js/, "saved-items-confirm.js"),
+        "data-saved-items-confirm",
+      );
+      whenReady(
+        function () {
+          return Boolean(root.SavedItemsConfirm);
+        },
+        function () {
+          loadScript(
+            src.replace(/saved-items\.js/, "saved-items-ui-core.js"),
+            "data-saved-items-ui-core",
+          );
+        },
       );
       whenReady(
         function () {

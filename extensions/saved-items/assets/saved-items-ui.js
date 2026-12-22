@@ -8,21 +8,14 @@
 
   function setPending(block, productId, pending) {
     var button = block.querySelector("[data-saved-items-toggle]");
-    var tile = block.getAttribute("data-tile") === "true";
     if (pending) {
       pendingByProduct[productId] = true;
-      // Disabling a focused button drops keyboard focus. Tile toggles stay
-      // focusable and use aria-disabled; pendingByProduct still ignores repeats.
-      if (button) {
-        if (tile) button.setAttribute("aria-disabled", "true");
-        else button.disabled = true;
-      }
+      // Disabling a focused button drops keyboard focus. Pending controls stay
+      // focusable; pendingByProduct still ignores a second activation.
+      if (button) button.setAttribute("aria-disabled", "true");
     } else {
       delete pendingByProduct[productId];
-      if (button) {
-        if (tile) button.removeAttribute("aria-disabled");
-        else button.disabled = false;
-      }
+      if (button) button.removeAttribute("aria-disabled");
     }
   }
 
@@ -185,9 +178,26 @@
       core.postProxy(state, path, payload)
         .then(
           settle(function (result) {
-            state.items = result.items || [];
+            var held = (state.items || []).slice();
+            if (!previousSaved) {
+              held.push({
+                p: String(productId),
+                v: variantId,
+                t: new Date().toISOString(),
+                pr: priceWhenSaved,
+              });
+            }
+            state.items = core.carryItems(held, result.items || []);
             state.count = result.count || 0;
             core.writeState(state);
+            if (previousSaved) core.noteRemoval(state, productId);
+            else {
+              var confirmed = null;
+              for (var n = 0; n < state.items.length; n += 1) {
+                if (String(state.items[n].p) === String(productId)) confirmed = state.items[n];
+              }
+              core.noteAddition(state, confirmed || held[held.length - 1]);
+            }
             var confirmedSaved = api.hasProduct(state.items, productId);
             core.renderAll(state, storage);
             if (root.SavedItemsPage && root.SavedItemsPage.applyConfirmedList) {
@@ -228,6 +238,7 @@
     boundState = state;
     core.renderAll(state, root.localStorage);
     if (root.SavedItemsTiles && root.SavedItemsTiles.scan) root.SavedItemsTiles.scan();
+    if (root.SavedItemsPage && root.SavedItemsPage.refresh) root.SavedItemsPage.refresh();
   }
 
   if (document.readyState === "loading") {

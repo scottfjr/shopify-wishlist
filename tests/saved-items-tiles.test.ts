@@ -73,6 +73,7 @@ async function loadTiles(html: string, url = "https://shop.example/collections/a
   delete require.cache[require.resolve("../extensions/saved-items/assets/saved-items.js")];
   require("../extensions/saved-items/assets/saved-items.js");
   window.eval(readAsset("saved-items-form.js"));
+  window.eval(readAsset("saved-items-confirm.js"));
   window.eval(readAsset("saved-items-ui-core.js"));
   window.eval(readAsset("saved-items-ui.js"));
   window.eval(readAsset("saved-items-tiles-config.js"));
@@ -508,6 +509,7 @@ describe("embed payload", () => {
     const files = [
       "saved-items.js",
       "saved-items-form.js",
+      "saved-items-confirm.js",
       "saved-items-ui-core.js",
       "saved-items-ui.js",
       "saved-items-merge.js",
@@ -576,7 +578,8 @@ describe("product page selector from app settings", () => {
     delete require.cache[require.resolve("../extensions/saved-items/assets/saved-items.js")];
     require("../extensions/saved-items/assets/saved-items.js");
     window.eval(readAsset("saved-items-form.js"));
-    window.eval(readAsset("saved-items-ui-core.js"));
+    window.eval(readAsset("saved-items-confirm.js"));
+  window.eval(readAsset("saved-items-ui-core.js"));
     window.eval(readAsset("saved-items-ui.js"));
     (
       document.querySelector("[data-saved-items-toggle]") as unknown as { click: () => void }
@@ -1503,7 +1506,8 @@ describe("fix round 6", () => {
     delete require.cache[require.resolve("../extensions/saved-items/assets/saved-items.js")];
     require("../extensions/saved-items/assets/saved-items.js");
     window.eval(readAsset("saved-items-form.js"));
-    window.eval(readAsset("saved-items-ui-core.js"));
+    window.eval(readAsset("saved-items-confirm.js"));
+  window.eval(readAsset("saved-items-ui-core.js"));
     window.eval(readAsset("saved-items-ui.js"));
     window.eval(readAsset("saved-items-tiles-config.js"));
     window.eval(readAsset("saved-items-tiles-dom.js"));
@@ -1575,7 +1579,8 @@ describe("fix round 6", () => {
     delete require.cache[require.resolve("../extensions/saved-items/assets/saved-items.js")];
     require("../extensions/saved-items/assets/saved-items.js");
     window.eval(readAsset("saved-items-form.js"));
-    window.eval(readAsset("saved-items-ui-core.js"));
+    window.eval(readAsset("saved-items-confirm.js"));
+  window.eval(readAsset("saved-items-ui-core.js"));
     window.eval(readAsset("saved-items-ui.js"));
     window.eval(readAsset("saved-items-tiles-config.js"));
     window.eval(readAsset("saved-items-tiles-dom.js"));
@@ -1677,7 +1682,8 @@ describe("fix round 7", () => {
     delete require.cache[require.resolve("../extensions/saved-items/assets/saved-items.js")];
     require("../extensions/saved-items/assets/saved-items.js");
     window.eval(readAsset("saved-items-form.js"));
-    window.eval(readAsset("saved-items-ui-core.js"));
+    window.eval(readAsset("saved-items-confirm.js"));
+  window.eval(readAsset("saved-items-ui-core.js"));
     window.eval(readAsset("saved-items-ui.js"));
     window.eval(readAsset("saved-items-tiles-config.js"));
     window.eval(readAsset("saved-items-tiles-dom.js"));
@@ -1810,7 +1816,8 @@ describe("fix round 7", () => {
     delete require.cache[require.resolve("../extensions/saved-items/assets/saved-items.js")];
     require("../extensions/saved-items/assets/saved-items.js");
     window.eval(readAsset("saved-items-form.js"));
-    window.eval(readAsset("saved-items-ui-core.js"));
+    window.eval(readAsset("saved-items-confirm.js"));
+  window.eval(readAsset("saved-items-ui-core.js"));
     window.eval(readAsset("saved-items-ui.js"));
     window.eval(readAsset("saved-items-tiles-config.js"));
     window.eval(readAsset("saved-items-tiles-dom.js"));
@@ -1861,7 +1868,8 @@ describe("fix round 7", () => {
     delete require.cache[require.resolve("../extensions/saved-items/assets/saved-items.js")];
     require("../extensions/saved-items/assets/saved-items.js");
     window.eval(readAsset("saved-items-form.js"));
-    window.eval(readAsset("saved-items-ui-core.js"));
+    window.eval(readAsset("saved-items-confirm.js"));
+  window.eval(readAsset("saved-items-ui-core.js"));
     window.eval(readAsset("saved-items-ui.js"));
     window.eval(readAsset("saved-items-tiles-config.js"));
     window.eval(readAsset("saved-items-tiles-dom.js"));
@@ -1897,6 +1905,86 @@ describe("fix round 7", () => {
       (window as unknown as { SavedItemsTiles: { countSelector: string } }).SavedItemsTiles
         .countSelector,
     ).toBe("[data-count-here]");
+  });
+});
+
+describe("fix round 8", () => {
+  it("retires a pending addition after a superset catch-up and does not resurrect it", async () => {
+    const market = "640264ab53e5";
+    const seed = new Window({ url: "https://shop.example/collections/all" });
+    seed.sessionStorage.setItem(`saved_items_shopper_${market}`, "101");
+    seed.sessionStorage.setItem(
+      `saved_items_confirmed_101_${market}`,
+      JSON.stringify({
+        customerId: "101",
+        marketKey: market,
+        at: Date.now(),
+        additions: [{ p: "11", v: null, t: "2026-12-22T10:00:00.000Z", pr: null }],
+        held: [{ p: "11", v: null, t: "2026-12-22T10:00:00.000Z", pr: null }],
+      }),
+    );
+
+    async function load(html: string, previous: Window) {
+      const window = new Window({ url: "https://shop.example/collections/all" });
+      window.document.body.innerHTML = html;
+      for (let i = 0; i < previous.sessionStorage.length; i += 1) {
+        const key = previous.sessionStorage.key(i);
+        if (key) window.sessionStorage.setItem(key, previous.sessionStorage.getItem(key) || "");
+      }
+      (globalThis as unknown as { window: Window }).window = window;
+      (globalThis as unknown as { document: typeof window.document }).document = window.document;
+      delete require.cache[require.resolve("../extensions/saved-items/assets/saved-items.js")];
+      require("../extensions/saved-items/assets/saved-items.js");
+      window.eval(readAsset("saved-items-form.js"));
+      window.eval(readAsset("saved-items-confirm.js"));
+      window.eval(readAsset("saved-items-ui-core.js"));
+      window.eval(readAsset("saved-items-ui.js"));
+      window.eval(readAsset("saved-items-tiles-config.js"));
+      window.eval(readAsset("saved-items-tiles-dom.js"));
+      window.eval(readAsset("saved-items-tiles.js"));
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      return window;
+    }
+
+    function shown(window: Window) {
+      const pressed = (id: string) =>
+        window.document
+          .querySelector(`#CardLink-template--1__grid-${id}`)
+          ?.closest(".product-card-wrapper")
+          ?.querySelector("[data-saved-items-toggle]")
+          ?.getAttribute("aria-pressed");
+      return {
+        eleven: pressed("11"),
+        twentyTwo: pressed("22"),
+        count: window.document.querySelector("[data-saved-items-count]")?.textContent,
+      };
+    }
+
+    const html = (items: Array<{ p: string; v: string | null }>) => `
+      ${stateBlock({ signedIn: true, items, customerId: "101" })}
+      <span data-saved-items-count></span>
+      ${dawnTile("11", "One")}
+      ${dawnTile("22", "Twenty-two")}
+    `;
+
+    const lagging = await load(html([]), seed);
+    expect(shown(lagging)).toEqual({ eleven: "true", twentyTwo: "false", count: "1" });
+
+    const superset = await load(
+      html([
+        { p: "11", v: null },
+        { p: "22", v: null },
+      ]),
+      lagging,
+    );
+    expect(shown(superset)).toEqual({ eleven: "true", twentyTwo: "true", count: "2" });
+
+    const removedElsewhere = await load(html([{ p: "22", v: null }]), superset);
+    expect(shown(removedElsewhere)).toEqual({
+      eleven: "false",
+      twentyTwo: "true",
+      count: "1",
+    });
   });
 });
 

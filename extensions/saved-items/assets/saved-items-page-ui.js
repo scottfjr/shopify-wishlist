@@ -114,9 +114,7 @@
 
     page.addEventListener("change", function (event) {
       var select = event.target;
-      if (!select || !select.matches || !select.matches("[data-saved-items-size]")) {
-        return;
-      }
+      if (!select || !select.matches || !select.matches("[data-saved-items-size]")) return;
       var productId = select.getAttribute("data-product-id");
       var variantId = select.value;
       if (pageState.pending[productId]) return;
@@ -196,8 +194,11 @@
             return item.p !== String(productId);
           });
           var nextItems = result && result.items ? result.items : pageState.items;
+          var core = root.SavedItemsUICore;
+          if (core && core.carryItems) nextItems = core.carryItems(pageState.items, nextItems);
           var nextCount = result && typeof result.count === "number" ? result.count : pageState.items.length;
           syncEmbed(nextItems, nextCount);
+          if (core && core.noteRemoval) core.noteRemoval(state, productId);
         } else {
           syncEmbed(null, api.readGuestList(state.marketKey, storage).length);
         }
@@ -227,18 +228,16 @@
     var page = document.querySelector("[data-saved-items-page]");
     var core = root.SavedItemsUICore;
     if (!page) return;
-    if (
-      (document.querySelector("[data-saved-items-embed]") && !(core && core.readState)) ||
-      !embedState()
-    )
+    if ((document.querySelector("[data-saved-items-embed]") && !(core && core.readState)) || !embedState())
       return setTimeout(start, 20);
     bind(page);
   }
 
   function refresh() {
-    var page = document.querySelector("[data-saved-items-page]");
+    var core = root.SavedItemsUICore;
+    if (core && core.refreshState) core.refreshState();
     var state = embedState();
-    if (page && state) render(page, state, root.localStorage);
+    if (state) applyConfirmedList(state.signedIn ? state.items || [] : null);
   }
 
   function heldItem(productId) {
@@ -258,12 +257,11 @@
     pageState.items = sortItems(
       source.map(function (item) {
         var held = heldItem(item.p);
-        var has = Object.prototype.hasOwnProperty;
         return {
           p: String(item.p),
-          v: has.call(item, "v") ? api.variantKey(item.v) : held ? held.v : null,
-          t: has.call(item, "t") ? item.t : (held && held.t) || new Date().toISOString(),
-          pr: has.call(item, "pr") ? api.parsePrice(item.pr) : held ? held.pr : null,
+          v: "v" in item ? api.variantKey(item.v) : held ? held.v : null,
+          t: "t" in item ? item.t : (held && held.t) || new Date().toISOString(),
+          pr: "pr" in item ? api.parsePrice(item.pr) : held ? held.pr : null,
         };
       }),
     );
@@ -277,16 +275,12 @@
     }
   }
 
-  function applyMergedItems(items) {
-    applyConfirmedList(items);
-  }
-
   root.SavedItemsPage = {
     bind: bind,
     start: start,
     state: pageState,
     refresh: refresh,
-    applyMergedItems: applyMergedItems,
+    applyMergedItems: applyConfirmedList,
     applyConfirmedList: applyConfirmedList,
   };
 
@@ -295,4 +289,5 @@
   } else {
     start();
   }
+  root.addEventListener("pageshow", refresh);
 })(typeof window !== "undefined" ? window : global);
