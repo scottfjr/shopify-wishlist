@@ -118,6 +118,18 @@
     return String(template || "").replace(/\{product\}/g, name);
   }
 
+  function writeLabel(label, text) {
+    var next = text == null ? "" : String(text);
+    // An empty write would blank the control for a frame. Keep the current label.
+    if (!next) return;
+    var node = label.firstChild;
+    if (node && node.nodeType === 3 && !node.nextSibling) {
+      if (node.nodeValue !== next) node.nodeValue = next;
+      return;
+    }
+    if (label.textContent !== next) label.textContent = next;
+  }
+
   function setControlState(block, saved, strings) {
     var button = block.querySelector("[data-saved-items-toggle]");
     var label = block.querySelector("[data-saved-items-label]");
@@ -125,7 +137,7 @@
     button.setAttribute("aria-pressed", saved ? "true" : "false");
     var labels = api.labelRoot(block);
     var chosen = labels && labels.querySelector(saved ? "[data-label-saved]" : "[data-label-save]");
-    label.textContent = chosen ? chosen.textContent : saved ? strings.saved : strings.save;
+    writeLabel(label, chosen ? chosen.textContent : saved ? strings.saved : strings.save);
     var productName = block.getAttribute("data-product-name");
     if (productName) {
       button.setAttribute(

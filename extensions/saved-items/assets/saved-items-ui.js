@@ -8,13 +8,26 @@
 
   function setPending(block, productId, pending) {
     var button = block.querySelector("[data-saved-items-toggle]");
+    var tile = block.getAttribute("data-tile") === "true";
     if (pending) {
       pendingByProduct[productId] = true;
-      if (button) button.disabled = true;
+      // Disabling a focused button drops keyboard focus. Tile toggles stay
+      // focusable and use aria-disabled; pendingByProduct still ignores repeats.
+      if (button) {
+        if (tile) button.setAttribute("aria-disabled", "true");
+        else button.disabled = true;
+      }
     } else {
       delete pendingByProduct[productId];
-      if (button) button.disabled = false;
+      if (button) {
+        if (tile) button.removeAttribute("aria-disabled");
+        else button.disabled = false;
+      }
     }
+  }
+
+  function keepFocus(button) {
+    if (button && button.isConnected && document.activeElement !== button) button.focus();
   }
 
   function surfaceOf(block) {
@@ -94,6 +107,7 @@
       var priceWhenSaved = previousSaved
         ? null
         : core.selectedPrice(block, variantId);
+      var hadFocus = document.activeElement === button;
 
       setPending(block, productId, true);
       block.setAttribute("data-pending-request", requestId);
@@ -110,6 +124,7 @@
             if (stillMine) {
               block.removeAttribute("data-pending-request");
               setPending(block, productId, false);
+              if (hadFocus) keepFocus(button);
             }
           }
         };
@@ -157,6 +172,7 @@
         }
         block.removeAttribute("data-pending-request");
         setPending(block, productId, false);
+        if (hadFocus) keepFocus(button);
         return;
       }
 

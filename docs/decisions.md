@@ -818,3 +818,23 @@ defaults stay 96×40 so existing integrations keep the same slot.
 Theme CSS still owns the icon drawing and can hide the visible label.
 A missing or invalid value falls back to the default.
 
+## D-035 — Tile toggles update the existing control
+
+Date: 22 Dec 2026
+Status: implemented for Brief #7 fix round 6 second supplement
+
+Scott's Savor re-test saw a tile label disappear and return with the new
+text, as if the control had been rebuilt. A fixture toggle does not
+replace the control. Two in-place updates caused the flash and the lost
+focus. The click handler set `button.disabled` until a signed-in proxy
+call returned, and disabling a focused button drops keyboard focus.
+`setControlState` then assigned `label.textContent`, which replaces the
+label's text node instead of editing it, and the confirmed response
+rendered every control again.
+
+A tile toggle now leaves the same button in the document, writes the
+next label into the existing text node, and never writes an empty
+label. The tile button stays enabled so focus survives; `aria-disabled`
+and the existing per-product pending guard still ignore a second click
+until the request settles.
+

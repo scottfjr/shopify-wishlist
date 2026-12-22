@@ -156,3 +156,136 @@ describe("stretched-link card", () => {
     }
   }, 60000);
 });
+
+describe("tile toggle in place", () => {
+  it("keeps the same focused control and a non-empty label through save and remove", async () => {
+    const browser = await chromium.launch({ timeout: 45000 });
+    const page = await browser.newPage();
+    try {
+      const signedInState = {
+        ...state,
+        signedIn: true,
+        proxyPath: "/apps/saved-items",
+        strings: {
+          save: "Save item",
+          saved: "Saved",
+          saveNamed: "Save {product}",
+          removeNamed: "Remove {product} from saved items",
+          savedAnnounce: "Item saved",
+          removedAnnounce: "Item removed",
+        },
+      };
+      const html = `<!doctype html>
+        <html>
+          <head>
+            <style>${readAsset("saved-items.css")}</style>
+          </head>
+          <body>
+            <script type="application/json" data-saved-items-state>${JSON.stringify(signedInState)}</script>
+            <article data-saved-items-product="11">
+              <a href="/products/11">Example product</a>
+              <span data-saved-items-name>Example product</span>
+              <span data-saved-items-heart></span>
+            </article>
+          </body>
+        </html>`;
+      await page.route("https://shop.example/**", async (route) => {
+        const url = route.request().url();
+        if (url.includes("/apps/saved-items/")) {
+          await new Promise((resolve) => setTimeout(resolve, 40));
+          const saving = url.endsWith("/save");
+          return route.fulfill({
+            contentType: "application/json",
+            body: JSON.stringify({
+              items: saving ? [{ p: "11", v: null }] : [],
+              count: saving ? 1 : 0,
+              removed: null,
+            }),
+          });
+        }
+        return route.fulfill({ contentType: "text/html", body: html });
+      });
+      await page.goto("https://shop.example/collections/all");
+      await loadEmbed(page);
+      await page.waitForSelector("[data-saved-items-heart] [data-saved-items-toggle]");
+
+      const toggleAndWatch = async (expectedPressed: string, expectedLabel: string) => {
+        await page.evaluate(() => {
+          const button = document.querySelector("[data-saved-items-toggle]");
+          const label = document.querySelector("[data-saved-items-label]");
+          if (!(button instanceof HTMLButtonElement) || !label) {
+            throw new Error("tile control missing");
+          }
+          button.focus();
+          const steps: Array<{
+            same: boolean;
+            focused: boolean;
+            label: string;
+          }> = [];
+          const snap = () => {
+            const liveButton = document.querySelector("[data-saved-items-toggle]");
+            const liveLabel = document.querySelector("[data-saved-items-label]");
+            steps.push({
+              same: liveButton === button && button.isConnected && liveLabel === label,
+              focused: document.activeElement === button,
+              label: liveLabel ? String(liveLabel.textContent || "") : "",
+            });
+          };
+          snap();
+          const observer = new MutationObserver(snap);
+          observer.observe(document.documentElement, {
+            subtree: true,
+            childList: true,
+            attributes: true,
+            characterData: true,
+          });
+          (
+            window as unknown as {
+              __tileToggle: { steps: typeof steps; snap: () => void; observer: MutationObserver };
+            }
+          ).__tileToggle = { steps, snap, observer };
+        });
+        await page.keyboard.press("Enter");
+        await page.waitForFunction(
+          (pressed) =>
+            document.querySelector("[data-saved-items-toggle]")?.getAttribute("aria-pressed") ===
+            pressed,
+          expectedPressed,
+        );
+        await page.waitForTimeout(80);
+        const steps = await page.evaluate(() => {
+          const watch = (
+            window as unknown as {
+              __tileToggle: {
+                steps: Array<{ same: boolean; focused: boolean; label: string }>;
+                snap: () => void;
+                observer: MutationObserver;
+              };
+            }
+          ).__tileToggle;
+          watch.snap();
+          watch.observer.disconnect();
+          return watch.steps;
+        });
+        expect(steps.length).toBeGreaterThan(1);
+        expect(steps.every((step) => step.same)).toBe(true);
+        expect(steps.every((step) => step.focused)).toBe(true);
+        expect(steps.every((step) => step.label.trim() !== "")).toBe(true);
+        expect(await page.locator("[data-saved-items-toggle]").getAttribute("aria-pressed")).toBe(
+          expectedPressed,
+        );
+        expect(await page.locator("[data-saved-items-label]").textContent()).toBe(expectedLabel);
+        expect(
+          await page.evaluate(() =>
+            document.activeElement?.hasAttribute("data-saved-items-toggle"),
+          ),
+        ).toBe(true);
+      };
+
+      await toggleAndWatch("true", "Saved");
+      await toggleAndWatch("false", "Save item");
+    } finally {
+      await browser.close();
+    }
+  }, 60000);
+});
