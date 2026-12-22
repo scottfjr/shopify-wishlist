@@ -7,10 +7,15 @@ import {
 import {
   addItem,
   changeVariant,
+  mergeGuestList,
   removeItem,
   type SavedItem,
   type SavedItemPrice,
 } from "./saved-items.server";
+import {
+  partitionGuestItems,
+  readMergePayload,
+} from "./saved-items-merge.server";
 import {
   recordSavedItemRemoved,
   recordSavedItemRemovedOldest,
@@ -416,6 +421,89 @@ export async function handleSizeRequest(
     });
   } catch (error) {
     logError("saved_items_size_failed", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return jsonError(503, "unavailable");
+  }
+}
+
+async function readMergeBody(request: Request): Promise<unknown> {
+  const contentType = request.headers.get("content-type") ?? "";
+  try {
+    if (contentType.includes("application/json")) {
+      return await request.json();
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function stateItems(list: SavedItem[]): Array<{
+  p: string;
+  v: string | null;
+  t: string;
+  pr: SavedItemPrice | null;
+}> {
+  return list.map((item) => ({
+    p: String(item.p),
+    v: item.v == null ? null : String(item.v),
+    t: item.t,
+    pr: item.pr,
+  }));
+}
+
+export async function handleMergeRequest(
+  request: Request,
+  clientSecret: string | undefined,
+  getAdmin: ProxyAdminLoader,
+  nowSeconds?: number,
+): Promise<Response> {
+  if (request.method !== "POST") {
+    return jsonError(405, "method_not_allowed");
+  }
+
+  const verified = verifyAppProxyQuery(
+    queryStringFrom(request),
+    clientSecret,
+    nowSeconds,
+  );
+  if (!verified.ok) {
+    return jsonError(verified.status, "unauthorized");
+  }
+  if (!verified.loggedInCustomerId) {
+    return jsonError(401, "unauthorized");
+  }
+
+  const body = await readMergeBody(request);
+  customerIdFromBody(body);
+  const marketKey =
+    body && typeof body === "object" && !Array.isArray(body)
+      ? (body as { marketKey?: unknown }).marketKey
+      : undefined;
+  const payload = readMergePayload(body);
+  if (!payload.ok || !isMarketKey(marketKey)) {
+    return jsonError(400, "invalid_request");
+  }
+
+  const partitioned = partitionGuestItems(payload.items);
+
+  try {
+    const admin = await getAdmin(verified.shop);
+    const result = await mergeGuestList(
+      admin,
+      verified.loggedInCustomerId,
+      marketKey,
+      partitioned.valid,
+      partitioned.invalid,
+    );
+    return Response.json({
+      items: stateItems(result.list),
+      count: result.list.length,
+      notKept: result.notKept,
+    });
+  } catch (error) {
+    logError("saved_items_merge_failed", {
       error: error instanceof Error ? error.message : String(error),
     });
     return jsonError(503, "unavailable");

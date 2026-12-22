@@ -441,3 +441,71 @@ export async function changeVariant(
   }));
   return result.list;
 }
+
+export type MergeWriteResult = {
+  list: SavedItem[];
+  notKept: Array<{ p: string | null; v: string | null; reason: "invalid" | "limit" }>;
+  added: SavedItem[];
+};
+
+// One compare-and-swap write of the merged market list. Guest `t` values
+// are kept; a refused or unconfirmed write leaves the stored list unchanged.
+export async function mergeGuestList(
+  admin: AdminGraphqlClient,
+  customerId: string,
+  marketKey: string,
+  guestItems: SavedItem[],
+  invalid: Array<{ p: string | null; v: string | null; reason: "invalid" | "limit" }>,
+): Promise<MergeWriteResult> {
+  const { computeMerge } = await import("./saved-items-merge.server");
+  await ensureListDefinition(admin, marketKey);
+  const limit = await configuredLimit(admin);
+
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= MAX_WRITE_ATTEMPTS; attempt += 1) {
+    const stored = await readStoredList(admin, customerId, marketKey);
+    const computed = computeMerge(stored.items, guestItems, invalid, limit);
+    const items = computed.items.map(withUtcSavedAt);
+    const sameItems = serializeList(stored.items) === serializeList(items);
+    if (sameItems && (stored.rawValue !== null || items.length === 0)) {
+      return {
+        list: newestFirst(stored.items),
+        notKept: computed.notKept,
+        added: computed.added,
+      };
+    }
+
+    try {
+      const outcome = await writeStoredList(admin, stored, items);
+      if (outcome === "written") {
+        return {
+          list: newestFirst(items),
+          notKept: computed.notKept,
+          added: computed.added,
+        };
+      }
+    } catch (error) {
+      lastError = error;
+      if (error instanceof SavedItemsError && error.message.includes("byte guard")) {
+        throw error;
+      }
+      logError("saved_items_write_failed", {
+        customerId,
+        marketKey,
+        attempt,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      throw error;
+    }
+  }
+
+  logError("saved_items_compare_and_set_exhausted", {
+    customerId,
+    marketKey,
+    attempts: MAX_WRITE_ATTEMPTS,
+    error: lastError instanceof Error ? lastError.message : "stale write",
+  });
+  throw new SavedItemsError(
+    "saved-items write failed after 3 compare-and-set attempts",
+  );
+}
