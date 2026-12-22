@@ -1475,3 +1475,136 @@ describe("fix round 5", () => {
   });
 });
 
+describe("fix round 6", () => {
+  async function loadWithStorage(
+    html: string,
+    seed?: { local?: string; session?: string },
+  ) {
+    const window = new Window({ url: "https://shop.example/collections/all" });
+    const document = window.document;
+    document.body.innerHTML = html;
+    if (seed?.local) window.localStorage.setItem("saved_items_640264ab53e5", seed.local);
+    if (seed?.session) {
+      window.sessionStorage.setItem("saved_items_confirmed_640264ab53e5", seed.session);
+    }
+    (globalThis as unknown as { window: Window }).window = window;
+    (globalThis as unknown as { document: typeof document }).document = document;
+    delete require.cache[require.resolve("../extensions/saved-items/assets/saved-items.js")];
+    require("../extensions/saved-items/assets/saved-items.js");
+    window.eval(readAsset("saved-items-form.js"));
+    window.eval(readAsset("saved-items-ui-core.js"));
+    window.eval(readAsset("saved-items-ui.js"));
+    window.eval(readAsset("saved-items-tiles-config.js"));
+    window.eval(readAsset("saved-items-tiles-dom.js"));
+    window.eval(readAsset("saved-items-tiles.js"));
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    return { window, document };
+  }
+
+  it("applies a pre-existing guest list to tiles on first processing", async () => {
+    const { document } = await loadWithStorage(
+      `
+      ${stateBlock({ signedIn: false, items: [] })}
+      ${dawnTile("11", "One")}
+    `,
+      {
+        local: JSON.stringify([
+          {
+            p: "11",
+            v: null,
+            t: "2026-12-22T10:00:00.000Z",
+            i: null,
+            s: "storefront",
+            w: "tile",
+            pr: null,
+          },
+        ]),
+      },
+    );
+    expect(document.querySelector("[data-saved-items-toggle]")?.getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+  });
+
+  it("applies a confirmed signed-in list when Liquid is still empty", async () => {
+    const { document } = await loadWithStorage(
+      `
+      ${stateBlock({ signedIn: true, items: [] })}
+      ${dawnTile("11", "One")}
+    `,
+      {
+        session: JSON.stringify([{ p: "11", v: null, t: "2026-12-22T10:00:00.000Z", pr: null }]),
+      },
+    );
+    expect(document.querySelector("[data-saved-items-toggle]")?.getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+  });
+
+  it("applies saved state that arrives after tiles are already on the page", async () => {
+    const window = new Window({ url: "https://shop.example/collections/all" });
+    const document = window.document;
+    document.body.innerHTML = dawnTile("11", "One");
+    window.localStorage.setItem(
+      "saved_items_640264ab53e5",
+      JSON.stringify([
+        {
+          p: "11",
+          v: null,
+          t: "2026-12-22T10:00:00.000Z",
+          i: null,
+          s: "storefront",
+          w: "tile",
+          pr: null,
+        },
+      ]),
+    );
+    (globalThis as unknown as { window: Window }).window = window;
+    (globalThis as unknown as { document: typeof document }).document = document;
+    delete require.cache[require.resolve("../extensions/saved-items/assets/saved-items.js")];
+    require("../extensions/saved-items/assets/saved-items.js");
+    window.eval(readAsset("saved-items-form.js"));
+    window.eval(readAsset("saved-items-ui-core.js"));
+    window.eval(readAsset("saved-items-ui.js"));
+    window.eval(readAsset("saved-items-tiles-config.js"));
+    window.eval(readAsset("saved-items-tiles-dom.js"));
+    window.eval(readAsset("saved-items-tiles.js"));
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(document.querySelector("[data-saved-items-toggle]")).toBeNull();
+    document.body.insertAdjacentHTML("afterbegin", stateBlock({ signedIn: false, items: [] }));
+    await vi.waitFor(() =>
+      expect(document.querySelector("[data-saved-items-toggle]")?.getAttribute("aria-pressed")).toBe(
+        "true",
+      ),
+    );
+  });
+
+  it("re-reads guest storage when a listing page is restored", async () => {
+    const { document, window } = await loadWithStorage(`
+      ${stateBlock({ signedIn: false, items: [] })}
+      ${dawnTile("11", "One")}
+    `);
+    expect(document.querySelector("[data-saved-items-toggle]")?.getAttribute("aria-pressed")).toBe(
+      "false",
+    );
+    window.localStorage.setItem(
+      "saved_items_640264ab53e5",
+      JSON.stringify([
+        {
+          p: "11",
+          v: null,
+          t: "2026-12-22T10:00:00.000Z",
+          i: null,
+          s: "storefront",
+          w: "tile",
+          pr: null,
+        },
+      ]),
+    );
+    window.dispatchEvent(new window.Event("pageshow"));
+    expect(document.querySelector("[data-saved-items-toggle]")?.getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+  });
+});
+

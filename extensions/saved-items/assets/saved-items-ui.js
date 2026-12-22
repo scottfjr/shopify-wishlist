@@ -31,7 +31,10 @@
 
   function bind() {
     var state = core.readState();
-    if (!state) return;
+    if (!state) {
+      setTimeout(bind, 20);
+      return;
+    }
     boundState = state;
     var storage = root.localStorage;
     var strings = state.strings || {};
@@ -205,9 +208,18 @@
     applyMergedState: applyMergedState,
   };
 
+  function restore() {
+    var state = core.refreshState ? core.refreshState() : core.readState();
+    if (!state) return;
+    boundState = state;
+    core.renderAll(state, root.localStorage);
+    if (root.SavedItemsTiles && root.SavedItemsTiles.scan) root.SavedItemsTiles.scan();
+  }
+
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", bind);
   } else {
     bind();
   }
+  root.addEventListener("pageshow", restore);
 })(typeof window !== "undefined" ? window : global);

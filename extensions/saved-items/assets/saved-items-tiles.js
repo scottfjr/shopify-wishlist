@@ -246,6 +246,10 @@
   }
 
   function start() {
+    if (!core || !core.readState()) {
+      setTimeout(start, 20);
+      return;
+    }
     scan();
     if (typeof MutationObserver !== "function") return;
     var timer = null;

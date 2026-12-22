@@ -778,3 +778,31 @@ names and the list limit.
 A plain tile save is product-only. A quick view follows the variant in
 its own form. The header count is every stored item for the market.
 
+## D-033 — First load after a confirmed save
+
+Date: 22 Dec 2026
+Status: implemented for Brief #7 fix round 6
+
+Scott's live AC-16 check at `c7d5a0b`: save from a tile, open a listing
+page that contains that product, and the tile is unsaved until refresh.
+This session did not sign into the development store, so the diagnosis
+is from the embed code and Shopify's documented load behaviour.
+
+The destination page's first paint does not reuse the previous page's
+in-memory state. Signed-in tiles read `customer.metafields` from the
+Liquid state block. Guest tiles read `localStorage`. Shopify injects
+the embed script with `async` in the head, while the state block is
+injected before `</body>`. A scan that runs before that block exists
+treats the list as empty. `readState` also caches the first parse, and
+a back-forward cache restore does not re-run the embed, so a listing
+page left before the save can return with unsaved controls. Storefront
+Liquid can also lag a confirmed customer-metafield write; refresh then
+shows the saved state.
+
+The first tile scan now waits until the state block can be read. A
+confirmed signed-in write is kept in `sessionStorage` for that tab and
+market, and the next page in the same tab uses that confirmed list when
+Liquid is still empty or stale. `pageshow` drops the cached parse,
+re-reads guest storage or the confirmed signed-in list, and scans tiles
+again. No new endpoint and no per-control request.
+

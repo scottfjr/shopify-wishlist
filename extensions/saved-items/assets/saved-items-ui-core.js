@@ -4,12 +4,43 @@
 
   var liveState = null;
 
+  function confirmedKey(marketKey) {
+    return "saved_items_confirmed_" + marketKey;
+  }
+
+  function applyConfirmed(state) {
+    if (!state || !state.signedIn || !state.marketKey || !root.sessionStorage) return state;
+    try {
+      var raw = root.sessionStorage.getItem(confirmedKey(state.marketKey));
+      if (!raw) return state;
+      var items = JSON.parse(raw);
+      if (!Array.isArray(items)) return state;
+      state.items = items;
+      state.count = items.length;
+    } catch (error) {
+      return state;
+    }
+    return state;
+  }
+
+  function persistConfirmed(state) {
+    if (!state || !state.signedIn || !state.marketKey || !root.sessionStorage) return;
+    try {
+      root.sessionStorage.setItem(
+        confirmedKey(state.marketKey),
+        JSON.stringify(state.items || []),
+      );
+    } catch (error) {
+      void error;
+    }
+  }
+
   function readState() {
     if (liveState) return liveState;
     var node = document.querySelector("[data-saved-items-state]");
     if (!node || !node.textContent) return null;
     try {
-      liveState = JSON.parse(node.textContent);
+      liveState = applyConfirmed(JSON.parse(node.textContent));
       return liveState;
     } catch (error) {
       return null;
@@ -19,8 +50,14 @@
   function writeState(state) {
     if (!state) return;
     liveState = state;
+    persistConfirmed(state);
     var node = document.querySelector("[data-saved-items-state]");
     if (node) node.textContent = JSON.stringify(state);
+  }
+
+  function refreshState() {
+    liveState = null;
+    return readState();
   }
 
   function ensureLiveRegion() {
@@ -155,6 +192,7 @@
   root.SavedItemsUICore = {
     readState: readState,
     writeState: writeState,
+    refreshState: refreshState,
     announce: announce,
     interpolate: interpolate,
     currentItems: currentItems,
