@@ -1,10 +1,15 @@
 {%- liquid
   assign market_key = localization.market.metafields["$app"].saved_items_key.value
   assign product_id = product.id
+  assign selected_variant = product.selected_or_first_available_variant
   assign selected_variant_id = ""
   if product.selected_variant
     assign selected_variant_id = product.selected_variant.id
+  elsif selected_variant
+    assign selected_variant_id = selected_variant.id
   endif
+  assign currency_code = cart.currency.iso_code
+  assign variant_offsets = "0,50,100,150,200" | split: ","
   assign variant_input_selector = block.settings.variant_input_selector | default: '[name="id"]'
   assign label_save = block.settings.label_save
   if label_save == blank
@@ -22,6 +27,7 @@
   data-market-key="{{ market_key | escape }}"
   data-variant-id="{{ selected_variant_id }}"
   data-variant-input-selector="{{ variant_input_selector | escape }}"
+  data-currency="{{ currency_code | escape }}"
   data-surface="pdp"
   style="--saved-items-color: {{ block.settings.button_color }}; --saved-items-saved-color: {{ block.settings.saved_color }};"
 >
@@ -38,6 +44,19 @@
   {%- else -%}
     <p class="saved-items-block__meta">{{ "save_item_unavailable" | t }}</p>
   {%- endif -%}
+  <script type="application/json" data-saved-items-prices>
+    {
+      {%- assign price_comma = false -%}
+      {%- for offset_s in variant_offsets -%}
+        {%- assign chunk_offset = offset_s | plus: 0 -%}
+        {%- for variant in product.variants offset: chunk_offset limit: 50 -%}
+          {%- if price_comma -%},{%- endif -%}
+          {{ variant.id | json }}: {"amount":{{ variant.price | times: 1.0 | divided_by: 100.0 | json }},"currency":{{ currency_code | json }}}
+          {%- assign price_comma = true -%}
+        {%- endfor -%}
+      {%- endfor -%}
+    }
+  </script>
   <template data-saved-items-labels>
     <span data-label-save>{{ label_save }}</span>
     <span data-label-saved>{{ label_saved }}</span>

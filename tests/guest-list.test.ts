@@ -6,7 +6,13 @@ const SavedItems = require("../extensions/saved-items/assets/saved-items.js") as
   storageKey: (marketKey: string) => string;
   addGuestItem: (
     marketKey: string,
-    item: { p: string; v: string | null; t: string; w?: string },
+    item: {
+      p: string;
+      v: string | null;
+      t: string;
+      w?: string;
+      pr?: { amount: string; currency: string } | null;
+    },
     limit: number,
     storage: StorageLike,
   ) => { list: Array<Record<string, unknown>>; removed: Record<string, unknown> | null };
@@ -19,6 +25,12 @@ const SavedItems = require("../extensions/saved-items/assets/saved-items.js") as
     marketKey: string,
     storage: StorageLike,
   ) => Array<{ p: string; v: string | null }>;
+  changeGuestVariant: (
+    marketKey: string,
+    productId: string,
+    variantId: string | null,
+    storage: StorageLike,
+  ) => Array<Record<string, unknown>>;
   shouldContactProxy: (signedIn: boolean) => boolean;
   confirmOrRevert: (previousSaved: boolean, succeeded: boolean) => boolean;
   isSaved: (
@@ -98,6 +110,35 @@ describe("AC-13 guest state is per market", () => {
     expect(SavedItems.readGuestList("other", storage)[0]).toMatchObject({
       p: "111",
       v: "333",
+    });
+  });
+});
+
+describe("AC-5 guest size change", () => {
+  it("keeps the saved date and price-when-saved", () => {
+    const storage = memoryStorage();
+    SavedItems.addGuestItem(
+      "acb9f40e6001",
+      {
+        p: "111",
+        v: "222",
+        t: "2026-12-21T12:00:00.000Z",
+        pr: { amount: "12.00", currency: "GBP" },
+      },
+      250,
+      storage,
+    );
+    const changed = SavedItems.changeGuestVariant(
+      "acb9f40e6001",
+      "111",
+      "333",
+      storage,
+    );
+    expect(changed[0]).toMatchObject({
+      p: "111",
+      v: "333",
+      t: "2026-12-21T12:00:00.000Z",
+      pr: { amount: "12.00", currency: "GBP" },
     });
   });
 });

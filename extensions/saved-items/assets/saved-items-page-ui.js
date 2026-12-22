@@ -1,0 +1,183 @@
+(function (root) {
+  var api = root.SavedItems;
+  var catalog = root.SavedItemsCatalog;
+  var view = root.SavedItemsPageRender;
+  if (!api || !catalog || !view || typeof document === "undefined") return;
+
+  var pageState = { items: [], details: {}, pending: {} };
+
+  function readJson(selector) {
+    var node = document.querySelector(selector);
+    if (!node || !node.textContent) return null;
+    try {
+      return JSON.parse(node.textContent);
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function sortItems(items) {
+    return items.slice().sort(function (left, right) {
+      return Date.parse(right.t || 0) - Date.parse(left.t || 0);
+    });
+  }
+
+  function currentItems(state, storage) {
+    if (state.signedIn) return pageState.items;
+    if (!state.marketKey) return [];
+    return sortItems(api.readGuestList(state.marketKey, storage));
+  }
+
+  function postProxy(state, path, body) {
+    return fetch((state.proxyPath || "/apps/saved-items") + path, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    }).then(function (response) {
+      if (!response.ok) throw new Error("proxy_failed");
+      return response.json();
+    });
+  }
+
+  function render(page, state, storage) {
+    view.render(page, currentItems(state, storage), pageState.details);
+  }
+
+  function setStatus(page, message) {
+    var status = page.querySelector("[data-saved-items-page-status]");
+    if (!status) return;
+    status.hidden = !message;
+    status.textContent = message || "";
+  }
+
+  function bind(page) {
+    var state = readJson("[data-saved-items-state]");
+    if (!state || !page) return;
+    var storage = root.localStorage;
+    if (state.signedIn) {
+      pageState.items = sortItems(
+        (state.items || []).map(function (item) {
+          return {
+            p: String(item.p),
+            v: api.variantKey(item.v),
+            t: item.t,
+            pr: api.parsePrice(item.pr),
+          };
+        }),
+      );
+    }
+    render(page, state, storage);
+
+    var items = currentItems(state, storage);
+    if (items.length) {
+      catalog.loadProducts(
+        {
+          path: page.getAttribute("data-storefront-path"),
+          country: page.getAttribute("data-country"),
+          language: page.getAttribute("data-language"),
+          batchSize: 8,
+        },
+        items.map(function (item) {
+          return item.p;
+        }),
+        function (batch) {
+          for (var i = 0; i < batch.length; i += 1) {
+            pageState.details[batch[i].id] = batch[i];
+          }
+          render(page, state, storage);
+        },
+      );
+    }
+
+    page.addEventListener("change", function (event) {
+      var select = event.target;
+      if (!select || !select.matches || !select.matches("[data-saved-items-size]")) {
+        return;
+      }
+      var productId = select.getAttribute("data-product-id");
+      var variantId = select.value;
+      if (pageState.pending[productId]) return;
+      pageState.pending[productId] = true;
+      function done() {
+        delete pageState.pending[productId];
+      }
+      if (!state.signedIn) {
+        api.changeGuestVariant(state.marketKey, productId, variantId, storage);
+        render(page, state, storage);
+        done();
+        return;
+      }
+      postProxy(state, "/size", {
+        marketKey: state.marketKey,
+        productId: String(productId),
+        variantId: variantId,
+        surface: "saved-page",
+      })
+        .then(function () {
+          pageState.items = pageState.items.map(function (item) {
+            return item.p === String(productId)
+              ? { p: item.p, v: String(variantId), t: item.t, pr: item.pr }
+              : item;
+          });
+          render(page, state, storage);
+        })
+        .catch(function () {
+          setStatus(page, view.labels(page).failedWrite);
+          render(page, state, storage);
+        })
+        .then(done, done);
+    });
+
+    page.addEventListener("click", function (event) {
+      var button =
+        event.target && event.target.closest
+          ? event.target.closest("[data-saved-items-page-remove]")
+          : null;
+      if (!button) return;
+      var productId = button.getAttribute("data-product-id");
+      if (pageState.pending[productId]) return;
+      pageState.pending[productId] = true;
+      function finish() {
+        delete pageState.pending[productId];
+      }
+      function applyRemove() {
+        if (state.signedIn) {
+          pageState.items = pageState.items.filter(function (item) {
+            return item.p !== String(productId);
+          });
+        }
+        delete pageState.details[productId];
+        render(page, state, storage);
+      }
+      if (!state.signedIn) {
+        api.removeGuestItem(state.marketKey, productId, storage);
+        applyRemove();
+        finish();
+        return;
+      }
+      postProxy(state, "/remove", {
+        marketKey: state.marketKey,
+        productId: String(productId),
+        surface: "saved-page",
+      })
+        .then(applyRemove)
+        .catch(function () {
+          setStatus(page, view.labels(page).failedWrite);
+        })
+        .then(finish, finish);
+    });
+  }
+
+  function start() {
+    var page = document.querySelector("[data-saved-items-page]");
+    if (page) bind(page);
+  }
+
+  root.SavedItemsPage = { bind: bind, start: start, state: pageState };
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", start);
+  } else {
+    start();
+  }
+})(typeof window !== "undefined" ? window : global);

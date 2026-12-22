@@ -38,6 +38,16 @@
     return value == null || value === "" ? null : String(value);
   }
 
+  function parsePrice(value) {
+    if (!value || typeof value !== "object") return null;
+    var amount =
+      typeof value.amount === "number" ? String(value.amount) : value.amount;
+    var currency = value.currency || value.currencyCode;
+    if (typeof amount !== "string" || !/^\d+(\.\d+)?$/.test(amount)) return null;
+    if (typeof currency !== "string" || !/^[A-Z]{3}$/.test(currency)) return null;
+    return { amount: amount, currency: currency };
+  }
+
   function copyItem(item) {
     return {
       p: String(item.p),
@@ -46,7 +56,7 @@
       i: item.i == null ? null : item.i,
       s: item.s || "storefront",
       w: item.w || "pdp",
-      pr: item.pr == null ? null : item.pr,
+      pr: parsePrice(item.pr),
     };
   }
 
@@ -80,7 +90,7 @@
       i: null,
       s: "storefront",
       w: item.w || "pdp",
-      pr: null,
+      pr: parsePrice(item.pr),
     });
     var sameVariant = -1;
     var sameProduct = -1;
@@ -111,6 +121,25 @@
     });
     writeGuestList(marketKey, items, storage);
     return newestFirst(items);
+  }
+
+  function changeGuestVariant(marketKey, productId, variantId, storage) {
+    var items = readGuestList(marketKey, storage).map(copyItem);
+    var wanted = String(productId);
+    for (var i = 0; i < items.length; i += 1) {
+      if (items[i].p === wanted) {
+        items[i].v = variantKey(variantId);
+      }
+    }
+    writeGuestList(marketKey, items, storage);
+    return newestFirst(items);
+  }
+
+  function hasProduct(items, productId) {
+    for (var i = 0; i < items.length; i += 1) {
+      if (String(items[i].p) === String(productId)) return true;
+    }
+    return false;
   }
 
   function idsOnly(items) {
@@ -163,6 +192,9 @@
     readGuestList: readGuestList,
     addGuestItem: addGuestItem,
     removeGuestItem: removeGuestItem,
+    changeGuestVariant: changeGuestVariant,
+    hasProduct: hasProduct,
+    parsePrice: parsePrice,
     idsOnly: idsOnly,
     isSaved: isSaved,
     variantKey: variantKey,

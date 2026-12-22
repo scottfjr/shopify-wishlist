@@ -97,6 +97,9 @@ function productPage(options: {
           <span data-saved-items-label>${labels.save}</span>
         </button>
         <p data-saved-items-status hidden></p>
+        <script type="application/json" data-saved-items-prices>
+          {"22":{"amount":"19.99","currency":"GBP"},"33":{"amount":"21.50","currency":"GBP"}}
+        </script>
         <template data-saved-items-labels>
           <span data-label-save>${labels.save}</span>
           <span data-label-saved>${labels.saved}</span>
@@ -174,6 +177,7 @@ describe("saved-items UI control", () => {
     expect(JSON.parse(fetches[0].body)).toMatchObject({
       productId: "11",
       variantId: "33",
+      priceWhenSaved: { amount: "21.50", currency: "GBP" },
     });
   });
 

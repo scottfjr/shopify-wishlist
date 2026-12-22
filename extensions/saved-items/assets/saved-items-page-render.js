@@ -1,0 +1,194 @@
+(function (root) {
+  var catalog = root.SavedItemsCatalog;
+  if (!catalog) return;
+
+  function escapeHtml(value) {
+    return String(value == null ? "" : value)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function labels(page) {
+    var template = page.querySelector("[data-saved-items-page-labels]");
+    var rootNode = template ? template.content || template : page;
+    function text(name) {
+      var node = rootNode.querySelector("[data-label-" + name + "]");
+      return node ? node.textContent : "";
+    }
+    return {
+      remove: text("remove"),
+      size: text("size"),
+      unavailable: text("unavailable"),
+      oos: text("oos"),
+      cheaper: text("cheaper"),
+      loading: text("loading"),
+      failed: text("failed"),
+      colour: text("colour"),
+      failedWrite: text("failed-write"),
+    };
+  }
+
+  function money(price) {
+    return price ? escapeHtml(price.currency + " " + price.amount) : "";
+  }
+
+  function cheaper(current, saved) {
+    return Boolean(
+      current &&
+        saved &&
+        current.currency === saved.currency &&
+        Number(current.amount) < Number(saved.amount),
+    );
+  }
+
+  function renderEmpty(page, empty) {
+    var emptyNode = page.querySelector("[data-saved-items-page-empty]");
+    var list = page.querySelector("[data-saved-items-page-list]");
+    if (emptyNode) emptyNode.hidden = !empty;
+    if (list) list.hidden = empty;
+  }
+
+  function entryHtml(item, detail, strings, hideUnavailable) {
+    var product = detail && detail.product;
+    var failed = detail && detail.error;
+    var missing = detail && !detail.error && !product;
+    if (missing && hideUnavailable) return "";
+    var variant = product ? catalog.findVariant(product, item.v) : null;
+    var price =
+      variant && variant.price
+        ? {
+            amount: String(variant.price.amount),
+            currency: variant.price.currencyCode,
+          }
+        : null;
+    var compare =
+      variant && variant.compareAtPrice
+        ? {
+            amount: String(variant.compareAtPrice.amount),
+            currency: variant.compareAtPrice.currencyCode,
+          }
+        : null;
+    var colour = product ? catalog.colourOf(product, variant) : "";
+    var sizeName = product ? catalog.sizeOptionName(product) : "";
+    var savedSize = variant
+      ? catalog.optionValue(variant.selectedOptions, [
+          String(sizeName || "size").toLowerCase(),
+        ])
+      : "";
+    var variants = product ? product.variants.nodes || [] : [];
+    var image =
+      (variant && variant.image && variant.image.url) ||
+      (product && product.featuredImage && product.featuredImage.url) ||
+      "";
+    var status = !detail
+      ? strings.loading
+      : failed
+        ? strings.failed
+        : missing
+          ? strings.unavailable
+          : product && !product.availableForSale
+            ? strings.oos
+            : "";
+    var sizeControl = "";
+    if (product && sizeName && variants.length) {
+      sizeControl =
+        '<label class="saved-items-page__size">' +
+        escapeHtml(strings.size) +
+        '<select data-saved-items-size data-product-id="' +
+        escapeHtml(item.p) +
+        '">';
+      for (var i = 0; i < variants.length; i += 1) {
+        var option = variants[i];
+        var value = catalog.numericId(option.id);
+        var label =
+          catalog.optionValue(option.selectedOptions, [
+            String(sizeName).toLowerCase(),
+          ]) || value;
+        sizeControl +=
+          '<option value="' +
+          escapeHtml(value) +
+          '"' +
+          (String(item.v) === String(value) ? " selected" : "") +
+          ">" +
+          escapeHtml(label) +
+          "</option>";
+      }
+      sizeControl += "</select></label>";
+    }
+    return (
+      '<article class="saved-items-page__item' +
+      (missing ? " saved-items-page__item--unavailable" : "") +
+      '" data-saved-items-entry data-product-id="' +
+      escapeHtml(item.p) +
+      '">' +
+      (image
+        ? '<img class="saved-items-page__image" src="' +
+          escapeHtml(image) +
+          '" alt="">'
+        : "") +
+      '<div class="saved-items-page__body"><h2>' +
+      escapeHtml(product ? product.title : strings.loading) +
+      "</h2>" +
+      (colour
+        ? "<p>" + escapeHtml(strings.colour) + ": " + escapeHtml(colour) + "</p>"
+        : "") +
+      (savedSize && !sizeControl
+        ? "<p>" + escapeHtml(strings.size) + ": " + escapeHtml(savedSize) + "</p>"
+        : "") +
+      sizeControl +
+      (price
+        ? '<p class="saved-items-page__price">' +
+          (compare && Number(compare.amount) > Number(price.amount)
+            ? "<s data-saved-items-compare>" + money(compare) + "</s> "
+            : "") +
+          "<span data-saved-items-price>" +
+          money(price) +
+          "</span></p>"
+        : "") +
+      (cheaper(price, item.pr)
+        ? "<p data-saved-items-cheaper>" + escapeHtml(strings.cheaper) + "</p>"
+        : "") +
+      (status
+        ? "<p data-saved-items-availability>" + escapeHtml(status) + "</p>"
+        : "") +
+      '<button type="button" data-saved-items-page-remove data-product-id="' +
+      escapeHtml(item.p) +
+      '">' +
+      escapeHtml(strings.remove) +
+      "</button></div></article>"
+    );
+  }
+
+  function render(page, items, details) {
+    var strings = labels(page);
+    var hide = page.getAttribute("data-unavailable-items") === "hide";
+    var list = page.querySelector("[data-saved-items-page-list]");
+    if (!list) return strings;
+    if (!items.length) {
+      list.innerHTML = "";
+      renderEmpty(page, true);
+      return strings;
+    }
+    renderEmpty(page, false);
+    var html = "";
+    var visible = 0;
+    for (var i = 0; i < items.length; i += 1) {
+      var markup = entryHtml(items[i], details[items[i].p], strings, hide);
+      if (markup) {
+        html += markup;
+        visible += 1;
+      }
+    }
+    list.innerHTML = html;
+    if (!visible) renderEmpty(page, true);
+    return strings;
+  }
+
+  root.SavedItemsPageRender = {
+    labels: labels,
+    render: render,
+    cheaper: cheaper,
+  };
+})(typeof window !== "undefined" ? window : global);

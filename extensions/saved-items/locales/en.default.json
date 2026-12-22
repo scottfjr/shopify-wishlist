@@ -6,5 +6,16 @@
   "save_item_saved_announce": "Item saved",
   "save_item_removed_announce": "Item removed",
   "save_item_removed_oldest": "Saved. The oldest item, product {product}, was removed to make room.",
-  "save_item_failed": "Could not update saved items. Please try again."
+  "save_item_failed": "Could not update saved items. Please try again.",
+  "saved_page_heading": "Saved items",
+  "saved_page_remove": "Remove",
+  "saved_page_size": "Size",
+  "saved_page_empty": "You have no saved items.",
+  "saved_page_empty_cta": "Continue shopping",
+  "saved_page_unavailable": "No longer available",
+  "saved_page_out_of_stock": "Out of stock",
+  "saved_page_now_cheaper": "Now cheaper",
+  "saved_page_loading": "Loading saved item",
+  "saved_page_item_failed": "This item could not be loaded.",
+  "saved_page_colour": "Colour"
 }

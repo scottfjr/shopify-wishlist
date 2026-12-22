@@ -39,6 +39,17 @@
     return api.idsOnly(api.readGuestList(state.marketKey, storage));
   }
 
+  function selectedPrice(block, variantId) {
+    var node = block.querySelector("[data-saved-items-prices]");
+    if (!node || !node.textContent || !variantId) return null;
+    try {
+      var prices = JSON.parse(node.textContent);
+      return api.parsePrice(prices[String(variantId)] || prices[variantId]);
+    } catch (error) {
+      return null;
+    }
+  }
+
   function selectedVariantId(block) {
     var selector = block.getAttribute("data-variant-input-selector") || '[name="id"]';
     var form = api.productForm(block);
@@ -203,6 +214,7 @@
                 v: variantId,
                 t: new Date().toISOString(),
                 w: block.getAttribute("data-surface") || "pdp",
+                pr: selectedPrice(block, variantId),
               },
               state.limit,
               storage,
@@ -236,6 +248,7 @@
         productId: String(productId),
         variantId: variantId,
         surface: "pdp",
+        priceWhenSaved: selectedPrice(block, variantId),
       };
       var path = previousSaved ? "/remove" : "/save";
       postProxy(state, path, payload)
@@ -279,6 +292,7 @@
   root.SavedItemsUI = {
     bind: bind,
     selectedVariantId: selectedVariantId,
+    selectedPrice: selectedPrice,
     renderAll: renderAll,
   };
 
