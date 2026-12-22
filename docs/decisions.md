@@ -507,8 +507,11 @@ Brief #5 then added:
 
 - `saved-items-page-bag.js` — move a saved entry to the bag
 - `saved-items-cart.js` — cart block loader
-- `saved-items-cart-ui.js` — cart line association and move to saved
-  items
+- `saved-items-cart-associate.js` — unique cart line association
+- `saved-items-cart-move.js` — confirmed save, cart read, and line
+  removal
+- `saved-items-cart-ui.js` — cart controls, redraw reconciliation, and
+  the move action
 
 ## D-022 — A bag move adds quantity 1
 
@@ -537,17 +540,26 @@ Status: implemented
 
 Price-when-saved on a bag-to-saved move is the line's `final_price`
 from the cart data Shopify rendered into the cart block, stored as
-`{ amount, currency }`. A missing or malformed value is stored as
-`pr` null.
+`{ amount, currency }`. Liquid keeps that value only when the raw
+`final_price` round-trips as the same number. A missing or malformed
+value is stored as `pr` null. A genuine zero stays zero.
 
-After a confirmed save, the line is removed with Ajax Cart
-`change.js` and quantity 0, identified by line key. The cart page then
-reloads so the theme redraws the bag. If the save fails, the line
-stays and the cart is not changed.
+A signed-in save confirms only when the returned `items` contain the
+exact product and variant requested. A guest save confirms only when
+the local list then holds that product and variant. After that
+confirmation, the unique row and key are checked again, the line is
+removed with Ajax Cart `change.js` and quantity 0, and `/cart.js` is
+read. Completion is claimed only when that cart no longer holds the
+line key. The cart page then reloads so the theme redraws the bag. If
+the save is unconfirmed, the line stays and the cart is not changed.
 
-A sold-out refusal on move-to-bag refreshes that entry's catalogue
-data. A network error or timeout is a failed request and always gets
-the general failure message.
+A move to the bag adds only when the catalogue product has resolved
+and contains the candidate variant. A 200 add is a success only when
+the body names that variant. Specific refusal reasons come only from
+an answered 422. A stalled body, invalid JSON, network error, timeout,
+or any other status gets the general failure message, and the add is
+not retried. A sold-out refusal on move-to-bag refreshes that entry's
+catalogue data.
 
 ## D-025 — Cart line association uses the line key
 
@@ -556,6 +568,10 @@ Status: implemented
 
 The cart block follows the Brief #4 association rule: markers are
 configuration, the control is scoped to the line's own container, and
-the variant comes from Shopify's cart data. The default markers match
-Dawn. A line that cannot be uniquely associated gets no control.
+the variant comes from Shopify's cart data. The default line selector
+is `#main-cart-items .cart-item`, so Dawn's cart drawer does not share
+the match. After a redraw the block reads fresh cart data and places
+the controls again. The unique row and key are rechecked immediately
+before save and before removal. A line that cannot be uniquely
+associated gets no control.
 

@@ -28,16 +28,23 @@ sign-in state, and the guest or signed-in list path from that embed.
 The cart block adds a **Move to saved items** control to each bag line
 it can uniquely associate. Association uses two block settings:
 
-- Cart line selector, default `.cart-item`. Dawn wraps each bag line in
-  that class.
+- Cart line selector, default `#main-cart-items .cart-item`. Scope this
+  to the intended cart. Dawn's cart page wraps each bag line in
+  `.cart-item` inside `#main-cart-items`. The cart drawer uses the same
+  class, so a document-wide `.cart-item` selector can match both.
 - Cart line key selector, default `[data-quantity-line-key]`. Dawn
   writes the cart line key on the quantity input.
 
 The control looks only inside its own line container. The line's
 variant, product, and price come from the cart data Shopify rendered
-into the block, matched by that line key. A line with no key, two
-containers sharing a key, or a key that does not match exactly one
-cart line gets no control.
+into the block, matched by that line key. After a cart redraw the
+block reads `/cart.js` and places the controls again. A line with no
+key, two containers sharing a key, or a key that does not match
+exactly one cart line gets no control. The unique row and key are
+checked again immediately before the save and before the line is
+removed.
 
-Price-when-saved is the line's `final_price` as rendered by Liquid. If
-that value is missing, `pr` is stored as null.
+Price-when-saved is the line's `final_price` as rendered by Liquid.
+The raw value is kept only when it round-trips as the same number. A
+missing or malformed value is stored as `pr` null. A genuine zero
+stays zero.
