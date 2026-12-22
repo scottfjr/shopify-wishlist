@@ -103,6 +103,7 @@ function pageHtml(options: {
       data-unavailable-items="show"
       ${options.timeout ? `data-timeout="${options.timeout}"` : ""}
       data-empty-link="/"
+      data-cart-sections="cart-drawer,cart-icon-bubble"
     >
       <p data-saved-items-page-status hidden></p>
       <div data-saved-items-page-list></div>
@@ -157,6 +158,7 @@ function prepareSavedPage(html: string, guestItems?: Array<Record<string, unknow
 
 function startSavedPage(window: Window) {
   window.eval(readAsset("saved-items-page-ui.js"));
+  window.eval(readAsset("saved-items-page-bag-refresh.js"));
   window.eval(readAsset("saved-items-page-bag.js"));
 }
 
@@ -938,6 +940,174 @@ describe("bag moves", () => {
     ).toBeNull();
     expect(
       window.document.querySelector("#drawer-one [data-saved-items-cart-move]"),
+    ).toBeNull();
+  });
+
+  it("does not add a size the resolved catalogue marks unavailable", async () => {
+    const item = {
+      p: "11",
+      v: "111",
+      t: "2026-12-22T10:00:00.000Z",
+      pr: { amount: "20.00", currency: "GBP" },
+    };
+    const window = prepareSavedPage(pageHtml({ signedIn: false, items: [item] }), [
+      item,
+    ]);
+    mockFetch(window, (call) => {
+      if (call.url.includes("cart/add.js")) {
+        throw new Error("cart should not be called");
+      }
+      return (
+        catalogue(
+          call,
+          productFixture({ id: "11", title: "Hoodie", available: false }),
+        ) || {}
+      );
+    });
+    startSavedPage(window);
+    await readyMove(window);
+    await vi.waitFor(() =>
+      expect(window.document.body.textContent).toContain("Out of stock"),
+    );
+    click(window, "[data-saved-items-page-bag]");
+    await vi.waitFor(() =>
+      expect(window.document.body.textContent).toContain("That size sold out."),
+    );
+    expect(fetches.every((call) => !call.url.includes("cart/add.js"))).toBe(true);
+    expect(storedGuest(window)).toEqual([
+      expect.objectContaining({ p: "11", v: "111" }),
+    ]);
+  });
+
+  it("refreshes the configured cart sections after a confirmed add", async () => {
+    const item = {
+      p: "11",
+      v: "111",
+      t: "2026-12-22T10:00:00.000Z",
+      pr: null,
+    };
+    const window = prepareSavedPage(
+      `${pageHtml({ signedIn: true, items: [item] })}
+       <cart-drawer class="is-empty"><div id="CartDrawer">empty drawer</div></cart-drawer>
+       <a id="cart-icon-bubble">0</a>`,
+    );
+    mockFetch(window, (call) => {
+      if (call.url.includes("cart/add.js")) {
+        return { id: 111, quantity: 1, variant_id: 111, product_id: 11 };
+      }
+      if (call.url.includes("sections=")) {
+        return {
+          "cart-drawer":
+            '<div class="shopify-section"><div id="CartDrawer">drawer holds M</div></div>',
+          "cart-icon-bubble":
+            '<div class="shopify-section"><a id="cart-icon-bubble">1</a></div>',
+        };
+      }
+      return catalogue(call) || {};
+    });
+    startSavedPage(window);
+    await readyMove(window);
+    click(window, "[data-saved-items-page-bag]");
+    await vi.waitFor(() =>
+      expect(window.document.body.textContent).toContain("Added to bag"),
+    );
+    await vi.waitFor(() =>
+      expect(window.document.querySelector("#cart-icon-bubble")?.textContent).toBe(
+        "1",
+      ),
+    );
+    expect(window.document.querySelector("#CartDrawer")?.textContent).toContain(
+      "drawer holds M",
+    );
+    const sections = fetches.find((call) => call.url.includes("sections="));
+    expect(sections?.url).toContain("cart-drawer,cart-icon-bubble");
+    expect(fetches.filter((call) => call.url.includes("cart/add.js"))).toHaveLength(
+      1,
+    );
+  });
+
+  it("associates Dawn cart rows from the remove-link key and shows the control in the row", () => {
+    const window = loadCart(
+      cartHtml({
+        signedIn: false,
+        lineSelector: "#main-cart-items .cart-item",
+        lines: [
+          {
+            key: "111:aaa",
+            variantId: 111,
+            productId: 11,
+            price: { amount: 20, currency: "GBP" },
+          },
+          {
+            key: "222:bbb",
+            variantId: 222,
+            productId: 22,
+            price: { amount: 15, currency: "GBP" },
+          },
+        ],
+        containers: `
+          <div id="main-cart-items">
+            <table class="cart-items">
+              <tbody>
+                <tr class="cart-item" id="CartItem-1">
+                  <td class="cart-item__details">Tee</td>
+                  <td class="cart-item__quantity">
+                    <input class="quantity__input" data-quantity-variant-id="111" data-index="1" />
+                    <cart-remove-button id="Remove-1">
+                      <a href="/cart/change?id=111:aaa&quantity=0">Remove</a>
+                    </cart-remove-button>
+                  </td>
+                </tr>
+                <tr class="cart-item" id="CartItem-2">
+                  <td class="cart-item__details">Scarf</td>
+                  <td class="cart-item__quantity">
+                    <input class="quantity__input" data-quantity-variant-id="222" data-quantity-line-key="222:bbb" data-index="2" />
+                    <cart-remove-button id="Remove-2">
+                      <a href="/cart/change?id=222:bbb&quantity=0">Remove</a>
+                    </cart-remove-button>
+                  </td>
+                </tr>
+                <tr class="cart-item" id="CartItem-3">
+                  <td class="cart-item__details">Unknown</td>
+                  <td class="cart-item__quantity">
+                    <input class="quantity__input" data-quantity-variant-id="333" data-index="3" />
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <cart-drawer>
+            <div id="CartDrawer">
+              <table>
+                <tr class="cart-item" id="CartDrawer-Item-1">
+                  <td class="cart-item__quantity">
+                    <a href="/cart/change?id=111:aaa&quantity=0">Remove</a>
+                  </td>
+                </tr>
+              </table>
+            </div>
+          </cart-drawer>
+        `,
+      }),
+    );
+    const tee = window.document.querySelector(
+      "#CartItem-1 [data-saved-items-cart-move]",
+    );
+    const scarf = window.document.querySelector(
+      "#CartItem-2 [data-saved-items-cart-move]",
+    );
+    expect(tee).toBeTruthy();
+    expect(tee?.parentElement?.classList.contains("cart-item__quantity")).toBe(
+      true,
+    );
+    expect(scarf).toBeTruthy();
+    expect(
+      window.document.querySelector("#CartItem-3 [data-saved-items-cart-move]"),
+    ).toBeNull();
+    expect(
+      window.document.querySelector(
+        "#CartDrawer-Item-1 [data-saved-items-cart-move]",
+      ),
     ).toBeNull();
   });
 
@@ -1735,6 +1905,7 @@ describe("cart Liquid", () => {
     ]);
     expect(html).toContain('data-line-selector="#main-cart-items .cart-item"');
     expect(html).toContain("data-quantity-line-key");
+    expect(html).toContain("/cart/change");
   });
 
   it("keeps a free line at zero and stores malformed or absent prices as null", async () => {
