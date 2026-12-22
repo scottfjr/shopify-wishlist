@@ -204,18 +204,18 @@
       )
         .then(function (result) {
           var payload = result.payload;
-          var id =
-            payload && payload.id != null && payload.id !== ""
-              ? String(payload.id)
-              : "";
-          var namedId =
-            payload && payload.variant_id != null && payload.variant_id !== ""
-              ? String(payload.variant_id)
-              : "";
+          var wanted = api.scalarId(variantId);
+          var idPresent = Boolean(payload && Object.prototype.hasOwnProperty.call(payload, "id"));
+          var namedPresent = Boolean(
+            payload && Object.prototype.hasOwnProperty.call(payload, "variant_id"),
+          );
+          var id = idPresent ? api.scalarId(payload.id) : null;
+          var namedId = namedPresent ? api.scalarId(payload.variant_id) : null;
           var consistent =
-            Boolean(id || namedId) &&
-            (!id || !namedId || id === namedId) &&
-            (id || namedId) === String(variantId);
+            Boolean(wanted) &&
+            (!idPresent || id === wanted) &&
+            (!namedPresent || namedId === wanted) &&
+            (id === wanted || namedId === wanted);
           if (result.status === 200 && result.answered && consistent) {
             setPageStatus(page, strings.moved);
             return;

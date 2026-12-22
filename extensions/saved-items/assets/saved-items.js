@@ -38,6 +38,15 @@
     return value == null || value === "" ? null : String(value);
   }
 
+  function scalarId(value) {
+    if (typeof value === "number") {
+      if (!isFinite(value) || Math.floor(value) !== value || value < 1) return null;
+      return String(value);
+    }
+    if (typeof value === "string" && /^[1-9][0-9]*$/.test(value)) return value;
+    return null;
+  }
+
   function parsePrice(value) {
     if (!value || typeof value !== "object") return null;
     var amount =
@@ -222,6 +231,7 @@
     idsOnly: idsOnly,
     isSaved: isSaved,
     variantKey: variantKey,
+    scalarId: scalarId,
     confirmOrRevert: confirmOrRevert,
     shouldContactProxy: shouldContactProxy,
     postCatalog: postCatalog,

@@ -40,11 +40,14 @@
 
   function saveConfirmed(result, productId, variantId) {
     var items = result && result.items;
-    if (!Array.isArray(items)) return false;
+    var wantedP = api.scalarId(productId);
+    var wantedV = api.scalarId(variantId);
+    if (!Array.isArray(items) || !wantedP || !wantedV) return false;
     for (var i = 0; i < items.length; i += 1) {
+      if (!items[i] || typeof items[i] !== "object") continue;
       if (
-        String(items[i].p) === String(productId) &&
-        String(items[i].v) === String(variantId)
+        api.scalarId(items[i].p) === wantedP &&
+        api.scalarId(items[i].v) === wantedV
       ) {
         return true;
       }
@@ -80,7 +83,14 @@
       return false;
     }
     for (var i = 0; i < cart.items.length; i += 1) {
-      if (!cart.items[i] || cart.items[i].key == null || cart.items[i].key === "") {
+      var item = cart.items[i];
+      if (
+        !item ||
+        typeof item.key !== "string" ||
+        item.key === "" ||
+        !api.scalarId(item.variant_id) ||
+        !api.scalarId(item.product_id)
+      ) {
         return false;
       }
     }
@@ -88,9 +98,9 @@
   }
 
   function cartHoldsKey(cart, key) {
-    if (!validCart(cart)) return null;
+    if (!validCart(cart) || typeof key !== "string" || key === "") return null;
     for (var i = 0; i < cart.items.length; i += 1) {
-      if (String(cart.items[i].key) === String(key)) return true;
+      if (cart.items[i].key === key) return true;
     }
     return false;
   }
@@ -100,8 +110,8 @@
     return cart.items.map(function (item) {
       return {
         key: item.key,
-        variantId: item.variant_id,
-        productId: item.product_id,
+        variantId: api.scalarId(item.variant_id),
+        productId: api.scalarId(item.product_id),
         final_price: item.final_price,
       };
     });
