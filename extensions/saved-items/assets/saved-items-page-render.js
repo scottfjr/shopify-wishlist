@@ -27,6 +27,7 @@
       failed: text("failed"),
       colour: text("colour"),
       failedWrite: text("failed-write"),
+      retry: text("retry"),
     };
   }
 
@@ -181,6 +182,13 @@
         : "") +
       (status
         ? "<p data-saved-items-availability>" + escapeHtml(status) + "</p>"
+        : "") +
+      (failed
+        ? '<button type="button" data-saved-items-page-retry data-product-id="' +
+          escapeHtml(item.p) +
+          '">' +
+          escapeHtml(strings.retry) +
+          "</button>"
         : "") +
       '<button type="button" data-saved-items-page-remove data-product-id="' +
       escapeHtml(item.p) +

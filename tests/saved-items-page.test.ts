@@ -108,6 +108,7 @@ function pageHtml(options: {
         <span data-label-failed>This item could not be loaded.</span>
         <span data-label-colour>Colour</span>
         <span data-label-failed-write>Failed</span>
+        <span data-label-retry>Try again</span>
       </template>
     </section>
   `;
@@ -652,6 +653,150 @@ describe("saved items page", () => {
     expect(foreign.document.querySelector("[data-saved-items-price]")).toBeNull();
     expect(foreign.document.body.textContent).not.toContain("Now cheaper");
     expect(foreign.document.body.textContent).not.toContain("Foreign");
+  });
+
+  it("AC-16 retries a failed lookup once and keeps a twice-failed item visible", async () => {
+    const items = [
+      { p: "11", v: "999", t: "2026-12-22T11:00:00.000Z", pr: null },
+      { p: "22", v: "221", t: "2026-12-22T10:00:00.000Z", pr: null },
+    ];
+
+    const variantRetry = loadPage(pageHtml({ signedIn: true, items }));
+    let variantCalls = 0;
+    mockFetch(variantRetry, (call) => {
+      if (call.body.includes("SavedVariant")) {
+        variantCalls += 1;
+        if (variantCalls === 1) throw new Error("variant lookup failed");
+        return {
+          data: {
+            node: {
+              id: "gid://shopify/ProductVariant/999",
+              availableForSale: true,
+              price: { amount: "18.0", currencyCode: "GBP" },
+              compareAtPrice: null,
+              selectedOptions: [{ name: "Size", value: "XL" }],
+              image: null,
+              product: { id: "gid://shopify/Product/11" },
+            },
+          },
+        };
+      }
+      const ids = (JSON.parse(call.body) as { variables: { ids: string[] } })
+        .variables.ids;
+      return {
+        data: {
+          nodes: ids.map((id) =>
+            productFixture({
+              id: id.split("/").pop() || "",
+              title: id.includes("/11") ? "Coat" : "Boots",
+            }),
+          ),
+        },
+      };
+    });
+    startPage(variantRetry);
+    await vi.waitFor(() =>
+      expect(variantRetry.document.body.textContent).toContain("XL"),
+    );
+    expect(variantRetry.document.body.textContent).not.toContain(
+      "This item could not be loaded.",
+    );
+
+    const productRetry = loadPage(pageHtml({ signedIn: true, items }));
+    let productCalls = 0;
+    mockFetch(productRetry, (call) => {
+      if (call.body.includes("SavedProducts")) {
+        productCalls += 1;
+        if (productCalls === 1) throw new Error("product lookup failed");
+      }
+      if (call.body.includes("SavedVariant")) {
+        return { data: { node: null } };
+      }
+      const ids = (JSON.parse(call.body) as { variables: { ids: string[] } })
+        .variables.ids;
+      return {
+        data: {
+          nodes: ids.map((id) =>
+            productFixture({
+              id: id.split("/").pop() || "",
+              title: id.includes("/11") ? "Coat" : "Boots",
+            }),
+          ),
+        },
+      };
+    });
+    startPage(productRetry);
+    await vi.waitFor(() =>
+      expect(productRetry.document.body.textContent).toContain("Boots"),
+    );
+    expect(productRetry.document.body.textContent).toContain("Coat");
+
+    for (const mode of ["show", "hide"] as const) {
+      for (const kind of ["variant", "product"] as const) {
+        const window = loadPage(
+          pageHtml({ signedIn: true, unavailable: mode, items }),
+        );
+        mockFetch(window, (call) => {
+          if (kind === "variant" && call.body.includes("SavedVariant")) {
+            throw new Error("variant lookup failed");
+          }
+          if (kind === "product" && call.body.includes("SavedProducts")) {
+            const ids = (
+              JSON.parse(call.body) as { variables: { ids: string[] } }
+            ).variables.ids;
+            if (ids.some((id) => id.includes("/11"))) {
+              throw new Error("product lookup failed");
+            }
+          }
+          if (call.body.includes("SavedVariant")) {
+            return { data: { node: null } };
+          }
+          const ids = (JSON.parse(call.body) as { variables: { ids: string[] } })
+            .variables.ids;
+          return {
+            data: {
+              nodes: ids.map((id) =>
+                productFixture({
+                  id: id.split("/").pop() || "",
+                  title: id.includes("/11") ? "Coat" : "Boots",
+                }),
+              ),
+            },
+          };
+        });
+        startPage(window);
+        await vi.waitFor(() =>
+          expect(window.document.body.textContent).toContain("Boots"),
+        );
+        await vi.waitFor(() =>
+          expect(window.document.body.textContent).toContain(
+            "This item could not be loaded.",
+          ),
+        );
+        const failed = window.document.querySelector(
+          "[data-product-id='11']",
+        );
+        expect(failed).toBeTruthy();
+        expect(
+          failed?.querySelector("[data-saved-items-page-remove]"),
+        ).toBeTruthy();
+        expect(
+          failed?.querySelector("[data-saved-items-page-retry]"),
+        ).toBeTruthy();
+        expect(failed?.className).not.toContain(
+          "saved-items-page__item--unavailable",
+        );
+        expect(
+          window.document.querySelectorAll("[data-saved-items-entry]"),
+        ).toHaveLength(2);
+        expect(
+          JSON.parse(
+            window.document.querySelector("[data-saved-items-state]")
+              ?.textContent || "{}",
+          ).count,
+        ).toBe(2);
+      }
+    }
   });
 
   it("pages remaining sizes and shows a saved variant past the first 50", async () => {

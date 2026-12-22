@@ -109,18 +109,15 @@
   }
 
   function post(config, query, signature, variables) {
-    return fetch(config.path, {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
+    var core = root.SavedItems;
+    return core.postCatalog(
+      config.path,
+      {
         query: withContext(query, signature, config.country, config.language),
         variables: variables,
-      }),
-    }).then(function (response) {
-      if (!response.ok) throw new Error("catalog_http");
-      return response.json();
-    });
+      },
+      config.timeoutMs,
+    );
   }
 
   function mergeVariants(product, extra) {

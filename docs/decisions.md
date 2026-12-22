@@ -369,7 +369,9 @@ Storefront `nodes` miss, or a saved variant that cannot be resolved,
 is "no longer available". A returned product whose saved variant is
 out of stock is out of stock, even when another size can still be
 sold. A failed variant lookup or variant page is a load failure, not
-"no longer available", and hide mode keeps that row visible. Language
+"no longer available". The lookup is retried once. A failure that
+remains stays visible in both display modes, with Remove and retry,
+and still counts toward the list. Language
 context maps Liquid locale codes onto Storefront `LanguageCode`
 values, including regional codes such as `PT_BR`.
 
@@ -415,10 +417,9 @@ Dawn marks the shopper's choice with option radios outside the product
 form, then writes the variant ID into the add-to-cart form's hidden
 `name="id"` input. Shopify wraps the save control in `.shopify-block`,
 so the control looks through that wrapper to the section and prefers
-the add-to-cart form over the installment form. The Liquid
-`data-variant-id` is only a fallback when the form has no variant
-input. A wrong variant read also stores the wrong price, because `pr`
-is looked up by variant ID.
+the add-to-cart form over the installment form. A wrong variant read also stores the wrong price, because `pr`
+is looked up by variant ID. The Liquid `data-variant-id` is not used
+as a save fallback.
 
 Saved state on the product page is product-level: one entry per
 product. The control shows the product as saved whenever an entry with
@@ -428,13 +429,33 @@ variant is read only when saving a product that is not already saved.
 Changing size in place stays on the saved items page. After a
 confirmed save or remove, every control for that product is refreshed.
 
-The form is chosen by Shopify's `product-id` field when more than one
-product form is in scope. One add-to-cart form may still be preferred
-over an installment form for the same product. If two add-to-cart
-forms identify the same product, or unmarked forms cannot be told
-apart, the control does not guess and does not fall back to the Liquid
-variant. A save in that case shows the failure message and writes
-nothing. A standalone variant lookup is kept only when that variant
-belongs to the saved product. A failed catalogue slot or variant
-lookup is an error, not a confirmed miss. A saved entry with no
-variant keeps the size choice empty until the shopper picks one.
+The form is chosen inside the control's own section, quick view, or
+tile, using the configured product-ID selector. The default selector
+is `[name="product-id"]`, the field Shopify product forms emit. The
+selector is a Save item block setting, the same configuration path as
+the variant input selector. One add-to-cart form may still be
+preferred over an installment form for the same product. A standalone
+variant lookup is kept only when that variant belongs to the saved
+product. A saved entry with no variant keeps the size choice empty
+until the shopper picks one.
+
+## D-020 — Unknown values stay unknown
+
+Date: 22 Dec 2026
+Status: decided (Scott)
+
+Unknown is never mapped to a default value. Wherever a variant, a
+price, or a lookup result cannot be uniquely determined, the app
+records or presents that unknown as unknown. It does not substitute a
+first, default, or stale value.
+
+If the product is identified and the size is not, a product-page save
+stores the product with `v` null and `pr` null. The save is refused
+only when the product itself cannot be identified. Each such save
+writes a structured `saved_items_ambiguous_size` log line for later
+monitoring.
+
+A catalogue lookup that errors or times out is retried once. Only an
+empty Shopify result counts as confirmed unavailable. A lookup that
+still fails stays visible in show and hide modes, keeps Remove, offers
+retry, and still counts toward the list.

@@ -84,25 +84,26 @@
     render(page, state, storage);
 
     var items = currentItems(state, storage);
-    if (items.length) {
-      catalog.loadProducts(
-        {
-          path: page.getAttribute("data-storefront-path"),
-          country: page.getAttribute("data-country"),
-          language: page.getAttribute("data-language"),
-          batchSize: 8,
-        },
-        items.map(function (item) {
-          return { p: item.p, v: item.v };
-        }),
-        function (batch) {
-          for (var i = 0; i < batch.length; i += 1) {
-            pageState.details[batch[i].id] = batch[i];
-          }
-          render(page, state, storage);
-        },
-      );
+    var catalogConfig = {
+      path: page.getAttribute("data-storefront-path"),
+      country: page.getAttribute("data-country"),
+      language: page.getAttribute("data-language"),
+      batchSize: 8,
+    };
+    function loadDetails(list) {
+      if (!list.length) return;
+      catalog.loadProducts(catalogConfig, list, function (batch) {
+        for (var i = 0; i < batch.length; i += 1) {
+          pageState.details[batch[i].id] = batch[i];
+        }
+        render(page, state, storage);
+      });
     }
+    loadDetails(
+      items.map(function (item) {
+        return { p: item.p, v: item.v };
+      }),
+    );
 
     page.addEventListener("change", function (event) {
       var select = event.target;
@@ -144,6 +145,23 @@
     });
 
     page.addEventListener("click", function (event) {
+      var retry =
+        event.target && event.target.closest
+          ? event.target.closest("[data-saved-items-page-retry]")
+          : null;
+      if (retry) {
+        var retryId = retry.getAttribute("data-product-id");
+        var retryItem = null;
+        var listed = currentItems(state, storage);
+        for (var r = 0; r < listed.length; r += 1) {
+          if (String(listed[r].p) === String(retryId)) retryItem = listed[r];
+        }
+        if (!retryItem || pageState.pending[retryId]) return;
+        delete pageState.details[retryId];
+        render(page, state, storage);
+        loadDetails([{ p: retryItem.p, v: retryItem.v }]);
+        return;
+      }
       var button =
         event.target && event.target.closest
           ? event.target.closest("[data-saved-items-page-remove]")

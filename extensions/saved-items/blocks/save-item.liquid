@@ -11,6 +11,7 @@
   assign currency_code = cart.currency.iso_code
   assign variant_offsets = "0,50,100,150,200" | split: ","
   assign variant_input_selector = block.settings.variant_input_selector | default: '[name="id"]'
+  assign product_id_selector = block.settings.product_id_selector | default: '[name="product-id"]'
   assign label_save = block.settings.label_save
   if label_save == blank
     assign label_save = "save_item_label" | t
@@ -27,6 +28,7 @@
   data-market-key="{{ market_key | escape }}"
   data-variant-id="{{ selected_variant_id }}"
   data-variant-input-selector="{{ variant_input_selector | escape }}"
+  data-product-id-selector="{{ product_id_selector | escape }}"
   data-currency="{{ currency_code | escape }}"
   data-surface="pdp"
   style="--saved-items-color: {{ block.settings.button_color }}; --saved-items-saved-color: {{ block.settings.saved_color }};"
@@ -103,6 +105,13 @@
       "label": "t:settings.variant_input_selector.label",
       "default": "[name=\"id\"]",
       "info": "t:settings.variant_input_selector.info"
+    },
+    {
+      "type": "text",
+      "id": "product_id_selector",
+      "label": "t:settings.product_id_selector.label",
+      "default": "[name=\"product-id\"]",
+      "info": "t:settings.product_id_selector.info"
     }
   ]
 }

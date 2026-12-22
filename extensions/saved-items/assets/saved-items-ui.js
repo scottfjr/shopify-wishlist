@@ -52,12 +52,10 @@
 
   function selectedVariantId(block) {
     var choice = api.productFormChoice(block);
-    if (choice.ambiguous) return null;
+    if (choice.ambiguous || !choice.form) return null;
     var selector = block.getAttribute("data-variant-input-selector") || '[name="id"]';
-    var input = choice.form ? choice.form.querySelector(selector) : null;
-    if (input && "value" in input) return input.value ? String(input.value) : null;
-    var rendered = block.getAttribute("data-variant-id");
-    return rendered ? String(rendered) : null;
+    var input = choice.form.querySelector(selector);
+    return input && input.value ? String(input.value) : null;
   }
 
   function setControlState(block, saved, strings) {
@@ -173,16 +171,20 @@
       if (!block || !state.savingAvailable || !state.marketKey) return;
 
       var productId = block.getAttribute("data-product-id");
-      if (pendingByProduct[productId]) return;
+      if (!productId || pendingByProduct[productId]) {
+        if (!productId) {
+          showStatus(block, strings.failed);
+          announce(strings.failed);
+        }
+        return;
+      }
 
       var items = currentItems(state, storage);
       var previousSaved = api.hasProduct(items, productId);
-      if (!previousSaved && api.productFormChoice(block).ambiguous) {
-        showStatus(block, strings.failed);
-        announce(strings.failed);
-        return;
-      }
       var variantId = previousSaved ? null : selectedVariantId(block);
+      if (!previousSaved && !variantId) {
+        api.logAmbiguousSave(productId, "unconfirmed_size");
+      }
       var optimisticSaved = !previousSaved;
       var requestId = String(Date.now()) + ":" + String(Math.random());
 

@@ -190,7 +190,14 @@
     for (var i = 0; i < forms.length; i += 1) {
       var form = forms[i];
       if (!form.querySelector(selector)) continue;
-      var owner = form.querySelector('[name="product-id"]');
+      var marker =
+        block.getAttribute("data-product-id-selector") || '[name="product-id"]';
+      var owner = null;
+      try {
+        owner = form.querySelector(marker);
+      } catch (error) {
+        owner = null;
+      }
       var ownerId = owner && owner.value ? String(owner.value) : "";
       var cart = form.getAttribute("data-type") === "add-to-cart-form";
       if (ownerId) {
@@ -215,6 +222,50 @@
     return choice.ambiguous ? null : choice.form;
   }
 
+  function logAmbiguousSave(productId, reason) {
+    console.log(
+      JSON.stringify({
+        level: "info",
+        message: "saved_items_ambiguous_size",
+        productId: String(productId),
+        reason: reason,
+        at: new Date().toISOString(),
+      }),
+    );
+  }
+
+  function postCatalog(path, body, timeoutMs) {
+    function once() {
+      var controller =
+        typeof AbortController === "function" ? new AbortController() : null;
+      var timer = controller
+        ? setTimeout(function () {
+            controller.abort();
+          }, timeoutMs || 10000)
+        : null;
+      return root.fetch(path, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+        signal: controller ? controller.signal : undefined,
+      }).then(
+        function (response) {
+          if (timer) clearTimeout(timer);
+          if (!response.ok) throw new Error("catalog_http");
+          return response.json();
+        },
+        function (error) {
+          if (timer) clearTimeout(timer);
+          throw error;
+        },
+      );
+    }
+    return once().catch(function () {
+      return once();
+    });
+  }
+
   function labelRoot(block) {
     var template = block.querySelector("[data-saved-items-labels]");
     if (!template) return null;
@@ -237,6 +288,8 @@
     shouldContactProxy: shouldContactProxy,
     productForm: productForm,
     productFormChoice: productFormChoice,
+    logAmbiguousSave: logAmbiguousSave,
+    postCatalog: postCatalog,
     labelRoot: labelRoot,
   };
 

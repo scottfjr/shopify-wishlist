@@ -22,6 +22,10 @@
       "label": "Variant input selector",
       "info": "CSS selector for the product form control named id, the documented variant field."
     },
+    "product_id_selector": {
+      "label": "Product ID selector",
+      "info": "CSS selector for the product form field that identifies the product. Shopify product forms emit name=product-id."
+    },
     "page_heading": {
       "label": "Heading",
       "info": "Leave blank to use the translated default."

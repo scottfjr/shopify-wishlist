@@ -502,7 +502,12 @@ describe("saved-items UI control", () => {
     expect(stored).toContain('"amount":"22.00"');
   });
 
-  it("refuses a save when product forms cannot be told apart", () => {
+  it("AC-15 saves the product with no size when the size is not unique", () => {
+    const logs: string[] = [];
+    const originalLog = console.log;
+    console.log = (line?: unknown) => {
+      logs.push(String(line ?? ""));
+    };
     const unmarked = loadPage(`
       ${stateHtml(false)}
       <div class="shopify-section">
@@ -539,12 +544,16 @@ describe("saved-items UI control", () => {
       throw new Error("proxy should not be called");
     });
     qs(unmarked.document, "[data-saved-items-toggle]").click();
-    expect(unmarked.window.localStorage.getItem("saved_items_640264ab53e5")).toBeNull();
+    const unmarkedStored = JSON.parse(
+      unmarked.window.localStorage.getItem("saved_items_640264ab53e5") || "[]",
+    ) as Array<{ p: string; v: string | null; pr: unknown }>;
+    expect(unmarkedStored).toHaveLength(1);
+    expect(unmarkedStored[0]).toMatchObject({ p: "2", v: null, pr: null });
     expect(
       qs(unmarked.document, "[data-saved-items-toggle]").getAttribute("aria-pressed"),
-    ).toBe("false");
-    expect(qs(unmarked.document, "[data-saved-items-status]").textContent).toBe(
-      "Failed",
+    ).toBe("true");
+    expect(logs.some((line) => line.includes("saved_items_ambiguous_size"))).toBe(
+      true,
     );
 
     const conflicting = (first: string, second: string) => `
@@ -590,11 +599,51 @@ describe("saved-items UI control", () => {
         throw new Error("proxy should not be called");
       });
       qs(page.document, "[data-saved-items-toggle]").click();
-      expect(page.window.localStorage.getItem("saved_items_640264ab53e5")).toBeNull();
+      const stored = JSON.parse(
+        page.window.localStorage.getItem("saved_items_640264ab53e5") || "[]",
+      ) as Array<{ p: string; v: string | null; pr: unknown }>;
+      expect(stored).toHaveLength(1);
+      expect(stored[0]).toMatchObject({ p: "2", v: null, pr: null });
       expect(
         qs(page.document, "[data-saved-items-toggle]").getAttribute("aria-pressed"),
-      ).toBe("false");
+      ).toBe("true");
     }
+
+    const unidentified = loadPage(`
+      ${stateHtml(false)}
+      <div class="shopify-section">
+        <form data-type="add-to-cart-form">
+          <input type="hidden" name="id" value="22" />
+          <input type="hidden" name="product-id" value="2" />
+        </form>
+        <div class="shopify-block shopify-app-block">
+          <div
+            data-saved-items-block
+            data-variant-id="22"
+            data-variant-input-selector='[name="id"]'
+            data-surface="pdp"
+          >
+            <button type="button" data-saved-items-toggle aria-pressed="false">
+              <span data-saved-items-label>Save</span>
+            </button>
+            <p data-saved-items-status hidden></p>
+          </div>
+        </div>
+      </div>
+    `);
+    mockWindowFetch(unidentified.window, () => {
+      throw new Error("proxy should not be called");
+    });
+    qs(unidentified.document, "[data-saved-items-toggle]").click();
+    expect(
+      unidentified.window.localStorage.getItem("saved_items_640264ab53e5"),
+    ).toBeNull();
+    expect(
+      qs(unidentified.document, "[data-saved-items-toggle]").getAttribute(
+        "aria-pressed",
+      ),
+    ).toBe("false");
+    console.log = originalLog;
   });
 
   it("refreshes every control for a product after save and remove", async () => {
