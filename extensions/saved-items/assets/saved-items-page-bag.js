@@ -203,11 +203,20 @@
         Number(page.getAttribute("data-timeout")) || 10000,
       )
         .then(function (result) {
-          var named =
-            result.payload &&
-            String(result.payload.variant_id || result.payload.id || "") ===
-              String(variantId);
-          if (result.ok && result.answered && named) {
+          var payload = result.payload;
+          var id =
+            payload && payload.id != null && payload.id !== ""
+              ? String(payload.id)
+              : "";
+          var namedId =
+            payload && payload.variant_id != null && payload.variant_id !== ""
+              ? String(payload.variant_id)
+              : "";
+          var consistent =
+            Boolean(id || namedId) &&
+            (!id || !namedId || id === namedId) &&
+            (id || namedId) === String(variantId);
+          if (result.status === 200 && result.answered && consistent) {
             setPageStatus(page, strings.moved);
             return;
           }
