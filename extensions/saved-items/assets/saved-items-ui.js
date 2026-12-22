@@ -1,103 +1,10 @@
 (function (root) {
   var api = root.SavedItems;
-  if (!api || typeof document === "undefined") return;
+  var core = root.SavedItemsUICore;
+  if (!api || !core || typeof document === "undefined") return;
 
   var pendingByProduct = Object.create(null);
-
-  function readState() {
-    var node = document.querySelector("[data-saved-items-state]");
-    if (!node || !node.textContent) return null;
-    try {
-      return JSON.parse(node.textContent);
-    } catch (error) {
-      return null;
-    }
-  }
-
-  function ensureLiveRegion() {
-    var live = document.querySelector("[data-saved-items-live]");
-    if (live) return live;
-    live = document.createElement("div");
-    live.setAttribute("data-saved-items-live", "");
-    live.setAttribute("aria-live", "polite");
-    live.className = "saved-items-live";
-    document.body.appendChild(live);
-    return live;
-  }
-
-  function announce(message) {
-    ensureLiveRegion().textContent = message;
-  }
-
-  function interpolate(template, productId) {
-    return String(template || "").replace(/\{product\}/g, String(productId));
-  }
-
-  function currentItems(state, storage) {
-    if (state.signedIn) return state.items || [];
-    if (!state.marketKey) return [];
-    return api.idsOnly(api.readGuestList(state.marketKey, storage));
-  }
-
-  function selectedPrice(block, variantId) {
-    var node = block.querySelector("[data-saved-items-prices]");
-    if (!node || !node.textContent || !variantId) return null;
-    try {
-      var prices = JSON.parse(node.textContent);
-      return api.parsePrice(prices[String(variantId)] || prices[variantId]);
-    } catch (error) {
-      return null;
-    }
-  }
-
-  function selectedVariantId(block) {
-    return api.selectedVariantId ? api.selectedVariantId(block) : null;
-  }
-
-  function setControlState(block, saved, strings) {
-    var button = block.querySelector("[data-saved-items-toggle]");
-    var label = block.querySelector("[data-saved-items-label]");
-    if (!button || !label) return;
-    button.setAttribute("aria-pressed", saved ? "true" : "false");
-    var labels = api.labelRoot(block);
-    var chosen = labels && labels.querySelector(saved ? "[data-label-saved]" : "[data-label-save]");
-    label.textContent = chosen ? chosen.textContent : saved ? strings.saved : strings.save;
-  }
-
-  function showStatus(block, message) {
-    var status = block.querySelector("[data-saved-items-status]");
-    if (!status) return;
-    status.hidden = !message;
-    status.textContent = message || "";
-  }
-
-  function renderBlock(block, state, storage) {
-    var productId = block.getAttribute("data-product-id");
-    setControlState(
-      block,
-      api.hasProduct(currentItems(state, storage), productId),
-      state.strings || {},
-    );
-  }
-
-  function renderAll(state, storage) {
-    var blocks = document.querySelectorAll("[data-saved-items-block]");
-    for (var i = 0; i < blocks.length; i += 1) {
-      renderBlock(blocks[i], state, storage);
-    }
-  }
-
-  function postProxy(state, path, body) {
-    var base = state.proxyPath || "/apps/saved-items";
-    return fetch(base + path, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(body),
-    }).then(function (response) {
-      if (!response.ok) throw new Error("proxy_failed");
-      return response.json();
-    });
-  }
+  var boundState = null;
 
   function setPending(block, productId, pending) {
     var button = block.querySelector("[data-saved-items-toggle]");
@@ -110,22 +17,24 @@
     }
   }
 
-  var boundState = null;
+  function surfaceOf(block) {
+    return block.getAttribute("data-surface") || "pdp";
+  }
 
   function applyMergedState(items, count) {
     if (!boundState) return;
     boundState.items = items || [];
     boundState.count = count || 0;
-    renderAll(boundState, root.localStorage);
+    core.renderAll(boundState, root.localStorage);
   }
 
   function bind() {
-    var state = readState();
+    var state = core.readState();
     if (!state) return;
     boundState = state;
     var storage = root.localStorage;
     var strings = state.strings || {};
-    renderAll(state, storage);
+    core.renderAll(state, storage);
 
     document.addEventListener("change", function (event) {
       var target = event.target;
@@ -133,15 +42,16 @@
       var blocks = document.querySelectorAll("[data-saved-items-block]");
       for (var i = 0; i < blocks.length; i += 1) {
         var block = blocks[i];
+        if (block.getAttribute("data-tile") === "true") continue;
         var form = api.productForm(block);
         if (!form || (target.form !== form && !form.contains(target))) continue;
-        var chosen = selectedVariantId(block);
+        var chosen = core.selectedVariantId(block);
         if (chosen) {
           block.setAttribute("data-variant-id", chosen);
         } else {
           block.removeAttribute("data-variant-id");
         }
-        renderBlock(block, state, storage);
+        core.renderBlock(block, state, storage);
       }
     });
 
@@ -151,31 +61,37 @@
           ? event.target.closest("[data-saved-items-toggle]")
           : null;
       if (!button) return;
+      if (event.preventDefault) event.preventDefault();
+      if (event.stopPropagation) event.stopPropagation();
       var block = button.closest("[data-saved-items-block]");
       if (!block || !state.savingAvailable || !state.marketKey) return;
 
       var productId = block.getAttribute("data-product-id");
       if (!productId || pendingByProduct[productId]) {
         if (!productId) {
-          showStatus(block, strings.failed);
-          announce(strings.failed);
+          core.showStatus(block, strings.failed);
+          core.announce(strings.failed);
         }
         return;
       }
 
-      var items = currentItems(state, storage);
+      var items = core.currentItems(state, storage);
       var previousSaved = api.hasProduct(items, productId);
-      var variantId = previousSaved ? null : selectedVariantId(block);
-      if (!previousSaved && !variantId) {
+      var variantId = previousSaved ? null : core.selectedVariantId(block);
+      if (!previousSaved && !variantId && block.getAttribute("data-tile") !== "true") {
         api.logAmbiguousSave(productId, "unconfirmed_size");
       }
       var optimisticSaved = !previousSaved;
       var requestId = String(Date.now()) + ":" + String(Math.random());
+      var surface = surfaceOf(block);
+      var priceWhenSaved = previousSaved
+        ? null
+        : core.selectedPrice(block, variantId);
 
       setPending(block, productId, true);
       block.setAttribute("data-pending-request", requestId);
-      setControlState(block, optimisticSaved, strings);
-      showStatus(block, "");
+      core.setControlState(block, optimisticSaved, strings);
+      core.showStatus(block, "");
 
       function settle(fn) {
         return function () {
@@ -205,25 +121,26 @@
                 p: productId,
                 v: variantId,
                 t: new Date().toISOString(),
-                w: block.getAttribute("data-surface") || "pdp",
-                pr: selectedPrice(block, variantId),
+                w: surface,
+                pr: priceWhenSaved,
               },
               state.limit,
               storage,
             );
           }
-          renderAll(state, storage);
+          state.count = api.readGuestList(state.marketKey, storage).length;
+          core.renderAll(state, storage);
           if (guestResult.removed) {
-            var guestMessage = interpolate(strings.removedOldest, guestResult.removed.p);
-            showStatus(block, guestMessage);
-            announce(guestMessage);
+            var guestMessage = core.interpolate(strings.removedOldest, guestResult.removed.p);
+            core.showStatus(block, guestMessage);
+            core.announce(guestMessage);
           } else {
-            announce(optimisticSaved ? strings.savedAnnounce : strings.removedAnnounce);
+            core.announce(optimisticSaved ? strings.savedAnnounce : strings.removedAnnounce);
           }
         } catch (error) {
-          setControlState(block, previousSaved, strings);
-          showStatus(block, strings.failed);
-          announce(strings.failed);
+          core.setControlState(block, previousSaved, strings);
+          core.showStatus(block, strings.failed);
+          core.announce(strings.failed);
         }
         block.removeAttribute("data-pending-request");
         setPending(block, productId, false);
@@ -234,31 +151,31 @@
         marketKey: state.marketKey,
         productId: String(productId),
         variantId: variantId,
-        surface: "pdp",
-        priceWhenSaved: selectedPrice(block, variantId),
+        surface: surface,
+        priceWhenSaved: priceWhenSaved,
       };
       var path = previousSaved ? "/remove" : "/save";
-      postProxy(state, path, payload)
+      core.postProxy(state, path, payload)
         .then(
           settle(function (result) {
             state.items = result.items || [];
             state.count = result.count || 0;
             var confirmedSaved = api.hasProduct(state.items, productId);
-            renderAll(state, storage);
+            core.renderAll(state, storage);
             if (result.removed) {
-              var message = interpolate(strings.removedOldest, result.removed.p);
-              showStatus(block, message);
-              announce(message);
+              var message = core.interpolate(strings.removedOldest, result.removed.p);
+              core.showStatus(block, message);
+              core.announce(message);
             } else {
-            announce(confirmedSaved ? strings.savedAnnounce : strings.removedAnnounce);
+              core.announce(confirmedSaved ? strings.savedAnnounce : strings.removedAnnounce);
             }
           }),
         )
         .catch(
           settle(function () {
-            setControlState(block, api.confirmOrRevert(previousSaved, false), strings);
-            showStatus(block, strings.failed);
-            announce(strings.failed);
+            core.setControlState(block, api.confirmOrRevert(previousSaved, false), strings);
+            core.showStatus(block, strings.failed);
+            core.announce(strings.failed);
           }),
         );
     });
@@ -266,9 +183,9 @@
 
   root.SavedItemsUI = {
     bind: bind,
-    selectedVariantId: selectedVariantId,
-    selectedPrice: selectedPrice,
-    renderAll: renderAll,
+    selectedVariantId: core.selectedVariantId,
+    selectedPrice: core.selectedPrice,
+    renderAll: core.renderAll,
     applyMergedState: applyMergedState,
   };
 

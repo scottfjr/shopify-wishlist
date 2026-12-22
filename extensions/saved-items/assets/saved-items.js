@@ -285,15 +285,41 @@
       return Boolean(api.productForm);
     },
     function () {
-      loadScript(src.replace(/saved-items\.js/, "saved-items-ui.js"), "data-saved-items-ui");
+      loadScript(
+        src.replace(/saved-items\.js/, "saved-items-ui-core.js"),
+        "data-saved-items-ui-core",
+      );
       whenReady(
         function () {
-          return Boolean(root.SavedItemsUI);
+          return Boolean(root.SavedItemsUICore);
         },
         function () {
-          loadScript(
-            src.replace(/saved-items\.js/, "saved-items-merge.js"),
-            "data-saved-items-merge",
+          loadScript(src.replace(/saved-items\.js/, "saved-items-ui.js"), "data-saved-items-ui");
+          whenReady(
+            function () {
+              return Boolean(root.SavedItemsUI);
+            },
+            function () {
+              loadScript(
+                src.replace(/saved-items\.js/, "saved-items-merge.js"),
+                "data-saved-items-merge",
+              );
+              loadScript(
+                src.replace(/saved-items\.js/, "saved-items-tiles-config.js"),
+                "data-saved-items-tiles-config",
+              );
+              whenReady(
+                function () {
+                  return Boolean(root.SavedItemsTilesConfig);
+                },
+                function () {
+                  loadScript(
+                    src.replace(/saved-items\.js/, "saved-items-tiles.js"),
+                    "data-saved-items-tiles",
+                  );
+                },
+              );
+            },
           );
         },
       );

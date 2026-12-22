@@ -36,6 +36,12 @@ function loadPage(html: string) {
     require.resolve("../extensions/saved-items/assets/saved-items.js")
   ];
   require("../extensions/saved-items/assets/saved-items.js");
+  window.eval(
+    readFileSync(
+      join(root, "extensions/saved-items/assets/saved-items-ui-core.js"),
+      "utf8",
+    ),
+  );
   const uiSource = readFileSync(
     join(root, "extensions/saved-items/assets/saved-items-ui.js"),
     "utf8",
