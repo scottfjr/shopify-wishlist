@@ -199,11 +199,13 @@
           escapeHtml(strings.retry) +
           "</button>"
         : "") +
-      '<button type="button" data-saved-items-page-bag data-product-id="' +
-      escapeHtml(item.p) +
-      '">' +
-      escapeHtml(strings.move) +
-      "</button>" +
+      (product && !failed && !missing && !unresolved
+        ? '<button type="button" data-saved-items-page-bag data-product-id="' +
+          escapeHtml(item.p) +
+          '">' +
+          escapeHtml(strings.move) +
+          "</button>"
+        : "") +
       '<button type="button" data-saved-items-page-remove data-product-id="' +
       escapeHtml(item.p) +
       '">' +

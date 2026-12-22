@@ -43,10 +43,25 @@
     status.textContent = message || "";
   }
 
+  function resolvedProduct(productId) {
+    var detail = pageApi.state.details[productId];
+    if (!detail || detail.error || !detail.product) return null;
+    return detail.product;
+  }
+
   function confirmedVariant(entry, item) {
+    var product = item ? resolvedProduct(item.p) : null;
+    if (!product) return "";
     var select = entry.querySelector("[data-saved-items-size]");
-    if (select) return select.value ? String(select.value) : "";
-    return item && item.v ? String(item.v) : "";
+    var candidate = select
+      ? select.value
+        ? String(select.value)
+        : ""
+      : item.v
+        ? String(item.v)
+        : "";
+    if (!candidate || !catalog.findVariant(product, candidate)) return "";
+    return candidate;
   }
 
   function currentItem(state, storage, productId) {
@@ -115,10 +130,20 @@
       .then(function (response) {
         return response.json().then(
           function (payload) {
-            return { ok: response.ok, answered: true, payload: payload };
+            return {
+              status: response.status,
+              ok: response.ok,
+              answered: true,
+              payload: payload,
+            };
           },
           function () {
-            return { ok: response.ok, answered: true, payload: null };
+            return {
+              status: response.status,
+              ok: false,
+              answered: false,
+              payload: null,
+            };
           },
         );
       })
@@ -163,6 +188,7 @@
       var item = currentItem(state, root.localStorage, productId);
       var strings = labels(page);
       if (!entry || !item || pending[productId]) return;
+      if (!resolvedProduct(item.p)) return;
       var variantId = confirmedVariant(entry, item);
       if (!variantId) {
         setPageStatus(page, strings.choose);
@@ -171,15 +197,25 @@
       pending[productId] = true;
       button.disabled = true;
       setPageStatus(page, "");
-      postCart(cartRoot() + "cart/add.js", { id: variantId, quantity: 1 }, 10000)
+      postCart(
+        cartRoot() + "cart/add.js",
+        { id: variantId, quantity: 1 },
+        Number(page.getAttribute("data-timeout")) || 10000,
+      )
         .then(function (result) {
-          if (result.ok) {
+          var named =
+            result.payload &&
+            String(result.payload.variant_id || result.payload.id || "") ===
+              String(variantId);
+          if (result.ok && result.answered && named) {
             setPageStatus(page, strings.moved);
             return;
           }
-          var reason = result.answered ? refusalReason(result.payload) : "";
-          var message = messageFor(strings, reason);
-          setPageStatus(page, message);
+          var reason =
+            result.status === 422 && result.answered
+              ? refusalReason(result.payload)
+              : "";
+          setPageStatus(page, messageFor(strings, reason));
           if (reason === "soldOut") refreshEntry(page, item);
         })
         .catch(function () {
