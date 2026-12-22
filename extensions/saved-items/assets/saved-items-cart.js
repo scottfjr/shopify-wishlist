@@ -36,8 +36,30 @@
     },
     function () {
       loadScript(
-        src.replace(/saved-items-cart\.js/, "saved-items-cart-ui.js"),
-        "data-saved-items-cart-ui",
+        src.replace(/saved-items-cart\.js/, "saved-items-cart-associate.js"),
+        "data-saved-items-cart-associate",
+      );
+      whenReady(
+        function () {
+          return Boolean(root.SavedItemsCartAssociate);
+        },
+        function () {
+          loadScript(
+            src.replace(/saved-items-cart\.js/, "saved-items-cart-move.js"),
+            "data-saved-items-cart-move",
+          );
+          whenReady(
+            function () {
+              return Boolean(root.SavedItemsCartMove);
+            },
+            function () {
+              loadScript(
+                src.replace(/saved-items-cart\.js/, "saved-items-cart-ui.js"),
+                "data-saved-items-cart-ui",
+              );
+            },
+          );
+        },
       );
     },
   );

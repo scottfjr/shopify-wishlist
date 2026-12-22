@@ -1,18 +1,12 @@
 (function (root) {
   var api = root.SavedItems;
-  if (!api || typeof document === "undefined") return;
+  var assoc = root.SavedItemsCartAssociate;
+  var move = root.SavedItemsCartMove;
+  if (!api || !assoc || !move || typeof document === "undefined") return;
 
   var pending = {};
-
-  function readJson(selector) {
-    var node = document.querySelector(selector);
-    if (!node || !node.textContent) return null;
-    try {
-      return JSON.parse(node.textContent);
-    } catch (error) {
-      return null;
-    }
-  }
+  var liveLines = null;
+  var placing = false;
 
   function labels(block) {
     var template = block.querySelector("[data-saved-items-cart-labels]");
@@ -33,77 +27,21 @@
     return String(template || "").replace(/\{product\}/g, String(productId));
   }
 
-  function cartRoot() {
-    return root.Shopify && root.Shopify.routes && root.Shopify.routes.root
-      ? root.Shopify.routes.root
-      : "/";
+  function currentLines() {
+    return liveLines || assoc.readJson("[data-saved-items-cart-lines]") || [];
   }
 
-  function linePrice(line) {
-    return api.parsePrice(line && line.price);
-  }
-
-  function keyFromNode(node, selector) {
-    var attr = String(selector || "").match(/\[([^\]=\s]+)/);
-    if (attr) return String(node.getAttribute(attr[1]) || "");
-    return String(node.getAttribute("data-quantity-line-key") || "");
-  }
-
-  function uniqueKey(container, selector) {
-    var nodes;
-    try {
-      nodes = container.querySelectorAll(selector);
-    } catch (error) {
-      return "";
-    }
-    var found = "";
-    for (var i = 0; i < nodes.length; i += 1) {
-      var value = keyFromNode(nodes[i], selector);
-      if (!value) continue;
-      if (found && found !== value) return "";
-      found = value;
-    }
-    return found;
-  }
-
-  function associate(block, lines) {
-    var lineSelector = block.getAttribute("data-line-selector") || ".cart-item";
-    var keySelector =
-      block.getAttribute("data-line-key-selector") || "[data-quantity-line-key]";
-    var containers;
-    try {
-      containers = document.querySelectorAll(lineSelector);
-    } catch (error) {
-      return [];
-    }
-    var lineCount = {};
-    var byKey = {};
-    for (var i = 0; i < lines.length; i += 1) {
-      if (!lines[i] || !lines[i].key) continue;
-      var lineKey = String(lines[i].key);
-      lineCount[lineKey] = (lineCount[lineKey] || 0) + 1;
-      byKey[lineKey] = lines[i];
-    }
-    var keys = [];
-    var containerCount = {};
-    for (var c = 0; c < containers.length; c += 1) {
-      var key = uniqueKey(containers[c], keySelector);
-      keys.push(key);
-      if (key) containerCount[key] = (containerCount[key] || 0) + 1;
-    }
-    var matches = [];
-    for (var n = 0; n < containers.length; n += 1) {
-      var matchKey = keys[n];
+  function matchFor(block, container, key) {
+    var matches = assoc.associate(block, currentLines());
+    for (var i = 0; i < matches.length; i += 1) {
       if (
-        !matchKey ||
-        containerCount[matchKey] !== 1 ||
-        lineCount[matchKey] !== 1
+        matches[i].container === container &&
+        String(matches[i].line.key) === String(key)
       ) {
-        continue;
+        return matches[i];
       }
-      matches.push({ container: containers[n], line: byKey[matchKey] });
     }
-    return matches;
+    return null;
   }
 
   function setStatus(container, message) {
@@ -116,29 +54,6 @@
     }
     status.hidden = !message;
     status.textContent = message || "";
-  }
-
-  function postProxy(state, body) {
-    return fetch((state.proxyPath || "/apps/saved-items") + "/save", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(body),
-    }).then(function (response) {
-      if (!response.ok) throw new Error("proxy_failed");
-      return response.json();
-    });
-  }
-
-  function removeLine(key) {
-    return fetch(cartRoot() + "cart/change.js", {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ id: key, quantity: 0 }),
-    }).then(function (response) {
-      if (!response.ok) throw new Error("cart_remove_failed");
-      return response.json();
-    });
   }
 
   function announce(message) {
@@ -154,27 +69,64 @@
   }
 
   function placeControls(block, strings) {
-    var lines = readJson("[data-saved-items-cart-lines]") || [];
-    var matches = associate(block, lines);
+    placing = true;
+    var matches = assoc.associate(block, currentLines());
+    var keep = {};
     for (var i = 0; i < matches.length; i += 1) {
+      keep[String(matches[i].line.key)] = matches[i].container;
       var container = matches[i].container;
-      if (container.querySelector("[data-saved-items-cart-move]")) continue;
-      var button = document.createElement("button");
-      button.type = "button";
-      button.className = "saved-items-cart-move";
-      button.setAttribute("data-saved-items-cart-move", "");
+      var button = container.querySelector("[data-saved-items-cart-move]");
+      if (!button) {
+        button = document.createElement("button");
+        button.type = "button";
+        button.className = "saved-items-cart-move";
+        button.setAttribute("data-saved-items-cart-move", "");
+        container.appendChild(button);
+      }
       button.setAttribute("data-line-key", matches[i].line.key);
       button.textContent = strings.move;
-      container.appendChild(button);
     }
+    var extras = document.querySelectorAll("[data-saved-items-cart-move]");
+    for (var e = 0; e < extras.length; e += 1) {
+      var extra = extras[e];
+      var extraKey = extra.getAttribute("data-line-key");
+      if (!keep[extraKey] || keep[extraKey] !== extra.parentNode) {
+        extra.parentNode.removeChild(extra);
+      }
+    }
+    placing = false;
+  }
+
+  function refreshLines(block, strings) {
+    return move
+      .readCart()
+      .then(function (cart) {
+        liveLines = move.linesFromCart(cart);
+        placeControls(block, strings);
+      })
+      .catch(function () {
+        placeControls(block, strings);
+      });
   }
 
   function bind(block) {
-    var state = readJson("[data-saved-items-state]");
+    var state = assoc.readJson("[data-saved-items-state]");
     if (!state || !state.marketKey || !state.savingAvailable) return;
     var strings = labels(block);
     var storage = root.localStorage;
+    var currency = block.getAttribute("data-currency") || "";
     placeControls(block, strings);
+
+    if (typeof MutationObserver === "function") {
+      var timer = null;
+      new MutationObserver(function () {
+        if (placing) return;
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(function () {
+          refreshLines(block, strings);
+        }, 30);
+      }).observe(document.body, { childList: true, subtree: true });
+    }
 
     block.ownerDocument.addEventListener("click", function (event) {
       var button =
@@ -182,22 +134,19 @@
           ? event.target.closest("[data-saved-items-cart-move]")
           : null;
       if (!button) return;
+      var container = button.parentNode;
       var key = button.getAttribute("data-line-key");
-      var lines = readJson("[data-saved-items-cart-lines]") || [];
-      var line = null;
-      for (var i = 0; i < lines.length; i += 1) {
-        if (String(lines[i].key) === String(key)) line = lines[i];
-      }
-      var container = button.closest(
-        block.getAttribute("data-line-selector") || ".cart-item",
-      );
-      if (!line || !line.variantId || !line.productId || !container) return;
+      var matched = matchFor(block, container, key);
+      if (!matched || !matched.line.variantId || !matched.line.productId) return;
+      var line = matched.line;
       if (pending[key]) return;
       pending[key] = true;
       button.disabled = true;
       setStatus(container, "");
 
-      var price = linePrice(line);
+      var productId = String(line.productId || line.product_id);
+      var variantId = String(line.variantId || line.variant_id);
+      var price = move.linePrice(line, currency);
       function fail() {
         setStatus(container, strings.failed);
         announce(strings.failed);
@@ -205,14 +154,18 @@
         button.disabled = false;
       }
       function afterSave(removed) {
-        return removeLine(key).then(function () {
-          if (removed) {
-            var oldest = interpolate(strings.removedOldest, removed.p);
-            announce(oldest);
-          } else {
-            announce(strings.saved);
-          }
-          root.location.reload();
+        var again = matchFor(block, container, key);
+        if (!again) throw new Error("line_unconfirmed");
+        return move.removeLine(key).then(function () {
+          return move.readCart().then(function (cart) {
+            if (move.cartHoldsKey(cart, key)) throw new Error("line_still_present");
+            if (removed) {
+              announce(interpolate(strings.removedOldest, removed.p));
+            } else {
+              announce(strings.saved);
+            }
+            root.location.reload();
+          });
         });
       }
 
@@ -221,8 +174,8 @@
           var guest = api.addGuestItem(
             state.marketKey,
             {
-              p: String(line.productId),
-              v: String(line.variantId),
+              p: productId,
+              v: variantId,
               t: new Date().toISOString(),
               w: "bag",
               pr: price,
@@ -230,6 +183,16 @@
             state.limit,
             storage,
           );
+          if (
+            !api.isSaved(
+              api.readGuestList(state.marketKey, storage),
+              productId,
+              variantId,
+            )
+          ) {
+            fail();
+            return;
+          }
           afterSave(guest.removed).catch(fail);
         } catch (error) {
           fail();
@@ -237,14 +200,18 @@
         return;
       }
 
-      postProxy(state, {
-        marketKey: state.marketKey,
-        productId: String(line.productId),
-        variantId: String(line.variantId),
-        surface: "bag",
-        priceWhenSaved: price,
-      })
+      move
+        .postProxy(state, {
+          marketKey: state.marketKey,
+          productId: productId,
+          variantId: variantId,
+          surface: "bag",
+          priceWhenSaved: price,
+        })
         .then(function (result) {
+          if (!move.saveConfirmed(result, productId, variantId)) {
+            throw new Error("save_unconfirmed");
+          }
           return afterSave(result.removed);
         })
         .catch(fail);
@@ -257,9 +224,10 @@
   }
 
   root.SavedItemsCart = {
-    associate: associate,
+    associate: assoc.associate,
     start: start,
     bind: bind,
+    refresh: refreshLines,
   };
 
   if (document.readyState === "loading") {
