@@ -507,7 +507,8 @@ Brief #5 then added:
 
 - `saved-items-page-bag.js` — move a saved entry to the bag
 - `saved-items-cart.js` — cart block loader
-- `saved-items-cart-associate.js` — unique cart line association
+- `saved-items-cart-associate.js` — unique cart line association and
+  cart-block labels
 - `saved-items-cart-move.js` — confirmed save, cart read, and line
   removal
 - `saved-items-cart-ui.js` — cart controls, redraw reconciliation, and
@@ -545,24 +546,29 @@ from the cart data Shopify rendered into the cart block, stored as
 value is stored as `pr` null. A genuine zero stays zero.
 
 A signed-in save confirms only when the returned `items` contain the
-exact product and variant requested. A guest save confirms only when
-the local list then holds that product and variant. Immediately before
-the save and again before removal, the block reads `/cart.js` and
-requires a unique row whose key, product, and variant still match. The
-line is then removed with Ajax Cart `change.js` and quantity 0, and
+exact product and variant requested, and those values are scalar IDs.
+A guest save confirms only when the local list then holds that product
+and variant. Immediately before the save and again before removal, the
+block reads `/cart.js` and requires a unique row whose key, product,
+and variant still match. Cart keys must be non-blank strings. The line
+is then removed with Ajax Cart `change.js` and quantity 0, and
 `/cart.js` is read again. Completion is claimed only when that read is
-a well-formed cart whose lines no longer include the key. An unreadable
-verification read does not claim completion and does not repeat the
-change write. The cart page then reloads so the theme redraws the bag.
-If the save is unconfirmed, the line stays and the cart is not changed.
+a well-formed cart whose lines are identifiable and no longer include
+the key. An unreadable verification read does not claim completion and
+does not repeat the change write. If the save is confirmed but removal
+cannot be verified, the shopper sees that the item was saved and that
+removal from the bag could not be confirmed. The cart page then
+reloads so the theme redraws the bag. If the save is unconfirmed, the
+line stays and the cart is not changed.
 
-A failed `/cart.js` refresh marks the cart unknown and removes the move
-controls until a later read succeeds. Cached lines are not used after
-that failure.
+Any failed `/cart.js` read marks the cart unknown and removes the move
+controls until a later read succeeds. A response superseded by a newer
+read is discarded. Cached lines are not used after a failure.
 
 A move to the bag adds only when the catalogue product has resolved
 and contains the candidate variant. Success is an HTTP 200 whose
-identifiers, where present, consistently name the requested variant.
+supplied identifiers are scalar IDs and each match the requested
+variant.
 Specific refusal reasons come only from an answered 422. A stalled
 body, invalid JSON, network error, timeout, HTTP 202, conflicting
 identifiers, or any other status gets the general failure message, and
@@ -580,8 +586,9 @@ the variant comes from Shopify's cart data. The default line selector
 is `#main-cart-items .cart-item`, so Dawn's cart drawer does not share
 the match. After a redraw the block reads fresh cart data and places
 the controls again. Placement changes the DOM only when a control is
-missing or stale, and the observer ignores the block's own mutations,
-so a redraw does not start a loop of cart reads. The unique row, key,
+missing or stale, and the observer ignores mutations whose target or
+changed nodes sit inside the block's own controls, so a redraw causes
+one cart read. The unique row, key,
 product, and variant are rechecked from a fresh cart read immediately
 before save and before removal. A line that cannot be uniquely
 associated gets no control.
