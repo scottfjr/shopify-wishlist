@@ -113,6 +113,17 @@
             return;
           }
           view.renderContents(state);
+          if (
+            !(
+              view.tagName &&
+              String(view.tagName).toLowerCase() === "cart-notification"
+            )
+          ) {
+            var drawerHost = document.querySelector("cart-drawer");
+            if (drawerHost && drawerHost.classList) {
+              drawerHost.classList.remove("is-empty");
+            }
+          }
           return;
         }
         applyFallback(ids, payload, added);
