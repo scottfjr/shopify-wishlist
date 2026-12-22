@@ -110,9 +110,19 @@
     }
   }
 
+  var boundState = null;
+
+  function applyMergedState(items, count) {
+    if (!boundState) return;
+    boundState.items = items || [];
+    boundState.count = count || 0;
+    renderAll(boundState, root.localStorage);
+  }
+
   function bind() {
     var state = readState();
     if (!state) return;
+    boundState = state;
     var storage = root.localStorage;
     var strings = state.strings || {};
     renderAll(state, storage);
@@ -259,6 +269,7 @@
     selectedVariantId: selectedVariantId,
     selectedPrice: selectedPrice,
     renderAll: renderAll,
+    applyMergedState: applyMergedState,
   };
 
   if (document.readyState === "loading") {

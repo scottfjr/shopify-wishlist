@@ -100,6 +100,7 @@
         render(page, state, storage);
       });
     }
+    pageState.loadDetails = loadDetails;
     loadDetails(
       items.map(function (item) {
         return { p: item.p, v: item.v };
@@ -213,11 +214,36 @@
     if (page && state) render(page, state, root.localStorage);
   }
 
+  function applyMergedItems(items) {
+    var page = document.querySelector("[data-saved-items-page]");
+    var state = readJson("[data-saved-items-state]");
+    if (!page || !state) return;
+    pageState.items = sortItems(
+      (items || []).map(function (item) {
+        return {
+          p: String(item.p),
+          v: api.variantKey(item.v),
+          t: item.t,
+          pr: api.parsePrice(item.pr),
+        };
+      }),
+    );
+    render(page, state, root.localStorage);
+    if (pageState.loadDetails) {
+      pageState.loadDetails(
+        pageState.items.map(function (item) {
+          return { p: item.p, v: item.v };
+        }),
+      );
+    }
+  }
+
   root.SavedItemsPage = {
     bind: bind,
     start: start,
     state: pageState,
     refresh: refresh,
+    applyMergedItems: applyMergedItems,
   };
 
   if (document.readyState === "loading") {
