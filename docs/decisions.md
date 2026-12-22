@@ -403,3 +403,17 @@ Brief #3's embed emitted `{ p, v }` only. The saved items page needs
 brief requires that list to come from the state block with no extra
 request. The embed now also emits `t` and `pr`. Catalogue names,
 images, and live prices stay out of the state block.
+
+## D-019 — Product-page saves read the theme's current variant input
+
+Date: 22 Dec 2026
+Status: implemented
+
+Dawn marks the shopper's choice with option radios outside the product
+form, then writes the variant ID into the add-to-cart form's hidden
+`name="id"` input. Shopify wraps the save control in `.shopify-block`,
+so the control looks through that wrapper to the section and prefers
+the add-to-cart form over the installment form. Save and saved state
+read that input's current value. The Liquid `data-variant-id` is only
+a fallback when the form has no variant input. A wrong variant read
+also stores the wrong price, because `pr` is looked up by variant ID.

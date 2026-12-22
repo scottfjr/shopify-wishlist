@@ -49,6 +49,7 @@ function loadPage(html: string) {
       window as unknown as {
         SavedItemsUI: {
           selectedVariantId: (node: DomElement) => string | null;
+          renderAll: (state: unknown, storage: unknown) => void;
         };
       }
     ).SavedItemsUI,
@@ -130,35 +131,75 @@ function productPage(options: {
   const extraForm = options.extraFormVariant
     ? `<form id="other-form"><input name="id" value="${options.extraFormVariant}" /></form>`
     : "";
+  // Dawn gift-card markup: denomination radios sit outside the add-to-cart
+  // form, the selected variant lives in a hidden name="id" input, an
+  // installment form appears first, and Shopify wraps the app block.
   return `
     ${extraForm}
     <div data-saved-items-state>${JSON.stringify(state)}</div>
     <div class="shopify-section">
-      <form id="product-form">
-        <input name="id" value="22" />
-      </form>
-      <div
-        data-saved-items-block
-        data-product-id="11"
-        data-variant-id="22"
-        data-variant-input-selector='[name="id"]'
-        data-surface="pdp"
-      >
-        <button type="button" data-saved-items-toggle aria-pressed="false">
-          <span data-saved-items-label>${labels.save}</span>
-        </button>
-        <p data-saved-items-status hidden></p>
-        ${
-          options.prices ??
-          `<script type="application/json" data-saved-items-prices>
+      <product-info>
+        <form id="product-form-installment-template" class="installment">
+          <input type="hidden" name="id" value="22" />
+        </form>
+        <variant-selects>
+          <fieldset>
+            <input
+              type="radio"
+              id="denomination-10"
+              name="Denominations-1"
+              value="$10"
+              form="product-form"
+              checked
+            />
+            <label for="denomination-10">$10</label>
+            <input
+              type="radio"
+              id="denomination-50"
+              name="Denominations-1"
+              value="$50"
+              form="product-form"
+            />
+            <label for="denomination-50">$50</label>
+          </fieldset>
+        </variant-selects>
+        <form
+          method="post"
+          action="/cart/add"
+          id="product-form"
+          data-type="add-to-cart-form"
+        >
+          <input type="hidden" name="id" value="22" class="product-variant-id" />
+          <input
+            type="checkbox"
+            name="properties[__shopify_send_gift_card_to_recipient]"
+          />
+        </form>
+        <div class="shopify-block shopify-app-block">
+          <div
+            data-saved-items-block
+            data-product-id="11"
+            data-variant-id="22"
+            data-variant-input-selector='[name="id"]'
+            data-surface="pdp"
+          >
+            <button type="button" data-saved-items-toggle aria-pressed="false">
+              <span data-saved-items-label>${labels.save}</span>
+            </button>
+            <p data-saved-items-status hidden></p>
+            ${
+              options.prices ??
+              `<script type="application/json" data-saved-items-prices>
           {"22":{"amount":"19.99","currency":"GBP"},"33":{"amount":"21.50","currency":"GBP"}}
         </script>`
-        }
-        <template data-saved-items-labels>
-          <span data-label-save>${labels.save}</span>
-          <span data-label-saved>${labels.saved}</span>
-        </template>
-      </div>
+            }
+            <template data-saved-items-labels>
+              <span data-label-save>${labels.save}</span>
+              <span data-label-saved>${labels.saved}</span>
+            </template>
+          </div>
+        </div>
+      </product-info>
     </div>
   `;
 }
@@ -204,6 +245,21 @@ describe("saved-items UI control", () => {
     input.dispatchEvent(new window.Event("change", { bubbles: true }));
   }
 
+  function selectGiftCardDenomination(
+    window: Window,
+    document: Window["document"],
+    variantId: string,
+  ) {
+    const radio = qs(document, "#denomination-50") as DomElement & {
+      checked?: boolean;
+    };
+    radio.checked = true;
+    radio.dispatchEvent(new window.Event("change", { bubbles: true }));
+    // Dawn writes the chosen variant into the add-to-cart input after the
+    // radio change, then announces it with a change event.
+    changeInput(window, qs(document, "#product-form [name='id']"), variantId);
+  }
+
   function qs(document: Window["document"], selector: string): DomElement {
     const node = document.querySelector(selector);
     expect(node).toBeTruthy();
@@ -246,7 +302,7 @@ describe("saved-items UI control", () => {
     );
     const block = qs(document, "[data-saved-items-block]");
     changeInput(window, qs(document, "#other-form [name='id']"), "99");
-    expect(block.getAttribute("data-variant-touched")).toBeNull();
+    expect(ui.selectedVariantId(block)).toBe("22");
 
     changeInput(window, qs(document, "#product-form [name='id']"), "");
     expect(
@@ -255,6 +311,85 @@ describe("saved-items UI control", () => {
       )?.id,
     ).toBe("product-form");
     expect(ui.selectedVariantId(block)).toBeNull();
+  });
+
+  it("saves the selected gift-card denomination and its rendered price", async () => {
+    const prices = `<script type="application/json" data-saved-items-prices>
+      {"22":{"amount":"10.0","currency":"GBP"},"33":{"amount":"50.0","currency":"GBP"}}
+    </script>`;
+
+    const guest = loadPage(
+      productPage({
+        signedIn: false,
+        items: [{ p: "11", v: "22" }],
+        prices,
+      }),
+    );
+    mockWindowFetch(guest.window, () => {
+      throw new Error("proxy should not be called");
+    });
+    guest.window.localStorage.setItem(
+      "saved_items_640264ab53e5",
+      JSON.stringify([
+        {
+          p: "11",
+          v: "22",
+          t: "2026-12-22T09:00:00.000Z",
+          i: null,
+          s: "storefront",
+          w: "pdp",
+          pr: { amount: "10.0", currency: "GBP" },
+        },
+      ]),
+    );
+    guest.ui.renderAll(
+      JSON.parse(
+        guest.document.querySelector("[data-saved-items-state]")?.textContent ||
+          "{}",
+      ),
+      guest.window.localStorage,
+    );
+    expect(
+      qs(guest.document, "[data-saved-items-toggle]").getAttribute("aria-pressed"),
+    ).toBe("true");
+    const guestInput = qs(guest.document, "#product-form [name='id']");
+    guestInput.value = "33";
+    expect(
+      guest.ui.selectedVariantId(qs(guest.document, "[data-saved-items-block]")),
+    ).toBe("33");
+    guestInput.value = "22";
+    selectGiftCardDenomination(guest.window, guest.document, "33");
+    expect(guest.ui.selectedVariantId(qs(guest.document, "[data-saved-items-block]"))).toBe(
+      "33",
+    );
+    expect(
+      qs(guest.document, "[data-saved-items-toggle]").getAttribute("aria-pressed"),
+    ).toBe("false");
+    qs(guest.document, "[data-saved-items-toggle]").click();
+    const stored = JSON.parse(
+      guest.window.localStorage.getItem("saved_items_640264ab53e5") || "[]",
+    ) as Array<{ v: string; pr: { amount: string; currency: string } }>;
+    expect(stored).toHaveLength(1);
+    expect(stored[0]).toMatchObject({
+      v: "33",
+      pr: { amount: "50.0", currency: "GBP" },
+    });
+
+    const signedIn = loadPage(
+      productPage({ signedIn: true, items: [], prices }),
+    );
+    mockWindowFetch(signedIn.window, () => ({
+      items: [{ p: "11", v: "33" }],
+      count: 1,
+      removed: null,
+    }));
+    selectGiftCardDenomination(signedIn.window, signedIn.document, "33");
+    qs(signedIn.document, "[data-saved-items-toggle]").click();
+    await vi.waitFor(() => expect(fetches).toHaveLength(1));
+    expect(JSON.parse(fetches[0]!.body)).toMatchObject({
+      variantId: "33",
+      priceWhenSaved: { amount: "50.0", currency: "GBP" },
+    });
   });
 
   it("AC-11 keeps theme-editor labels through initialization and toggling", () => {

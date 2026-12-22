@@ -171,13 +171,29 @@
 
   function productForm(block) {
     if (!block || !block.closest) return null;
-    var form = block.closest("form");
-    if (form) return form;
+    var nested = block.closest("form");
+    if (nested) return nested;
+    var selector =
+      block.getAttribute("data-variant-input-selector") || '[name="id"]';
+    // App blocks sit in .shopify-block, which does not contain the product form.
     var scope =
       block.closest(
-        ".shopify-section, .shopify-block, product-info, .product, [data-section-id]",
+        ".shopify-section, product-info, .product, [data-section-id]",
       ) || block.parentElement;
-    return scope && scope.querySelector ? scope.querySelector("form") : null;
+    if (!scope || !scope.querySelectorAll) return null;
+    var preferred = scope.querySelector('form[data-type="add-to-cart-form"]');
+    if (preferred && preferred.querySelector(selector)) return preferred;
+    var forms = scope.querySelectorAll("form");
+    var installment = null;
+    for (var i = 0; i < forms.length; i += 1) {
+      if (!forms[i].querySelector(selector)) continue;
+      if (String(forms[i].id || "").indexOf("installment") !== -1) {
+        installment = installment || forms[i];
+        continue;
+      }
+      return forms[i];
+    }
+    return installment;
   }
 
   function labelRoot(block) {

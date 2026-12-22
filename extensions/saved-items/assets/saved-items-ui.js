@@ -54,9 +54,10 @@
     var selector = block.getAttribute("data-variant-input-selector") || '[name="id"]';
     var form = api.productForm(block);
     var input = form ? form.querySelector(selector) : null;
-    if (input && "value" in input && input.value) {
-      var fromForm = String(input.value);
-      if (block.getAttribute("data-variant-touched") === "true") return fromForm;
+    // The theme writes the shopper's choice into this input. Read it on every
+    // save and saved-state check, including before any change event.
+    if (input && "value" in input) {
+      return input.value ? String(input.value) : null;
     }
     var rendered = block.getAttribute("data-variant-id");
     return rendered ? String(rendered) : null;
@@ -149,12 +150,17 @@
         var form = api.productForm(block);
         var selector =
           block.getAttribute("data-variant-input-selector") || '[name="id"]';
-        if (!form || !form.contains(target) || !target.matches(selector)) {
+        var input = form ? form.querySelector(selector) : null;
+        // Dawn radios sit outside the form and point at it with form=.
+        if (
+          !form ||
+          !input ||
+          (target !== input && target.form !== form && !form.contains(target))
+        ) {
           continue;
         }
-        block.setAttribute("data-variant-touched", "true");
-        if (target.value) {
-          block.setAttribute("data-variant-id", String(target.value));
+        if (input.value) {
+          block.setAttribute("data-variant-id", String(input.value));
         } else {
           block.removeAttribute("data-variant-id");
         }
