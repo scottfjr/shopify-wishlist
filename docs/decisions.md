@@ -506,6 +506,8 @@ pull the split files in order.
 Brief #5 then added:
 
 - `saved-items-page-bag.js` — move a saved entry to the bag
+- `saved-items-page-bag-refresh.js` — re-render the theme cart sections
+  after a confirmed move to the bag
 - `saved-items-cart.js` — cart block loader
 - `saved-items-cart-associate.js` — unique cart line association and
   cart-block labels
@@ -577,6 +579,20 @@ identifiers, or any other status gets the general failure message, and
 the add is not retried. A sold-out refusal on move-to-bag refreshes
 that entry's catalogue data.
 
+When the resolved catalogue variant has `availableForSale` false, the
+move does not call the cart. The shopper sees the sold-out message and
+the entry stays saved. The page already uses that flag for its
+out-of-stock label. The 422 path still covers a size that sells out
+after the catalogue read.
+
+The live add of Fixture Hoodie M could not be replayed here: the
+development storefront returns the password page, and this session did
+not sign in. What is known is that the saved page showed that size as
+out of stock and the move still reported success, after which the cart
+held hoodie M. The add therefore named the displayed variant, and
+Shopify accepted a cart write that the storefront availability display
+refused. The response body was not captured.
+
 ## D-025 — Cart line association uses the line key
 
 Date: 22 Dec 2026
@@ -594,4 +610,29 @@ one cart read. The unique row, key,
 product, and variant are rechecked from a fresh cart read immediately
 before save and before removal. A line that cannot be uniquely
 associated gets no control.
+
+## D-026 — Live bag UI, sold-out moves, and Dawn cart keys
+
+Date: 22 Dec 2026
+Status: implemented
+
+A confirmed move to the bag re-renders the configured cart sections
+through the Section Rendering API. The default IDs are Dawn's
+`cart-drawer` and `cart-icon-bubble`. The add is not bundled with that
+request, because a bad sections parameter can return HTTP 400 after the
+cart has already changed. If the refresh fails, the add stays
+successful and is not retried.
+
+The live cart page could not be fetched here, because the storefront
+is password-protected. Public Dawn markup was used instead. Dawn cart
+lines are `tr.cart-item` rows. Dawn 15.5 and later write the line key
+on `[data-quantity-line-key]`. Dawn 15.4 and earlier write the variant
+id on the quantity input and the line key on the remove link
+`url_to_remove`. The earlier fixtures used `div.cart-item` and only the
+quantity-input attribute, so they never covered that table row or the
+remove-link key. The default key selector now matches either marker.
+When the configured marker is absent, the block reads a unique
+cart-change link inside the same line. The control is mounted in the
+row's quantity cell. A line that still has no unique key gets no
+control.
 

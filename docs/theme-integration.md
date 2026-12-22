@@ -32,8 +32,26 @@ it can uniquely associate. Association uses two block settings:
   to the intended cart. Dawn's cart page wraps each bag line in
   `.cart-item` inside `#main-cart-items`. The cart drawer uses the same
   class, so a document-wide `.cart-item` selector can match both.
-- Cart line key selector, default `[data-quantity-line-key]`. Dawn
-  writes the cart line key on the quantity input.
+- Cart line key selector, default
+  `[data-quantity-line-key], a[href*='/cart/change']`. Dawn 15.5 and
+  later write the cart line key on the quantity input. Dawn 15.4 and
+  earlier write that key only on the remove link, as the `id` query
+  value of `url_to_remove`. The control reads the key from the matched
+  marker. If the configured marker is absent from a line, the block
+  reads a unique cart-change remove link inside that same line. A line
+  with no unique key still gets no control.
+
+The move control is placed inside the line. On Dawn the line is a
+table row, so the control goes in that row's quantity cell.
+
+## Saved items page bag refresh
+
+After a confirmed move to the bag, the saved items page re-renders the
+theme cart sections named in the **Cart section IDs** setting, default
+`cart-drawer,cart-icon-bubble`. Those are Dawn's drawer and header
+count. A theme that uses the cart notification instead can name
+`cart-notification-product,cart-notification-button,cart-icon-bubble`.
+The add itself is not repeated if that refresh fails.
 
 The control looks only inside its own line container. The line's
 variant, product, and price come from the cart data Shopify rendered
