@@ -195,8 +195,13 @@
         return;
       }
       var chosen = catalog.findVariant(resolvedProduct(item.p), variantId);
-      if (chosen && chosen.availableForSale === false) {
-        setPageStatus(page, strings.soldOut);
+      if (!chosen || chosen.availableForSale !== true) {
+        setPageStatus(
+          page,
+          chosen && chosen.availableForSale === false
+            ? strings.soldOut
+            : strings.failed,
+        );
         return;
       }
       pending[productId] = true;
@@ -231,7 +236,7 @@
           if (result.status === 200 && result.answered && consistent) {
             setPageStatus(page, strings.moved);
             if (root.SavedItemsPageBagRefresh) {
-              root.SavedItemsPageBagRefresh.refresh(page);
+              root.SavedItemsPageBagRefresh.refresh(page, payload);
             }
             return;
           }
