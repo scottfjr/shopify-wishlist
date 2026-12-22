@@ -476,3 +476,29 @@ Disagreement between those controls is unknown. A selector error during
 form or product resolution is unknown before a nested or unmarked form
 is accepted. The enclosing form is used only when its owner field is
 absent or matches the block's product.
+
+## D-021 — App-block JavaScript is split for working headroom
+
+Date: 22 Dec 2026
+Status: implemented for Brief #5
+
+Brief #4 left three assets within about 200 B of the 10,000 B ceiling.
+Before any bag code, the existing scripts were split with no behaviour
+change. Each file stays strictly under 10,000 B.
+
+Layout:
+
+- `saved-items.js` — guest list, price parse, catalogue POST, and the
+  loader for the form and product-page UI assets
+- `saved-items-form.js` — product-form association and the selected
+  variant read
+- `saved-items-ui.js` — product-page save and remove controls
+- `saved-items-catalog.js` — Storefront catalogue reads
+- `saved-items-page.js` — saved items page loader
+- `saved-items-page-options.js` — size and colour option helpers
+- `saved-items-page-render.js` — saved items page markup
+- `saved-items-page-ui.js` — saved items page size, remove, and retry
+
+The product-page and embed blocks still load `saved-items.js`. The
+saved items page block still loads `saved-items-page.js`. Those loaders
+pull the split files in order.

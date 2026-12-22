@@ -51,36 +51,7 @@
   }
 
   function selectedVariantId(block) {
-    var choice = api.productFormChoice(block);
-    if (choice.ambiguous || !choice.form) return null;
-    var nodes;
-    try {
-      nodes = choice.form.querySelectorAll(
-        block.getAttribute("data-variant-input-selector") || '[name="id"]',
-      );
-    } catch (error) {
-      return null;
-    }
-    var found = "";
-    for (var i = 0; i < nodes.length; i += 1) {
-      var node = nodes[i];
-      var values = [];
-      if (node.tagName === "SELECT" && node.multiple) {
-        for (var j = 0; j < node.options.length; j += 1) {
-          if (node.options[j].selected) values.push(String(node.options[j].value || ""));
-        }
-      } else if (node.type !== "radio" && node.type !== "checkbox") {
-        values.push(node.value ? String(node.value) : "");
-      } else if (node.checked) {
-        values.push(node.value ? String(node.value) : "");
-      }
-      for (var k = 0; k < values.length; k += 1) {
-        if (!values[k]) continue;
-        if (found && found !== values[k]) return null;
-        found = values[k];
-      }
-    }
-    return found || null;
+    return api.selectedVariantId ? api.selectedVariantId(block) : null;
   }
 
   function setControlState(block, saved, strings) {
