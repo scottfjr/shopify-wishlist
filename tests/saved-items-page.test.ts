@@ -127,6 +127,7 @@ function loadPage(html: string) {
   ];
   require("../extensions/saved-items/assets/saved-items.js");
   window.eval(readAsset("saved-items-catalog.js"));
+  window.eval(readAsset("saved-items-page-options.js"));
   window.eval(readAsset("saved-items-page-render.js"));
   return window;
 }

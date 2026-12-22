@@ -38,6 +38,20 @@
     return value == null || value === "" ? null : String(value);
   }
 
+  function scalarId(value) {
+    if (typeof value === "number") {
+      if (!isFinite(value) || Math.floor(value) !== value || value < 1) return null;
+      return String(value);
+    }
+    if (typeof value === "string" && /^[1-9][0-9]*$/.test(value)) return value;
+    return null;
+  }
+
+  function cartKey(value) {
+    if (typeof value !== "string" || !/\S/.test(value)) return null;
+    return value;
+  }
+
   function parsePrice(value) {
     if (!value || typeof value !== "object") return null;
     var amount =
@@ -169,84 +183,6 @@
     return Boolean(signedIn);
   }
 
-  function ownerId(form, block) {
-    try {
-      var owner = form.querySelector(
-        block.getAttribute("data-product-id-selector") || '[name="product-id"]',
-      );
-      return owner && owner.value ? String(owner.value) : "";
-    } catch (error) {
-      return null;
-    }
-  }
-
-  function productFormChoice(block) {
-    if (!block || !block.closest) return { form: null, ambiguous: false };
-    var productId = String(block.getAttribute("data-product-id") || "");
-    var nested = block.closest("form");
-    if (nested) {
-      var nestedOwner = ownerId(nested, block);
-      if (nestedOwner === null) return { form: null, ambiguous: true };
-      if (!nestedOwner || nestedOwner === productId) {
-        return { form: nested, ambiguous: false };
-      }
-    }
-    var selector =
-      block.getAttribute("data-variant-input-selector") || '[name="id"]';
-    var scope =
-      block.closest("product-info") ||
-      block.closest(".shopify-section, .product, [data-section-id]") ||
-      block.parentElement;
-    if (!scope || !scope.querySelectorAll) return { form: null, ambiguous: false };
-    var forms = scope.querySelectorAll("form");
-    var matched = [];
-    var matchedCart = [];
-    var plain = [];
-    var plainCart = [];
-    for (var i = 0; i < forms.length; i += 1) {
-      var form = forms[i];
-      try {
-        if (!form.querySelector(selector)) continue;
-      } catch (error) {
-        return { form: null, ambiguous: true };
-      }
-      var id = ownerId(form, block);
-      if (id === null) return { form: null, ambiguous: true };
-      var cart = form.getAttribute("data-type") === "add-to-cart-form";
-      if (id) {
-        if (id !== productId) continue;
-        matched.push(form);
-        if (cart) matchedCart.push(form);
-      } else {
-        plain.push(form);
-        if (cart) plainCart.push(form);
-      }
-    }
-    if (matched.length === 1) return { form: matched[0], ambiguous: false };
-    if (matchedCart.length === 1) return { form: matchedCart[0], ambiguous: false };
-    if (matched.length > 1) return { form: null, ambiguous: true };
-    if (plainCart.length === 1) return { form: plainCart[0], ambiguous: false };
-    if (plain.length === 1) return { form: plain[0], ambiguous: false };
-    return { form: null, ambiguous: plain.length > 1 };
-  }
-
-  function productForm(block) {
-    var choice = productFormChoice(block);
-    return choice.ambiguous ? null : choice.form;
-  }
-
-  function logAmbiguousSave(productId, reason) {
-    console.log(
-      JSON.stringify({
-        level: "info",
-        message: "saved_items_ambiguous_size",
-        productId: String(productId),
-        reason: reason,
-        at: new Date().toISOString(),
-      }),
-    );
-  }
-
   function postCatalog(path, body, timeoutMs) {
     var controller =
       typeof AbortController === "function" ? new AbortController() : null;
@@ -300,21 +236,39 @@
     idsOnly: idsOnly,
     isSaved: isSaved,
     variantKey: variantKey,
+    scalarId: scalarId,
+    cartKey: cartKey,
     confirmOrRevert: confirmOrRevert,
     shouldContactProxy: shouldContactProxy,
-    productForm: productForm,
-    productFormChoice: productFormChoice,
-    logAmbiguousSave: logAmbiguousSave,
     postCatalog: postCatalog,
     labelRoot: labelRoot,
   };
 
   if (typeof module === "object" && module.exports) {
+    require("./saved-items-form.js").attach(api);
     module.exports = api;
   }
   root.SavedItems = api;
 
   if (typeof document === "undefined") return;
+
+  function loadScript(src, attr) {
+    if (document.querySelector("script[" + attr + "]")) return;
+    var script = document.createElement("script");
+    script.src = src;
+    script.setAttribute(attr, "");
+    document.head.appendChild(script);
+  }
+
+  function whenReady(test, done) {
+    if (test()) {
+      done();
+      return;
+    }
+    setTimeout(function () {
+      whenReady(test, done);
+    }, 20);
+  }
 
   var current = document.currentScript;
   var src = current && current.src;
@@ -322,9 +276,16 @@
     var tagged = document.querySelector('script[src*="saved-items.js"]');
     src = tagged && tagged.src;
   }
-  if (!src || document.querySelector("script[data-saved-items-ui]")) return;
-  var ui = document.createElement("script");
-  ui.src = src.replace(/saved-items\.js/, "saved-items-ui.js");
-  ui.setAttribute("data-saved-items-ui", "");
-  document.head.appendChild(ui);
+  if (!src) return;
+  if (!api.productForm) {
+    loadScript(src.replace(/saved-items\.js/, "saved-items-form.js"), "data-saved-items-form");
+  }
+  whenReady(
+    function () {
+      return Boolean(api.productForm);
+    },
+    function () {
+      loadScript(src.replace(/saved-items\.js/, "saved-items-ui.js"), "data-saved-items-ui");
+    },
+  );
 })(typeof window !== "undefined" ? window : global);

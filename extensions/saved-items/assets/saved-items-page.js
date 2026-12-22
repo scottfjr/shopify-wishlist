@@ -45,17 +45,56 @@
         },
         function () {
           loadScript(
-            src.replace(/saved-items-page\.js/, "saved-items-page-render.js"),
-            "data-saved-items-page-render",
+            src.replace(/saved-items-page\.js/, "saved-items-page-options.js"),
+            "data-saved-items-page-options",
           );
           whenReady(
             function () {
-              return Boolean(root.SavedItemsPageRender);
+              return Boolean(root.SavedItemsPageOptions);
             },
             function () {
               loadScript(
-                src.replace(/saved-items-page\.js/, "saved-items-page-ui.js"),
-                "data-saved-items-page-ui",
+                src.replace(/saved-items-page\.js/, "saved-items-page-render.js"),
+                "data-saved-items-page-render",
+              );
+              whenReady(
+                function () {
+                  return Boolean(root.SavedItemsPageRender);
+                },
+                function () {
+                  loadScript(
+                    src.replace(/saved-items-page\.js/, "saved-items-page-ui.js"),
+                    "data-saved-items-page-ui",
+                  );
+                  whenReady(
+                    function () {
+                      return Boolean(root.SavedItemsPage);
+                    },
+                    function () {
+                      loadScript(
+                        src.replace(
+                          /saved-items-page\.js/,
+                          "saved-items-page-bag-refresh.js",
+                        ),
+                        "data-saved-items-page-bag-refresh",
+                      );
+                      whenReady(
+                        function () {
+                          return Boolean(root.SavedItemsPageBagRefresh);
+                        },
+                        function () {
+                          loadScript(
+                            src.replace(
+                              /saved-items-page\.js/,
+                              "saved-items-page-bag.js",
+                            ),
+                            "data-saved-items-page-bag",
+                          );
+                        },
+                      );
+                    },
+                  );
+                },
               );
             },
           );

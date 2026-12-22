@@ -191,6 +191,51 @@ describe("AC-8 proxy writes act only for the signed customer", () => {
       removed: null,
     });
   });
+
+  it("records a bag save on the existing save route", async () => {
+    addItemMock.mockResolvedValue({
+      list: [
+        {
+          p: "111",
+          v: "222",
+          t: "2026-12-22T12:00:00.000Z",
+          i: null,
+          s: "storefront",
+          w: "bag",
+          pr: { amount: "20.00", currency: "GBP" },
+        },
+      ],
+      removed: null,
+    });
+    const query = signedQuery({ logged_in_customer_id: "42" });
+    const request = new Request(
+      `https://app.example/apps/saved-items/save?${query}`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          marketKey: "acb9f40e6001",
+          productId: "111",
+          variantId: "222",
+          surface: "bag",
+          priceWhenSaved: { amount: "20.00", currency: "GBP" },
+        }),
+      },
+    );
+    const response = await handleSaveRequest(request, SECRET, getAdmin, NOW);
+    expect(response.status).toBe(200);
+    expect(addItemMock).toHaveBeenCalledWith(
+      expect.anything(),
+      "42",
+      "acb9f40e6001",
+      expect.objectContaining({
+        p: "111",
+        v: "222",
+        w: "bag",
+        pr: { amount: "20.00", currency: "GBP" },
+      }),
+    );
+  });
 });
 
 describe("AC-9 save failure is returned as unavailable", () => {

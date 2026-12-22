@@ -23,6 +23,10 @@
   if label_size == blank
     assign label_size = "saved_page_size" | t
   endif
+  assign label_move = block.settings.label_move_to_bag
+  if label_move == blank
+    assign label_move = "saved_page_move_to_bag" | t
+  endif
   assign empty_text = block.settings.empty_text
   if empty_text == blank
     assign empty_text = "saved_page_empty" | t
@@ -30,6 +34,10 @@
   assign empty_cta = block.settings.empty_cta
   if empty_cta == blank
     assign empty_cta = "saved_page_empty_cta" | t
+  endif
+  assign cart_sections = block.settings.cart_sections
+  if cart_sections == blank
+    assign cart_sections = "cart-drawer,cart-icon-bubble"
   endif
 -%}
 <section
@@ -40,6 +48,7 @@
   data-storefront-path="/api/2026-07/graphql.json"
   data-unavailable-items="{{ unavailable_items }}"
   data-empty-link="{{ empty_link | escape }}"
+  data-cart-sections="{{ cart_sections | escape }}"
 >
   <h1 class="saved-items-page__heading">{{ heading }}</h1>
   {%- if market_key == blank -%}
@@ -63,6 +72,13 @@
     <span data-label-colour>{{ "saved_page_colour" | t }}</span>
     <span data-label-failed-write>{{ "save_item_failed" | t }}</span>
     <span data-label-retry>{{ "saved_page_retry" | t }}</span>
+    <span data-label-move>{{ label_move }}</span>
+    <span data-label-choose-size>{{ "saved_page_choose_size" | t }}</span>
+    <span data-label-moved>{{ "saved_page_moved_to_bag" | t }}</span>
+    <span data-label-sold-out>{{ "bag_sold_out" | t }}</span>
+    <span data-label-max>{{ "bag_max_quantity" | t }}</span>
+    <span data-label-full>{{ "bag_full" | t }}</span>
+    <span data-label-bag-failed>{{ "bag_failed" | t }}</span>
   </template>
 </section>
 
@@ -96,6 +112,12 @@
     },
     {
       "type": "text",
+      "id": "label_move_to_bag",
+      "label": "t:settings.page_move_to_bag.label",
+      "info": "t:settings.label_save.info"
+    },
+    {
+      "type": "text",
       "id": "empty_text",
       "label": "t:settings.page_empty.label",
       "info": "t:settings.label_save.info"
@@ -111,6 +133,13 @@
       "id": "empty_link",
       "label": "t:settings.page_empty_link.label",
       "info": "t:settings.page_empty_link.info"
+    },
+    {
+      "type": "text",
+      "id": "cart_sections",
+      "label": "t:settings.page_cart_sections.label",
+      "default": "cart-drawer,cart-icon-bubble",
+      "info": "t:settings.page_cart_sections.info"
     }
   ]
 }

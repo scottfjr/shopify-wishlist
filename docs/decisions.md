@@ -476,3 +476,173 @@ Disagreement between those controls is unknown. A selector error during
 form or product resolution is unknown before a nested or unmarked form
 is accepted. The enclosing form is used only when its owner field is
 absent or matches the block's product.
+
+## D-021 — App-block JavaScript is split for working headroom
+
+Date: 22 Dec 2026
+Status: implemented for Brief #5
+
+Brief #4 left three assets within about 200 B of the 10,000 B ceiling.
+Before any bag code, the existing scripts were split with no behaviour
+change. Each file stays strictly under 10,000 B.
+
+Layout:
+
+- `saved-items.js` — guest list, price parse, catalogue POST, and the
+  loader for the form and product-page UI assets
+- `saved-items-form.js` — product-form association and the selected
+  variant read
+- `saved-items-ui.js` — product-page save and remove controls
+- `saved-items-catalog.js` — Storefront catalogue reads
+- `saved-items-page.js` — saved items page loader
+- `saved-items-page-options.js` — size and colour option helpers
+- `saved-items-page-render.js` — saved items page markup
+- `saved-items-page-ui.js` — saved items page size, remove, and retry
+
+The product-page and embed blocks still load `saved-items.js`. The
+saved items page block still loads `saved-items-page.js`. Those loaders
+pull the split files in order.
+
+Brief #5 then added:
+
+- `saved-items-page-bag.js` — move a saved entry to the bag
+- `saved-items-page-bag-refresh.js` — re-render the theme cart sections
+  after a confirmed move to the bag
+- `saved-items-cart.js` — cart block loader
+- `saved-items-cart-associate.js` — unique cart line association and
+  cart-block labels
+- `saved-items-cart-move.js` — confirmed save, cart read, and line
+  removal
+- `saved-items-cart-ui.js` — cart controls, redraw reconciliation, and
+  the move action
+
+## D-022 — A bag move adds quantity 1
+
+Date: 22 Dec 2026
+Status: recorded for Brief #5
+
+FR-BAG-01's "move a saved item to the bag in one action" is one unit of
+the confirmed variant. The requirements give no quantity choice on a
+move.
+
+## D-023 — Move-to-bag event transport is Brief #10
+
+Date: 22 Dec 2026
+Status: recorded for Brief #5
+
+Design note section 8 makes events server-side, and a move to the bag
+is its own event. The endpoint map has no route for it, and this piece
+adds none. A bag move in either direction is never reported as a
+removal. The bag-to-saved direction uses the ordinary save path, so its
+save event is the ordinary one, with `w` = `bag`.
+
+## D-024 — Bag line price and cart refresh
+
+Date: 22 Dec 2026
+Status: implemented
+
+Price-when-saved on a bag-to-saved move is the line's `final_price`
+from the cart data Shopify rendered into the cart block, stored as
+`{ amount, currency }`. Liquid keeps that value only when the raw
+`final_price` round-trips as the same number. A missing or malformed
+value is stored as `pr` null. A genuine zero stays zero.
+
+A signed-in save confirms only when the returned `items` contain the
+exact product and variant requested, and those values are scalar IDs.
+A guest save confirms only when the local list then holds that product
+and variant. Immediately before the save and again before removal, the
+block reads `/cart.js` and requires a unique row whose key, product,
+and variant still match. Cart keys must be strings with at least one
+non-whitespace character. The line
+is then removed with Ajax Cart `change.js` and quantity 0, and
+`/cart.js` is read again. Completion is claimed only when that read is
+a well-formed cart whose lines are identifiable and no longer include
+the key. An unreadable verification read does not claim completion and
+does not repeat the change write. If the save is confirmed but removal
+cannot be verified, the shopper sees that the item was saved and that
+removal from the bag could not be confirmed. The cart page then
+reloads so the theme redraws the bag. If the save is unconfirmed, the
+line stays and the cart is not changed.
+
+Any failed `/cart.js` read marks the cart unknown and removes the move
+controls until a later read succeeds. A response superseded by a newer
+read is discarded. Cached lines are not used after a failure.
+
+A move to the bag adds only when the catalogue product has resolved
+and contains the candidate variant. Success is an HTTP 200 whose
+supplied identifiers are scalar IDs and each match the requested
+variant. A supplied `product_id` must also be a scalar matching the
+saved product. A response that omits `product_id` remains acceptable.
+Specific refusal reasons come only from an answered 422. A stalled
+body, invalid JSON, network error, timeout, HTTP 202, conflicting
+identifiers, or any other status gets the general failure message, and
+the add is not retried. A sold-out refusal on move-to-bag refreshes
+that entry's catalogue data.
+
+A move to the bag proceeds only when the resolved catalogue variant
+has `availableForSale` true. Explicit false shows the sold-out message
+and does not call the cart. Missing or null availability is unknown: no
+write, and the general failure message, not a guessed sold-out reason.
+The 422 path still covers a size that sells out after the catalogue
+read.
+
+The live add of Fixture Hoodie M could not be replayed here: the
+development storefront returns the password page, and this session did
+not sign in. What is known is that the saved page showed that size as
+out of stock and the move still reported success, after which the cart
+held hoodie M. The add therefore named the displayed variant, and
+Shopify accepted a cart write that the storefront availability display
+refused. The response body was not captured.
+
+## D-025 — Cart line association uses the line key
+
+Date: 22 Dec 2026
+Status: implemented
+
+The cart block follows the Brief #4 association rule: markers are
+configuration, the control is scoped to the line's own container, and
+the variant comes from Shopify's cart data. The default line selector
+is `#main-cart-items .cart-item`, so Dawn's cart drawer does not share
+the match. After a redraw the block reads fresh cart data and places
+the controls again. Placement changes the DOM only when a control is
+missing or stale, and the observer ignores mutations whose target or
+changed nodes sit inside the block's own controls, so a redraw causes
+one cart read. The unique row, key,
+product, and variant are rechecked from a fresh cart read immediately
+before save and before removal. A line that cannot be uniquely
+associated gets no control.
+
+## D-026 — Live bag UI, sold-out moves, and Dawn cart keys
+
+Date: 22 Dec 2026
+Status: implemented
+
+A confirmed move to the bag re-renders the configured cart sections
+through the Section Rendering API. The default IDs are Dawn's
+`cart-drawer` and `cart-icon-bubble`. The add is not bundled with that
+request, because a bad sections parameter can return HTTP 400 after the
+cart has already changed. If the refresh fails, the add stays
+successful and is not retried.
+
+The live cart page could not be fetched here, because the storefront
+is password-protected. Public Dawn markup was used instead. Dawn cart
+lines are `tr.cart-item` rows. Dawn 15.5 and later write the line key
+on `[data-quantity-line-key]`. Dawn 15.4 and earlier write the variant
+id on the quantity input and the line key on the remove link
+`url_to_remove`. The earlier fixtures used `div.cart-item` and only the
+quantity-input attribute, so they never covered that table row or the
+remove-link key. The default key selector now matches either marker.
+When the configured marker is absent, the block reads a unique
+cart-change link inside the same line. Each source is read on its own,
+including when one element carries both markers. Conflicting markers,
+including a remove link with two different `id` values, make the line
+unassociable.
+The control is mounted in the row's quantity cell. A line that still
+has no unique key gets no control.
+
+Section refreshes are generation-ordered, so an older response cannot
+replace a newer bag. Where Dawn exposes a cart drawer or notification
+renderer, the confirmed add and returned sections go through that
+renderer. A successful drawer render then clears the host's `is-empty`
+class, as Dawn's product form does.
+
