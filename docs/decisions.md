@@ -715,3 +715,56 @@ FR-KLV-01. This piece performs the merge as one server-side write and
 returns the kept list and the not-kept entries. It adds no event
 transport and no endpoint for it.
 
+## D-030 — Tile markers live in app settings
+
+Date: 22 Dec 2026
+Status: implemented for Brief #7
+
+Tile markers, the product-page product-ID selector, surface rules, and
+the header-count marker are shop settings, read from
+`shop.metafields["$app"].settings`. Appearance and labels stay in the
+theme editor. This supersedes D-020's placement of the product-ID
+selector on the Save item block. The product-page block still emits
+`data-product-id-selector`, now filled from `formProductIdSelector` in
+app settings. Dawn values are the defaults when a key is absent.
+Brief #8 will add the screens that edit these values. Until then they
+are edited as the existing settings document is. `writeSettings`
+preserves any extra keys already stored on that document.
+
+## D-031 — Documented tile marker contract
+
+Date: 22 Dec 2026
+Status: implemented for Brief #7
+
+The theme-facing markers are `data-saved-items-product`, optional
+`data-saved-items-heart`, and optional `data-saved-items-price` plus
+`data-saved-items-currency`. A range is marked with
+`data-saved-items-price-max`. The header count marker is
+`data-saved-items-count`. Dawn tiles have no price marker, so a Dawn
+tile save stores `pr` null. Displayed price text is never parsed.
+
+Dawn product IDs are read from `CardLink-…-{id}` and
+`StandardCardNoMediaLink-…-{id}` through the configured
+`productIdSources` patterns. Those assumptions stay in configuration
+and tests.
+
+## D-032 — Tile diagnostics, surfaces, and generic `tile`
+
+Date: 22 Dec 2026
+Status: implemented for Brief #7
+
+Tiles that receive no control are counted in `SavedItemsDiagnostics`
+and `[data-saved-items-diagnostics]` as `skipped.unidentified` and
+`skipped.conflict`. No new endpoint is added.
+
+The origin surface `w` is one of `pdp`, `plp`, `search`, `quickview`,
+`carousel`, `bag`, `saved-page`, `tile`, or a carousel name held in
+`surfaceRules`. Dawn defaults include `recommendations` and
+`featured-collection`. An unmatched tile records `tile`. The save and
+merge routes accept those values. An omitted surface on the existing
+product-page path still records `pdp`. An unknown non-empty surface is
+refused rather than rewritten to `pdp`.
+
+A plain tile save is product-only. A quick view follows the variant in
+its own form. The header count is every stored item for the market.
+

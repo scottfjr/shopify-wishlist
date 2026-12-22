@@ -1,15 +1,155 @@
 # Theme integration
 
-The Save item block reads the shopper's current size from the theme's
-product form. Two selectors are block settings, so a theme can name
-the fields it actually renders.
+This is the complete guide for putting saved-item controls on a
+storefront. Switch the embed on once, place the app blocks, and either
+add the documented tile markers or set the tile markers in app
+settings.
 
-- Variant input selector, default `[name="id"]`. Dawn writes the chosen
-  variant ID into this control, including when the visible options sit
-  outside the form.
-- Product ID selector, default `[name="product-id"]`. Shopify product
-  forms emit this hidden field. The control uses it to associate a form
-  with the product on the block.
+Markers live in the shop settings document, not in the theme editor.
+When you switch themes, update those markers in app settings. Brief #8
+will add the admin screens; until then the values are edited the same
+way as the other settings in that document. Appearance and labels stay
+in the theme editor.
+
+## Enable the embed and place the blocks
+
+1. In the theme editor, switch on **Saved items embed**. It loads on
+   every storefront page and renders the page state block: signed-in
+   items from the customer record, guest items from device storage.
+2. Add the **Save item** app block to the product template.
+3. Create a storefront page for saved items, assign a template that
+   contains the **Saved items page** app block, and link that page from
+   the theme if shoppers should open it from the header.
+4. Add the **Saved items cart** app block to the cart template.
+
+The product-page control needs no theme code change. Tile controls need
+either the documented markers below or matching configuration.
+
+## Documented tile markers
+
+A theme that follows this contract gets a save control on every marked
+tile when the embed is on, with default configuration and no app
+change.
+
+Put these on the tile container, outside the tile's link:
+
+| Marker | Required | Meaning |
+|---|---|---|
+| `data-saved-items-product` | yes | The Shopify product ID, digits only |
+| `data-saved-items-heart` | no | Empty placeholder where the heart should sit. It reserves its own space so adding the control does not shift the tile |
+| `data-saved-items-price` | no | Price-when-saved amount, digits and an optional decimal point |
+| `data-saved-items-currency` | with price | ISO 4217 currency code, for example `GBP` |
+| `data-saved-items-price-max` | no | If present, the marker is a range and price-when-saved is stored as null |
+| `data-saved-items-name` | no | Product name used in the control's accessible name |
+
+Displayed price text is never read. A missing price marker, or a range,
+stores `pr` as null. Dawn tiles carry no price marker, so on Dawn the
+expected price-when-saved for a tile save is null.
+
+The heart sits outside the tile's link. Activating it must not follow
+the product URL.
+
+### Standard tile
+
+```html
+<article class="product-tile" data-saved-items-product="15664162865491">
+  <a href="/products/example">Example product</a>
+  <span data-saved-items-name>Example product</span>
+  <span data-saved-items-heart></span>
+  <span data-saved-items-price="19.99" data-saved-items-currency="GBP"></span>
+</article>
+```
+
+### Carousel tile
+
+The same markers apply. Name the carousel in app settings with a
+surface rule whose selector matches the carousel container. The save
+records that configured name. Headings and other page text are never
+used as the surface value.
+
+```html
+<section class="recommendations-carousel">
+  <article class="product-tile" data-saved-items-product="15664162865491">
+    <a href="/products/example">Example product</a>
+    <span data-saved-items-heart></span>
+  </article>
+</section>
+```
+
+```json
+{ "value": "recommendations", "selector": ".recommendations-carousel" }
+```
+
+## Header count
+
+Add an element with `data-saved-items-count` wherever the theme should
+show the saved count, typically in the header. The embed writes the
+count into every such element and updates it on save, remove, and
+sign-in merge, with no reload. A theme without the marker shows no
+count and does not error.
+
+The count is every stored item for the current market. Items hidden on
+the saved items page, and items whose catalogue check failed, are
+included. That is the same number that counts towards the limit, so it
+can be higher than the number of entries the saved items page lists.
+
+```html
+<a href="/pages/saved-items">Saved (<span data-saved-items-count></span>)</a>
+```
+
+## Configuration fallback
+
+A theme that has not adopted the documented markers can still get tile
+controls by setting these values in the shop settings document. Dawn
+ships as the default.
+
+| Setting | Dawn / launch default | Used for |
+|---|---|---|
+| `tileContainerSelector` | `.product-card-wrapper, [data-saved-items-product]` | One product tile |
+| `productIdSources` | documented `data-saved-items-product`, then Dawn `CardLink-…-{id}` and `StandardCardNoMediaLink-…-{id}` | Unique product ID on that tile |
+| `heartPlaceholderSelector` | `[data-saved-items-heart]` | Optional reserved heart slot |
+| `priceSelector` | `[data-saved-items-price]` | Machine-readable tile price |
+| `priceAmountAttribute` | `data-saved-items-price` | Amount |
+| `priceCurrencyAttribute` | `data-saved-items-currency` | Currency code |
+| `priceMaxAttribute` | `data-saved-items-price-max` | Range marker; presence means `pr` null |
+| `formProductIdSelector` | `[name="product-id"]` | Product-page and quick-view form association. Moved here from the Save item block setting |
+| `variantInputSelector` | `[name="id"]` | Quick-view selected variant. The product-page block still has its own theme-editor override |
+| `quickViewSelector` | `quick-add-modal` | Quick view container |
+| `quickViewProductIdSelector` | `product-info[data-product-id]` | Product ID inside a quick view |
+| `countMarkerSelector` | `[data-saved-items-count]` | Header count |
+| `tileNameSelector` | `[data-saved-items-name], .card__heading a, .card__heading` | Accessible name |
+| `surfaceRules` | `quickview`, `recommendations`, `featured-collection`, `search`, `plp` with Dawn selectors | Origin surface `w` |
+| `unavailableItems` | `show` | Saved items page display |
+| `savedItemsLimit` | `250` | List limit |
+
+A tile whose product cannot be uniquely identified gets no control. Two
+markers that disagree also get no control. Those tiles are counted in
+the in-page diagnostics object `SavedItemsDiagnostics` and in
+`[data-saved-items-diagnostics]`, as `skipped.unidentified` and
+`skipped.conflict`.
+
+A plain tile save is product-only: `v` is null. The shopper chooses a
+size later on the saved items page. A quick view is a product form, not
+a tile: its control follows the variant selected in that form alone.
+
+`w` is one of the fixed values `pdp`, `plp`, `search`, `quickview`,
+`carousel`, `bag`, `saved-page`, `tile`, plus a carousel name held in
+`surfaceRules`. The embed records the most specific rule the tile's
+ancestors actually match. If none match, it records `tile`. It never
+guesses a named carousel from a heading.
+
+## Product page form markers
+
+The Save item block reads the shopper's current size from the theme's
+product form.
+
+- Variant input selector, default `[name="id"]`. This remains a Save
+  item block setting. Dawn writes the chosen variant ID into this
+  control, including when the visible options sit outside the form.
+- Product ID selector, default `[name="product-id"]`. This now lives in
+  app settings as `formProductIdSelector`. Shopify product forms emit
+  this hidden field. The control uses it to associate a form with the
+  product on the block.
 
 The control looks only inside its own section, quick view, or tile. It
 does not search the rest of the page for a form.
@@ -78,3 +218,31 @@ Price-when-saved is the line's `final_price` as rendered by Liquid.
 The raw value is kept only when it round-trips as the same number. A
 missing or malformed value is stored as `pr` null. A genuine zero
 stays zero.
+
+## Per-surface checklist
+
+Check each of these on the theme, individually:
+
+- The shared product card used on collection, search, and home grids
+- Carousels that draw their own tiles, including recommendations and
+  featured-collection sliders
+- Third-party recommendation services that inject tiles after load
+
+For each surface, confirm the tile has a unique product ID, the heart
+sits outside the link, and a late-loaded tile receives a control in
+the correct state.
+
+## Troubleshooting
+
+- Hearts not appearing: the embed is off; the tile container selector
+  does not match; or the product ID cannot be read uniquely from the
+  configured sources. Check `SavedItemsDiagnostics`.
+- Controls in the wrong state: the embed state block is missing or the
+  guest device list is for another market key. Tile state comes from
+  that single page lookup, never from a per-heart request.
+- A click opens the product: the control was placed inside the tile
+  link, or the placeholder sits inside the link.
+- Price-when-saved is null on Dawn tiles: expected, unless the theme
+  added the documented price marker.
+- Count missing: the theme has no `data-saved-items-count` element.
+- After a theme switch: update the markers in app settings.

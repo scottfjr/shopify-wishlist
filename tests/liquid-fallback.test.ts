@@ -145,6 +145,7 @@ describe("Liquid fail-soft when the market key is missing", () => {
     expect(blockHtml).toContain('data-product-id="1234567890"');
     expect(blockHtml).toContain("data-product-id-selector=");
     expect(blockHtml).toContain("product-id");
+    expect(embedHtml).toContain("data-saved-items-config");
     expect(blockHtml).toContain("Saving is unavailable");
     expect(blockHtml).not.toContain("Market key");
 
