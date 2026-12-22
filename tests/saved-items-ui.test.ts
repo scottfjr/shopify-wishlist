@@ -714,13 +714,30 @@ describe("saved-items UI control", () => {
         </form>
       `).replace(stateHtml(false), stateHtml(true)),
     );
-    mockWindowFetch(signed.window, (call) => {
-      expect(call.body).toContain('"variantId":"22"');
-      expect(call.body).toContain("50");
-      return { items: [{ p: "2", v: "22" }], count: 1, removed: null };
-    });
+    mockWindowFetch(signed.window, () => ({
+      items: [{ p: "2", v: "22" }],
+      count: 1,
+      removed: null,
+    }));
     qs(signed.document, "[data-saved-items-toggle]").click();
     await vi.waitFor(() => expect(fetches).toHaveLength(1));
+    expect(JSON.parse(fetches[0]!.body)).toMatchObject({
+      productId: "2",
+      variantId: "22",
+      priceWhenSaved: { amount: "50.00", currency: "GBP" },
+    });
+    await vi.waitFor(() =>
+      expect(
+        (qs(signed.document, "[data-saved-items-toggle]") as DomElement & {
+          disabled?: boolean;
+        }).disabled,
+      ).toBe(false),
+    );
+    expect(
+      qs(signed.document, "[data-saved-items-toggle]").getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect(qs(signed.document, "[data-saved-items-label]").textContent).toBe("Saved");
+    expect(qs(signed.document, "[data-saved-items-status]").textContent).not.toBe("Failed");
 
     const conflicts = loadPage(
       control(`
@@ -870,13 +887,34 @@ describe("saved-items UI control", () => {
     expect(stored(guestOwner.window)[0]?.v).not.toBe("12");
 
     const signedOwner = loadPage(badOwner(true));
-    mockWindowFetch(signedOwner.window, (call) => {
-      expect(call.body).toContain('"variantId":null');
-      expect(call.body).not.toContain('"variantId":"12"');
-      return { items: [{ p: "2", v: null }], count: 1, removed: null };
-    });
+    mockWindowFetch(signedOwner.window, () => ({
+      items: [{ p: "2", v: null }],
+      count: 1,
+      removed: null,
+    }));
+    const savesBefore = fetches.filter((call) => call.url.includes("/save")).length;
     qs(signedOwner.document, "[data-saved-items-toggle]").click();
-    await vi.waitFor(() => expect(fetches.some((call) => call.url.includes("/save"))).toBe(true));
+    await vi.waitFor(() =>
+      expect(fetches.filter((call) => call.url.includes("/save")).length).toBe(savesBefore + 1),
+    );
+    const signedSave = fetches.filter((call) => call.url.includes("/save"))[savesBefore];
+    expect(JSON.parse(signedSave!.body)).toMatchObject({
+      productId: "2",
+      variantId: null,
+      priceWhenSaved: null,
+    });
+    expect(signedSave!.body).not.toContain('"variantId":"12"');
+    await vi.waitFor(() =>
+      expect(
+        (qs(signedOwner.document, "[data-saved-items-toggle]") as DomElement & {
+          disabled?: boolean;
+        }).disabled,
+      ).toBe(false),
+    );
+    expect(
+      qs(signedOwner.document, "[data-saved-items-toggle]").getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect(qs(signedOwner.document, "[data-saved-items-label]").textContent).toBe("Saved");
     expect(logs.filter((line) => line.includes("saved_items_ambiguous_size")).length).toBeGreaterThanOrEqual(6);
     console.log = originalLog;
   });

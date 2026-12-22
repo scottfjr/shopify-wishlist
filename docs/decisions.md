@@ -461,7 +461,10 @@ failure that remains after that retry fails the request as a unit.
 Splitting is used only to retry affected slots when some slots in the
 same response succeeded. Only a complete, error-free response, or an
 explicit error-free null, counts as an answer. A GraphQL error, an
-absent field, or a truncated array is a failure. A failed slot is
+absent field, or a truncated array is a failure. A saved-variant
+response is merged only when it names the requested variant and its
+parent product. A missing or different variant ID is a failure, not a
+confirmed absence. A failed slot is
 retried once while successful siblings stay. A lookup that still fails
 stays visible in show and hide modes, keeps Remove, offers retry, and
 still counts toward the list. Rendering is isolated per entry, so one

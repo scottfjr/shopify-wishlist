@@ -102,10 +102,11 @@
           if (!payload.data || !("node" in payload.data)) throw new Error("catalog_variant");
           if (payload.errors && payload.errors.length) throw new Error("catalog_variant");
           var node = payload.data.node;
-          if (node && (!node.product || !node.product.id)) throw new Error("catalog_variant");
-          if (node && numericId(node.product.id) === numericId(product.id)) {
-            mergeVariants(product, [node]);
-          }
+          if (!node) return product;
+          if (!node.product || !node.product.id) throw new Error("catalog_variant");
+          if (numericId(node.product.id) !== numericId(product.id)) return product;
+          if (numericId(node.id) !== String(variantId)) throw new Error("catalog_variant");
+          mergeVariants(product, [node]);
           return product;
         });
       });
