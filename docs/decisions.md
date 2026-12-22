@@ -456,15 +456,20 @@ writes a structured `saved_items_ambiguous_size` log line for later
 monitoring.
 
 A catalogue lookup that errors or times out is retried once. The
-deadline stays in force until the response body is read. Split recovery
-does not grant a fresh retry. Only an explicit, error-free null counts
-as confirmed unavailable. A GraphQL error, an absent field, or a
-truncated array is a failure. A failed slot is retried once while
-successful siblings stay. A lookup that still fails stays visible in
-show and hide modes, keeps Remove, offers retry, and still counts
-toward the list.
+deadline stays in force until the response body is read. A transport
+failure that remains after that retry fails the request as a unit.
+Splitting is used only to retry affected slots when some slots in the
+same response succeeded. Only a complete, error-free response, or an
+explicit error-free null, counts as an answer. A GraphQL error, an
+absent field, or a truncated array is a failure. A failed slot is
+retried once while successful siblings stay. A lookup that still fails
+stays visible in show and hide modes, keeps Remove, offers retry, and
+still counts toward the list. Rendering is isolated per entry, so one
+malformed entry cannot stop the rest of the page.
 
-A product-page save reads the unique selected control inside the chosen
-form, including a checked radio. Conflicting, absent, or invalid
-selections are unknown. The enclosing form is used only when its owner
-field is absent or matches the block's product.
+A product-page save reads one distinct selected ID across every
+matching control, including the selected options of a multi-select.
+Disagreement between those controls is unknown. A selector error during
+form or product resolution is unknown before a nested or unmarked form
+is accepted. The enclosing form is used only when its owner field is
+absent or matches the block's product.

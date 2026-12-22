@@ -176,7 +176,7 @@
       );
       return owner && owner.value ? String(owner.value) : "";
     } catch (error) {
-      return "";
+      return null;
     }
   }
 
@@ -184,8 +184,12 @@
     if (!block || !block.closest) return { form: null, ambiguous: false };
     var productId = String(block.getAttribute("data-product-id") || "");
     var nested = block.closest("form");
-    if (nested && (!ownerId(nested, block) || ownerId(nested, block) === productId)) {
-      return { form: nested, ambiguous: false };
+    if (nested) {
+      var nestedOwner = ownerId(nested, block);
+      if (nestedOwner === null) return { form: null, ambiguous: true };
+      if (!nestedOwner || nestedOwner === productId) {
+        return { form: nested, ambiguous: false };
+      }
     }
     var selector =
       block.getAttribute("data-variant-input-selector") || '[name="id"]';
@@ -207,6 +211,7 @@
         return { form: null, ambiguous: true };
       }
       var id = ownerId(form, block);
+      if (id === null) return { form: null, ambiguous: true };
       var cart = form.getAttribute("data-type") === "add-to-cart-form";
       if (id) {
         if (id !== productId) continue;

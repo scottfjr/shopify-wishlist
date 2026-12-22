@@ -62,21 +62,25 @@
       return null;
     }
     var found = "";
-    var radios = 0;
-    var checked = "";
     for (var i = 0; i < nodes.length; i += 1) {
       var node = nodes[i];
-      var value = node.value ? String(node.value) : "";
-      if (node.type === "radio" || node.type === "checkbox") {
-        radios += 1;
-        if (node.checked && checked && checked !== value) return null;
-        if (node.checked) checked = value;
-      } else if (value) {
-        if (found && found !== value) return null;
-        found = value;
+      var values = [];
+      if (node.tagName === "SELECT" && node.multiple) {
+        for (var j = 0; j < node.options.length; j += 1) {
+          if (node.options[j].selected) values.push(String(node.options[j].value || ""));
+        }
+      } else if (node.type !== "radio" && node.type !== "checkbox") {
+        values.push(node.value ? String(node.value) : "");
+      } else if (node.checked) {
+        values.push(node.value ? String(node.value) : "");
+      }
+      for (var k = 0; k < values.length; k += 1) {
+        if (!values[k]) continue;
+        if (found && found !== values[k]) return null;
+        found = values[k];
       }
     }
-    return (radios ? checked : found) || null;
+    return found || null;
   }
 
   function setControlState(block, saved, strings) {
@@ -85,27 +89,15 @@
     if (!button || !label) return;
     button.setAttribute("aria-pressed", saved ? "true" : "false");
     var labels = api.labelRoot(block);
-    var saveLabel = labels && labels.querySelector("[data-label-save]");
-    var savedLabel = labels && labels.querySelector("[data-label-saved]");
-    label.textContent = saved
-      ? savedLabel
-        ? savedLabel.textContent
-        : strings.saved
-      : saveLabel
-        ? saveLabel.textContent
-        : strings.save;
+    var chosen = labels && labels.querySelector(saved ? "[data-label-saved]" : "[data-label-save]");
+    label.textContent = chosen ? chosen.textContent : saved ? strings.saved : strings.save;
   }
 
   function showStatus(block, message) {
     var status = block.querySelector("[data-saved-items-status]");
     if (!status) return;
-    if (!message) {
-      status.hidden = true;
-      status.textContent = "";
-      return;
-    }
-    status.hidden = false;
-    status.textContent = message;
+    status.hidden = !message;
+    status.textContent = message || "";
   }
 
   function renderBlock(block, state, storage) {

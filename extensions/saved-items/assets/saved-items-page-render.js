@@ -137,7 +137,10 @@
           String(sizeName || "size").toLowerCase(),
         ])
       : "";
-    var variants = product ? product.variants.nodes || [] : [];
+    var variants =
+      product && product.variants && product.variants.nodes
+        ? product.variants.nodes
+        : [];
     var image =
       (variant && variant.image && variant.image.url) ||
       (product && product.featuredImage && product.featuredImage.url) ||
@@ -270,7 +273,12 @@
     var html = "";
     var visible = 0;
     for (var i = 0; i < items.length; i += 1) {
-      var markup = entryHtml(items[i], details[items[i].p], strings, hide);
+      var markup = "";
+      try {
+        markup = entryHtml(items[i], details[items[i].p], strings, hide);
+      } catch (error) {
+        markup = entryHtml(items[i], { error: true }, strings, false);
+      }
       if (markup) {
         html += markup;
         visible += 1;

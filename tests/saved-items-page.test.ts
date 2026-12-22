@@ -268,16 +268,12 @@ describe("saved items page", () => {
         ],
       }),
     );
-    mockFetch(window, (call) => {
-      const body = JSON.parse(call.body) as { variables: { ids: string[] } };
-      if (body.variables.ids.length > 1) {
-        throw new Error("batch failed");
-      }
-      if (body.variables.ids[0]?.includes("/22")) {
-        throw new Error("single failed");
-      }
-      return { data: { nodes: [productFixture({ id: "11", title: "Coat" })] } };
-    });
+    mockFetch(window, () => ({
+      data: {
+        nodes: [productFixture({ id: "11", title: "Coat" }), null],
+      },
+      errors: [{ message: "slot failed", path: ["nodes", 1] }],
+    }));
     startPage(window);
     await vi.waitFor(() =>
       expect(window.document.body.textContent).toContain("Coat"),
@@ -746,9 +742,18 @@ describe("saved items page", () => {
             const ids = (
               JSON.parse(call.body) as { variables: { ids: string[] } }
             ).variables.ids;
-            if (ids.some((id) => id.includes("/11"))) {
-              throw new Error("product lookup failed");
-            }
+            return {
+              data: {
+                nodes: ids.map((id) =>
+                  id.includes("/11")
+                    ? null
+                    : productFixture({ id: "22", title: "Boots" }),
+                ),
+              },
+              errors: ids.some((id) => id.includes("/11"))
+                ? [{ message: "product lookup failed", path: ["nodes", 0] }]
+                : [],
+            };
           }
           if (call.body.includes("SavedVariant")) {
             return { data: { node: null } };
@@ -820,7 +825,7 @@ describe("saved items page", () => {
     );
     expect(
       fetches.filter((call) => call.body.includes("SavedProducts")),
-    ).toHaveLength(16);
+    ).toHaveLength(2);
     expect(outage.document.querySelectorAll("[data-saved-items-entry]")).toHaveLength(8);
 
     const stall = (window: Window, match: string) => {
@@ -1013,6 +1018,154 @@ describe("saved items page", () => {
       );
       expect(calls).toBe(2);
     }
+
+    const partialProduct = loadPage(
+      pageHtml({
+        signedIn: true,
+        items: [
+          { p: "11", v: "111", t: "2026-12-22T11:00:00.000Z", pr: null },
+          { p: "22", v: "221", t: "2026-12-22T10:00:00.000Z", pr: null },
+        ],
+      }),
+    );
+    let productCalls = 0;
+    mockFetch(partialProduct, (call) => {
+      const ids = (JSON.parse(call.body) as { variables: { ids: string[] } }).variables.ids;
+      productCalls += 1;
+      if (productCalls === 1) {
+        return {
+          data: {
+            nodes: [
+              productFixture({ id: "11", title: "Coat" }),
+              productFixture({ id: "22", title: "Boots" }),
+            ],
+          },
+          errors: [{ message: "image failed", path: ["nodes", 0, "featuredImage"] }],
+        };
+      }
+      return {
+        data: {
+          nodes: ids.map((id) =>
+            productFixture({ id: id.split("/").pop() || "", title: "Coat" }),
+          ),
+        },
+      };
+    });
+    startPage(partialProduct);
+    await vi.waitFor(() =>
+      expect(partialProduct.document.body.textContent).toContain("Boots"),
+    );
+    expect(partialProduct.document.body.textContent).toContain("Coat");
+    expect(productCalls).toBe(2);
+
+    const missingVariants = loadPage(
+      pageHtml({
+        signedIn: true,
+        unavailable: "hide",
+        items: [
+          { p: "11", v: "111", t: "2026-12-22T11:00:00.000Z", pr: null },
+          { p: "22", v: "221", t: "2026-12-22T10:00:00.000Z", pr: null },
+        ],
+      }),
+    );
+    mockFetch(missingVariants, (call) => {
+      const ids = (JSON.parse(call.body) as { variables: { ids: string[] } }).variables.ids;
+      return {
+        data: {
+          nodes: ids.map((id) =>
+            id.includes("/11")
+              ? { id: "gid://shopify/Product/11", title: "Coat" }
+              : productFixture({ id: "22", title: "Boots" }),
+          ),
+        },
+      };
+    });
+    startPage(missingVariants);
+    await vi.waitFor(() =>
+      expect(missingVariants.document.body.textContent).toContain("Boots"),
+    );
+    await vi.waitFor(() =>
+      expect(missingVariants.document.body.textContent).toContain(
+        "This item could not be loaded.",
+      ),
+    );
+    expect(
+      missingVariants.document.querySelector("[data-product-id='11'] [data-saved-items-page-remove]"),
+    ).toBeTruthy();
+    expect(
+      missingVariants.document.querySelector("[data-product-id='11'] [data-saved-items-page-retry]"),
+    ).toBeTruthy();
+
+    const missingParent = loadPage(
+      pageHtml({
+        signedIn: true,
+        unavailable: "hide",
+        items: [{ p: "11", v: "999", t: "2026-12-22T10:00:00.000Z", pr: null }],
+      }),
+    );
+    let parentCalls = 0;
+    mockFetch(missingParent, (call) => {
+      if (call.body.includes("SavedVariant")) {
+        parentCalls += 1;
+        return { data: { node: { id: "11" } } };
+      }
+      return { data: { nodes: [productFixture({ id: "11", title: "Coat" })] } };
+    });
+    startPage(missingParent);
+    await vi.waitFor(() =>
+      expect(missingParent.document.body.textContent).toContain(
+        "This item could not be loaded.",
+      ),
+    );
+    expect(parentCalls).toBe(2);
+    expect(missingParent.document.querySelector("[data-saved-items-entry]")).toBeTruthy();
+    expect(missingParent.document.body.textContent).not.toContain("No longer available");
+
+    for (const kind of ["SavedVariant", "MoreVariants"] as const) {
+      fetches.length = 0;
+      const window = loadPage(
+        pageHtml({
+          signedIn: true,
+          items: [
+            {
+              p: "11",
+              v: kind === "SavedVariant" ? "999" : "51",
+              t: "2026-12-22T10:00:00.000Z",
+              pr: null,
+            },
+          ],
+        }),
+      );
+      let calls = 0;
+      mockFetch(window, (call) => {
+        if (call.body.includes(kind)) {
+          calls += 1;
+          return {
+            data: {
+              node: {
+                id: "gid://shopify/ProductVariant/999",
+                product: { id: "gid://shopify/Product/11" },
+                variants: { nodes: [], pageInfo: { hasNextPage: false } },
+              },
+            },
+            errors: [{ message: "image failed", path: ["node", "image"] }],
+          };
+        }
+        const product = productFixture({ id: "11", title: "Coat" });
+        if (kind === "MoreVariants") {
+          product.variants.pageInfo = { hasNextPage: true, endCursor: "cursor-1" };
+        }
+        return { data: { nodes: [product] } };
+      });
+      startPage(window);
+      await vi.waitFor(() =>
+        expect(window.document.body.textContent).toContain(
+          "This item could not be loaded.",
+        ),
+      );
+      expect(calls).toBe(2);
+      expect(window.document.querySelector("[data-saved-items-page-retry]")).toBeTruthy();
+    }
   });
 
   it("pages remaining sizes and shows a saved variant past the first 50", async () => {
@@ -1144,11 +1297,8 @@ describe("saved items page", () => {
       await gate;
       return {
         data: {
-          nodes: [
-            productFixture({ id: "1", title: "Item 1" }),
-          ],
+          nodes: [productFixture({ id: "1", title: "Item 1" })],
         },
-        errors: [{ message: "partial" }],
       };
     });
     startPage(window);

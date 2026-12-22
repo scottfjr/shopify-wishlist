@@ -798,6 +798,86 @@ describe("saved-items UI control", () => {
     expect(() => qs(malformed.document, "[data-saved-items-toggle]").click()).not.toThrow();
     expect(stored(malformed.window)[0]).toMatchObject({ p: "2", v: null, pr: null });
     expect(logs.filter((line) => line.includes("saved_items_ambiguous_size")).length).toBeGreaterThanOrEqual(2);
+
+    const mixed = loadPage(
+      control(`
+        <form data-type="add-to-cart-form">
+          <input type="hidden" name="id" value="21" />
+          <input type="radio" name="id" value="22" checked />
+          <input type="hidden" name="product-id" value="2" />
+        </form>
+      `),
+    );
+    mockWindowFetch(mixed.window, () => {
+      throw new Error("proxy should not be called");
+    });
+    qs(mixed.document, "[data-saved-items-toggle]").click();
+    expect(stored(mixed.window)[0]).toMatchObject({ p: "2", v: null, pr: null });
+
+    const multi = loadPage(
+      control(`
+        <form data-type="add-to-cart-form">
+          <select name="id" multiple>
+            <option value="21" selected>21</option>
+            <option value="22" selected>22</option>
+          </select>
+          <input type="hidden" name="product-id" value="2" />
+        </form>
+      `),
+    );
+    mockWindowFetch(multi.window, () => {
+      throw new Error("proxy should not be called");
+    });
+    qs(multi.document, "[data-saved-items-toggle]").click();
+    expect(stored(multi.window)[0]).toMatchObject({ p: "2", v: null, pr: null });
+
+    const badOwner = (signedIn: boolean) => `
+      ${stateHtml(signedIn)}
+      <div class="shopify-section">
+        <form data-type="add-to-cart-form">
+          <input type="hidden" name="id" value="12" />
+          <input type="hidden" name="product-id" value="1" />
+          <div class="shopify-block shopify-app-block">
+            <div
+              data-saved-items-block
+              data-product-id="2"
+              data-product-id-selector="["
+              data-variant-input-selector='[name="id"]'
+              data-surface="pdp"
+            >
+              <button type="button" data-saved-items-toggle aria-pressed="false">
+                <span data-saved-items-label>Save</span>
+              </button>
+              <p data-saved-items-status hidden></p>
+              <script type="application/json" data-saved-items-prices>
+                {"12":{"amount":"8.00","currency":"GBP"}}
+              </script>
+              <template data-saved-items-labels>
+                <span data-label-save>Save</span>
+                <span data-label-saved>Saved</span>
+              </template>
+            </div>
+          </div>
+        </form>
+      </div>
+    `;
+    const guestOwner = loadPage(badOwner(false));
+    mockWindowFetch(guestOwner.window, () => {
+      throw new Error("proxy should not be called");
+    });
+    qs(guestOwner.document, "[data-saved-items-toggle]").click();
+    expect(stored(guestOwner.window)[0]).toMatchObject({ p: "2", v: null, pr: null });
+    expect(stored(guestOwner.window)[0]?.v).not.toBe("12");
+
+    const signedOwner = loadPage(badOwner(true));
+    mockWindowFetch(signedOwner.window, (call) => {
+      expect(call.body).toContain('"variantId":null');
+      expect(call.body).not.toContain('"variantId":"12"');
+      return { items: [{ p: "2", v: null }], count: 1, removed: null };
+    });
+    qs(signedOwner.document, "[data-saved-items-toggle]").click();
+    await vi.waitFor(() => expect(fetches.some((call) => call.url.includes("/save"))).toBe(true));
+    expect(logs.filter((line) => line.includes("saved_items_ambiguous_size")).length).toBeGreaterThanOrEqual(6);
     console.log = originalLog;
   });
 

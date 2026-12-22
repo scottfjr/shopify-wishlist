@@ -81,6 +81,7 @@
           id: product.id,
           cursor: cursor,
         }).then(function (payload) {
+          if (payload.errors && payload.errors.length) throw new Error("catalog_page");
           var variants =
             payload.data && payload.data.node && payload.data.node.variants;
           if (!variants || !Array.isArray(variants.nodes)) throw new Error("catalog_page");
@@ -99,11 +100,10 @@
           id: gid(variantId, "ProductVariant"),
         }).then(function (payload) {
           if (!payload.data || !("node" in payload.data)) throw new Error("catalog_variant");
+          if (payload.errors && payload.errors.length) throw new Error("catalog_variant");
           var node = payload.data.node;
-          if (!node && payload.errors && payload.errors.length) {
-            throw new Error("catalog_variant");
-          }
-          if (node && node.product && numericId(node.product.id) === numericId(product.id)) {
+          if (node && (!node.product || !node.product.id)) throw new Error("catalog_variant");
+          if (node && numericId(node.product.id) === numericId(product.id)) {
             mergeVariants(product, [node]);
           }
           return product;
@@ -120,12 +120,14 @@
     var errors = payload.errors || [];
     return slice.map(function (item, offset) {
       var product = offset < nodes.length ? nodes[offset] : undefined;
-      var failed = product === undefined;
-      for (var i = 0; !failed && !product && i < errors.length; i += 1) {
+      var failed =
+        product === undefined ||
+        Boolean(product && (!product.variants || !Array.isArray(product.variants.nodes)));
+      for (var i = 0; !failed && i < errors.length; i += 1) {
         var path = errors[i].path;
         failed = !path || (path[0] === "nodes" && Number(path[1]) === offset);
       }
-      return { id: String(item.p), product: product || null, error: failed, variantId: item.v };
+      return { id: String(item.p), product: failed ? null : product || null, error: failed, variantId: item.v };
     });
   }
 
@@ -152,14 +154,8 @@
       })
       .catch(function () {
         if (!retried) return loadSlice(config, slice, true);
-        if (slice.length === 1) {
-          return [{ id: String(slice[0].p), product: null, error: true, variantId: slice[0].v }];
-        }
-        var mid = Math.ceil(slice.length / 2);
-        return loadSlice(config, slice.slice(0, mid), true).then(function (left) {
-          return loadSlice(config, slice.slice(mid), true).then(function (right) {
-            return left.concat(right);
-          });
+        return slice.map(function (item) {
+          return { id: String(item.p), product: null, error: true, variantId: item.v };
         });
       });
   }
