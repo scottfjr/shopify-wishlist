@@ -806,3 +806,15 @@ Liquid is still empty or stale. `pageshow` drops the cached parse,
 re-reads guest storage or the confirmed signed-in list, and scans tiles
 again. No new endpoint and no per-control request.
 
+## D-034 — Heart footprint is a shop setting
+
+Date: 22 Dec 2026
+Status: implemented for Brief #7 fix round 6 supplement
+
+The reserved heart footprint is part of the tile marker contract, so
+`heartFootprintWidth` and `heartFootprintHeight` live in
+`shop.metafields["$app"].settings` with the other tile settings. The
+defaults stay 96×40 so existing integrations keep the same slot.
+Theme CSS still owns the icon drawing and can hide the visible label.
+A missing or invalid value falls back to the default.
+

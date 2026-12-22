@@ -11,9 +11,17 @@
   endif
 
   assign saved_limit = 250
+  assign heart_width = 96
+  assign heart_height = 40
   assign settings_value = shop.metafields["$app"].settings.value
   if settings_value.savedItemsLimit != blank
     assign saved_limit = settings_value.savedItemsLimit
+  endif
+  if settings_value.heartFootprintWidth != blank
+    assign heart_width = settings_value.heartFootprintWidth
+  endif
+  if settings_value.heartFootprintHeight != blank
+    assign heart_height = settings_value.heartFootprintHeight
   endif
 
   assign list_key = "list_" | append: market_key
@@ -28,6 +36,12 @@
   endcomment
   assign item_offsets = "0,50,100,150,200,250,300,350,400,450" | split: ","
 -%}
+<style>
+  :root {
+    --saved-items-heart-width: {{ heart_width }}px;
+    --saved-items-heart-height: {{ heart_height }}px;
+  }
+</style>
 <div id="saved-items-state" data-saved-items-embed hidden>
   <script type="application/json" data-saved-items-state>
     {

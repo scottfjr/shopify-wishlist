@@ -11,6 +11,8 @@
       },
     ],
     heartPlaceholderSelector: "[data-saved-items-heart]",
+    heartFootprintWidth: 96,
+    heartFootprintHeight: 40,
     priceSelector: "[data-saved-items-price]",
     priceAmountAttribute: "data-saved-items-price",
     priceCurrencyAttribute: "data-saved-items-currency",
@@ -33,6 +35,11 @@
 
   function text(value, fallback) {
     return typeof value === "string" && value.trim() ? value : fallback;
+  }
+
+  function pixels(value, fallback) {
+    value = Number(value);
+    return value >= 1 ? value : fallback;
   }
 
   function validSurface(value) {
@@ -61,6 +68,10 @@
     var out = {};
     for (var key in DEFAULTS) {
       if (key === "productIdSources" || key === "surfaceRules") continue;
+      if (key === "heartFootprintWidth" || key === "heartFootprintHeight") {
+        out[key] = pixels(stored[key], DEFAULTS[key]);
+        continue;
+      }
       out[key] = text(stored[key], DEFAULTS[key]);
     }
     out.productIdSources = Array.isArray(stored.productIdSources)

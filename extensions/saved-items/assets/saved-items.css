@@ -57,22 +57,22 @@
 .saved-items-block--tile {
   display: block;
   box-sizing: border-box;
-  width: 96px;
-  height: 40px;
+  width: var(--saved-items-heart-width, 96px);
+  height: var(--saved-items-heart-height, 40px);
   overflow: hidden;
 }
 
 .saved-items-block--tile .saved-items-block__button {
   box-sizing: border-box;
-  width: 96px;
-  min-width: 96px;
-  max-width: 96px;
-  height: 40px;
-  min-height: 40px;
-  max-height: 40px;
+  width: var(--saved-items-heart-width, 96px);
+  min-width: var(--saved-items-heart-width, 96px);
+  max-width: var(--saved-items-heart-width, 96px);
+  height: var(--saved-items-heart-height, 40px);
+  min-height: var(--saved-items-heart-height, 40px);
+  max-height: var(--saved-items-heart-height, 40px);
   padding: 0;
   font-size: 14px;
-  line-height: 38px;
+  line-height: var(--saved-items-heart-height, 40px);
   white-space: nowrap;
   overflow: hidden;
 }
@@ -86,14 +86,16 @@
 
 [data-saved-items-heart] {
   display: inline-block;
+  position: relative;
+  z-index: 2;
   vertical-align: top;
   box-sizing: border-box;
-  width: 96px;
-  min-width: 96px;
-  max-width: 96px;
-  height: 40px;
-  min-height: 40px;
-  max-height: 40px;
+  width: var(--saved-items-heart-width, 96px);
+  min-width: var(--saved-items-heart-width, 96px);
+  max-width: var(--saved-items-heart-width, 96px);
+  height: var(--saved-items-heart-height, 40px);
+  min-height: var(--saved-items-heart-height, 40px);
+  max-height: var(--saved-items-heart-height, 40px);
   overflow: hidden;
   line-height: 0;
 }

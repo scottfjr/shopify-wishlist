@@ -245,11 +245,18 @@
     }
   }
 
+  function applyFootprint() {
+    var style = document.documentElement.style;
+    style.setProperty("--saved-items-heart-width", config.heartFootprintWidth + "px");
+    style.setProperty("--saved-items-heart-height", config.heartFootprintHeight + "px");
+  }
+
   function start() {
     if (!core || !core.readState()) {
       setTimeout(start, 20);
       return;
     }
+    applyFootprint();
     scan();
     if (typeof MutationObserver !== "function") return;
     var timer = null;

@@ -36,7 +36,7 @@ Put these on the tile container, outside the tile's link:
 | Marker | Required | Meaning |
 |---|---|---|
 | `data-saved-items-product` | yes | The Shopify product ID, digits only |
-| `data-saved-items-heart` | no | Empty placeholder where the heart should sit. The embed gives it a fixed 96×40 px footprint so adding or toggling the control does not shift the tile, including under theme root font sizes |
+| `data-saved-items-heart` | no | Empty placeholder where the heart should sit. The embed reserves a footprint so adding or toggling the control does not shift the tile, including under theme root font sizes. The default is 96×40 px; `heartFootprintWidth` and `heartFootprintHeight` in app settings change it |
 | `data-saved-items-price` | no | Price-when-saved amount, digits and an optional decimal point |
 | `data-saved-items-currency` | with price | ISO 4217 currency code, for example `GBP` |
 | `data-saved-items-price-max` | no | If present, the marker is a range and price-when-saved is stored as null |
@@ -54,6 +54,69 @@ price-when-saved and retirement still follow the tile that owns the
 control. If a theme refresh replaces the tile's contents, a control
 that is no longer in the document is discarded and a fresh control is
 placed in the tile's current slot.
+
+### Stretched-link card
+
+Some cards cover the whole tile with an empty anchor. Placing the
+placeholder after that anchor is not enough: the stretched link still
+covers the control, and a click opens the product. Put
+`data-saved-items-heart` inside the card's content layer, beside the
+theme's own interactive controls such as quick add. That layer must
+stack above the stretched link, the same way those theme controls
+already do.
+
+```html
+<article class="product-card" data-saved-items-product="15664162865491">
+  <a class="product-card__link" href="/products/example" aria-label="Example product"></a>
+  <div class="product-card__content">
+    <h3>Example product</h3>
+    <button type="button">Quick add</button>
+    <span data-saved-items-name>Example product</span>
+    <span data-saved-items-heart></span>
+  </div>
+</article>
+```
+
+```css
+.product-card { position: relative; }
+.product-card__link { position: absolute; inset: 0; z-index: 1; }
+.product-card__content { position: relative; z-index: 2; }
+```
+
+### Icon in the price row
+
+The Topshop-style tile puts the save control in the copy row below the
+image, right-aligned with the price. Keep the documented markers. Set
+`heartFootprintWidth` and `heartFootprintHeight` to the icon size, for
+example `40` and `40`. Theme CSS can hide the visible label; the
+accessible name still uses the product-specific save or remove text.
+
+```html
+<article class="product-tile" data-saved-items-product="15664162865491">
+  <a href="/products/example"><img src="example.jpg" alt=""></a>
+  <div class="product-tile__copy">
+    <span data-saved-items-name>Example product</span>
+    <span data-saved-items-price="19.99" data-saved-items-currency="GBP"></span>
+    <span data-saved-items-heart></span>
+  </div>
+</article>
+```
+
+```json
+{ "heartFootprintWidth": 40, "heartFootprintHeight": 40 }
+```
+
+```css
+.product-tile__copy { display: flex; align-items: center; gap: 0.5rem; }
+.product-tile__copy [data-saved-items-heart] { margin-left: auto; }
+.product-tile__copy .saved-items-block__label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+}
+```
 
 ### Standard tile
 
@@ -115,6 +178,8 @@ ships as the default.
 | `tileContainerSelector` | `.product-card-wrapper, [data-saved-items-product]` | One product tile |
 | `productIdSources` | documented `data-saved-items-product`, then Dawn `CardLink-…-{id}` and `StandardCardNoMediaLink-…-{id}` | Unique product ID on that tile. Each entry is `{ "selector", "attribute", "pattern"? }`. `pattern` is a regular expression; capture group 1 is the product ID |
 | `heartPlaceholderSelector` | `[data-saved-items-heart]` | Optional reserved heart slot |
+| `heartFootprintWidth` | `96` | Reserved heart width in CSS pixels |
+| `heartFootprintHeight` | `40` | Reserved heart height in CSS pixels |
 | `priceSelector` | `[data-saved-items-price]` | Machine-readable tile price |
 | `priceAmountAttribute` | `data-saved-items-price` | Amount |
 | `priceCurrencyAttribute` | `data-saved-items-currency` | Currency code |
