@@ -161,7 +161,12 @@
   }
 
   function confirmed(result) {
-    if (!result || !Array.isArray(result.items) || !Array.isArray(result.notKept)) {
+    if (
+      !result ||
+      !Array.isArray(result.items) ||
+      !Array.isArray(result.notKept) ||
+      !Array.isArray(result.added)
+    ) {
       return false;
     }
     if (typeof result.count !== "number" || result.count !== result.items.length) {
@@ -172,6 +177,9 @@
     }
     for (var j = 0; j < result.notKept.length; j += 1) {
       if (!confirmedNotKept(result.notKept[j])) return false;
+    }
+    for (var k = 0; k < result.added.length; k += 1) {
+      if (!confirmedItem(result.added[k])) return false;
     }
     return true;
   }

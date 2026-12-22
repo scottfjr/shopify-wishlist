@@ -529,6 +529,7 @@ export async function handleMergeRequest(
       items: stateItems(result.list),
       count: result.list.length,
       notKept: result.notKept,
+      added: stateItems(result.added),
     });
   } catch (error) {
     logError("saved_items_merge_failed", {

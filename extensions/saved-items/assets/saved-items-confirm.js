@@ -160,6 +160,17 @@
     return out;
   }
 
+  function paintOne(item, meta) {
+    if (!meta) return item;
+    return {
+      p: String(item.p),
+      v: has.call(item, "v") ? item.v : meta.v,
+      t: has.call(item, "t") ? item.t : meta.t,
+      pr: has.call(item, "pr") ? item.pr : meta.pr,
+      at: item.at || meta.at,
+    };
+  }
+
   function apply(state) {
     var customerId = syncShopper(state);
     if (!customerId || !state.marketKey) return state;
@@ -168,20 +179,28 @@
     var rendered = state.items || [];
     var named = idsOf(rendered);
     var additions = retireNamed(pending.additions, named);
-    var held = retireNamed(pending.held, named);
+    // A nonempty render owns membership. Held copies then exist only to
+    // paint metadata onto that render, and must not survive into a later
+    // empty page. Empty Liquid is still treated as lagging.
+    var held = rendered.length ? [] : pending.held.slice();
+    var i;
     if (additions.length !== pending.additions.length || held.length !== pending.held.length) {
       writePending(customerId, state.marketKey, additions, held);
     }
-    var overlay = held.slice();
-    var seen = idsOf(held);
-    for (var i = 0; i < additions.length; i += 1) {
-      if (!seen[String(additions[i].p)]) overlay.push(additions[i]);
+    var meta = {};
+    for (i = 0; i < pending.held.length; i += 1) meta[String(pending.held[i].p)] = pending.held[i];
+    var items = [];
+    for (i = 0; i < rendered.length; i += 1) {
+      items.push(paintOne(rendered[i], meta[String(rendered[i].p)]));
     }
-    if (!overlay.length) return state;
-    var items = rendered.slice();
-    var present = idsOf(rendered);
+    var present = idsOf(items);
+    var overlay = additions.slice();
+    if (!rendered.length) overlay = overlay.concat(held);
     for (i = 0; i < overlay.length; i += 1) {
-      if (!present[String(overlay[i].p)]) items.push(overlay[i]);
+      if (!present[String(overlay[i].p)]) {
+        items.push(paintOne(overlay[i], meta[String(overlay[i].p)]));
+        present[String(overlay[i].p)] = true;
+      }
     }
     state.items = items;
     state.count = items.length;
@@ -195,11 +214,12 @@
     var additions = withoutId(pending.additions, item.p);
     var held = pending.held.slice();
     var seen = idsOf(held);
+    var pendingIds = idsOf(pending.additions);
     previous = previous || [];
     for (var i = 0; i < previous.length; i += 1) {
       var id = String(previous[i].p);
-      if (!seen[id] && id !== String(item.p)) {
-        held.push(stamp(previous[i]));
+      if (!seen[id] && id !== String(item.p) && !pendingIds[id]) {
+        held.push(stamp(previous[i], previous[i].at));
         seen[id] = true;
       }
     }
@@ -230,27 +250,28 @@
     var customerId = shopperId(state);
     if (!customerId || !state.marketKey) return;
     var pending = readPending(customerId, state.marketKey);
-    var kept = idsOf((result && result.items) || []);
     var dropped = {};
     var notKept = (result && result.notKept) || [];
     var i;
     for (i = 0; i < notKept.length; i += 1) {
       if (notKept[i] && notKept[i].p) dropped[String(notKept[i].p)] = true;
     }
-    var additions = pending.additions.slice();
-    submitted = submitted || [];
-    for (i = 0; i < submitted.length; i += 1) {
-      var id = String(submitted[i].p);
-      if (!kept[id] || dropped[id]) continue;
-      additions = withoutId(additions, id);
-      var confirmed = submitted[i];
-      var items = (result && result.items) || [];
-      for (var n = 0; n < items.length; n += 1) {
-        if (String(items[n].p) === id) confirmed = items[n];
-      }
-      additions.push(stamp(confirmed, Date.now()));
+    var additions = [];
+    for (i = 0; i < pending.additions.length; i += 1) {
+      if (!dropped[String(pending.additions[i].p)]) additions.push(pending.additions[i]);
     }
-    writePending(customerId, state.marketKey, additions, paintHeld(pending.held, result && result.items));
+    var held = [];
+    for (i = 0; i < pending.held.length; i += 1) {
+      if (!dropped[String(pending.held[i].p)]) held.push(pending.held[i]);
+    }
+    var added = (result && result.added) || [];
+    for (i = 0; i < added.length; i += 1) {
+      additions = withoutId(additions, added[i].p);
+      var confirmed = stamp(added[i], Date.now());
+      confirmed.at = Date.now();
+      additions.push(confirmed);
+    }
+    writePending(customerId, state.marketKey, additions, paintHeld(held, result && result.items));
   }
 
   function carryItems(held, incoming) {

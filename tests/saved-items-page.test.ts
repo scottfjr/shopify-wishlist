@@ -2023,6 +2023,57 @@ describe("fix round 9 saved page", () => {
 
     window.dispatchEvent(new window.Event("pageshow"));
     await new Promise((resolve) => setTimeout(resolve, 40));
-    expect(catalogCalls()).toBe(2);
+    expect(catalogCalls()).toBe(1);
+  });
+});
+
+describe("fix round 10 saved page", () => {
+  afterEach(() => {
+    delete (globalThis as { window?: unknown }).window;
+    delete (globalThis as { document?: unknown }).document;
+    vi.restoreAllMocks();
+    delete require.cache[
+      require.resolve("../extensions/saved-items/assets/saved-items.js")
+    ];
+  });
+
+  it("fetches the catalogue once on a populated fresh load and once more on restore", async () => {
+    const window = loadPage(`
+      <div data-saved-items-embed hidden></div>
+      ${pageHtml({
+        signedIn: true,
+        items: [{ p: "11", v: "111", t: "2026-12-22T10:00:00.000Z", pr: null }],
+      }).replace('"signedIn":true', '"signedIn":true,"customerId":"101"')}
+    `);
+    window.eval(readAsset("saved-items-confirm.js"));
+    window.eval(readAsset("saved-items-ui-core.js"));
+    window.eval(readAsset("saved-items-ui.js"));
+    const fetches: FetchCall[] = [];
+    window.fetch = (async (input: unknown, init?: RequestInit) => {
+      fetches.push({
+        url: String(input),
+        method: init?.method || "GET",
+        body: String(init?.body || ""),
+      });
+      return new Response(
+        JSON.stringify({
+          data: { nodes: [productFixture({ id: "11", title: "Coat" })] },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }) as unknown as typeof window.fetch;
+    startPage(window);
+    window.dispatchEvent(new window.Event("pageshow"));
+    await vi.waitFor(() =>
+      expect(window.document.body.textContent).toContain("Coat"),
+    );
+    const catalogCalls = () =>
+      fetches.filter((call) => call.url.includes("/api/2026-07/graphql.json")).length;
+    expect(catalogCalls()).toBe(1);
+
+    const persisted = new window.Event("pageshow");
+    Object.defineProperty(persisted, "persisted", { value: true });
+    window.dispatchEvent(persisted);
+    await vi.waitFor(() => expect(catalogCalls()).toBe(2));
   });
 });

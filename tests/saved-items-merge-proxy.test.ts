@@ -131,7 +131,17 @@ describe("AC-12 merge acts only for the signed customer", () => {
         },
       ],
       notKept: [],
-      added: [],
+      added: [
+        {
+          p: "111",
+          v: "222",
+          t: "2026-12-21T12:00:00.000Z",
+          i: null,
+          s: "storefront",
+          w: "pdp",
+          pr: null,
+        },
+      ],
     });
     const query = signedQuery({ logged_in_customer_id: "42" });
     const response = await handleMergeRequest(
@@ -156,6 +166,14 @@ describe("AC-12 merge acts only for the signed customer", () => {
     expect(await response.json()).toMatchObject({
       count: 1,
       notKept: [],
+      added: [
+        {
+          p: "111",
+          v: "222",
+          t: "2026-12-21T12:00:00.000Z",
+          pr: null,
+        },
+      ],
     });
   });
 

@@ -900,3 +900,22 @@ Later writes and other additions retiring do not refresh it. The
 saved-items page owns its own `pageshow` restore, so one restore issues
 one catalogue batch.
 
+## D-039 — Held metadata does not grant membership
+
+Date: 22 Dec 2026
+Status: implemented for Brief #7 fix round 10
+
+Pending additions are the only overlay source of membership. Held
+entries supply datetime and price for products the render or an
+addition already names. A nonempty render paints that metadata, then
+retires the held copies so a later empty page cannot resurrect them.
+An empty lagging render still shows previously held products until a
+nonempty render catches up.
+
+The merge response names the submitted entries the merge actually
+added. The client records pending additions from that field only, and
+retires any pending addition the merge reports as not kept. Copying
+metadata never creates or restamps a confirmation. A fresh saved-page
+load fetches the catalogue once; the ordinary `pageshow` that finishes
+that load is not a restore.
+

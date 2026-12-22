@@ -84,6 +84,14 @@ async function loadMergePage(html: string, storageSeed?: Record<string, string>)
         ],
         count: 1,
         notKept: [],
+        added: [
+          {
+            p: "111",
+            v: "222",
+            t: "2026-12-22T12:00:00.000Z",
+            pr: null,
+          },
+        ],
       }),
     };
   });
@@ -191,6 +199,7 @@ describe("AC-6 failed merge keeps the device list", () => {
         items: [{ p: "111", v: "222", t: "2026-12-22T12:00:00.000Z", pr: null }],
         count: 1,
         notKept: [],
+        added: [{ p: "111", v: "222", t: "2026-12-22T12:00:00.000Z", pr: null }],
       }),
     }));
     (window as unknown as { fetch: typeof retryFetch }).fetch = retryFetch;
@@ -221,6 +230,7 @@ describe("AC-4 shopper is told when items were not kept", () => {
         items: [{ p: "111", v: "222", t: "2026-12-22T12:00:00.000Z", pr: null }],
         count: 1,
         notKept: [{ p: "333", v: "444", reason: "limit" }],
+        added: [{ p: "111", v: "222", t: "2026-12-22T12:00:00.000Z", pr: null }],
       }),
     }));
     (window as unknown as { fetch: typeof fetchMock }).fetch = fetchMock;
@@ -422,6 +432,7 @@ describe("merge confirmation and in-flight saves", () => {
           items: [{ p: "111", v: "222", t: "2026-12-22T12:00:00.000Z", pr: null }],
           count: 1,
           notKept: [],
+          added: [{ p: "111", v: "222", t: "2026-12-22T12:00:00.000Z", pr: null }],
         }),
       };
     });
@@ -488,6 +499,7 @@ describe("merge confirmation and in-flight saves", () => {
         items: [{ p: "111", v: "222", t: "2026-12-22T12:00:00.000Z", pr: null }],
         count: 1,
         notKept: [],
+        added: [{ p: "111", v: "222", t: "2026-12-22T12:00:00.000Z", pr: null }],
       }),
     }));
     (window as unknown as { fetch: typeof fetchMock }).fetch = fetchMock;
@@ -535,6 +547,7 @@ describe("merge confirmation and in-flight saves", () => {
           items: [],
           count: 0,
           notKept: [{ p: "111", v: "222", reason: "invalid" }],
+          added: [],
         }),
       };
     });
@@ -613,6 +626,7 @@ describe("merge confirmation and in-flight saves", () => {
             items: [{ p: "111", v: "222", t: "2026-12-22T12:00:00.000Z", pr: null }],
             count: 1,
             notKept: [],
+            added: [{ p: "111", v: "222", t: "2026-12-22T12:00:00.000Z", pr: null }],
           }),
         };
       }

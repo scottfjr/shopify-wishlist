@@ -2,7 +2,7 @@
   var api = root.SavedItems;
   var catalog = root.SavedItemsCatalog;
   var view = root.SavedItemsPageRender;
-  if (!api || !catalog || !view || typeof document === "undefined") return;
+  if (!api||!catalog||!view||typeof document==="undefined") return;
 
   var pageState = { items: [], details: {}, pending: {} };
 
@@ -94,7 +94,7 @@
       country: page.getAttribute("data-country"),
       language: page.getAttribute("data-language"),
       batchSize: 8,
-      timeoutMs: Number(page.getAttribute("data-timeout")) || 10000,
+      timeoutMs: +page.getAttribute("data-timeout") || 10000,
     };
     function loadDetails(list) {
       if (!list.length) return;
@@ -233,7 +233,8 @@
     bind(page);
   }
 
-  function refresh() {
+  function refresh(event) {
+    if (event && event.persisted !== true) return;
     var core = root.SavedItemsUICore;
     if (core && core.refreshState) core.refreshState();
     var state = embedState();
@@ -281,7 +282,7 @@
     state: pageState,
     refresh: refresh,
     applyMergedItems: applyConfirmedList,
-    applyConfirmedList: applyConfirmedList,
+    applyConfirmedList: applyConfirmedList
   };
 
   if (document.readyState === "loading") {
@@ -290,4 +291,4 @@
     start();
   }
   root.addEventListener("pageshow", refresh);
-})(typeof window !== "undefined" ? window : global);
+})(typeof window !== "undefined" ? window : global)

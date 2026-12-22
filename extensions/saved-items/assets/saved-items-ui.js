@@ -190,9 +190,14 @@
             }
             // Response IDs update metadata of products already held. They do
             // not add membership this tab did not confirm.
-            state.items = previousSaved
-              ? core.carryItems(held, result.items || [])
-              : core.paintHeld(held, result.items || []);
+            if (previousSaved) {
+              var remaining = [];
+              for (var k = 0; k < held.length; k += 1) {
+                if (String(held[k].p) !== String(productId)) remaining.push(held[k]);
+              }
+              held = remaining;
+            }
+            state.items = core.paintHeld(held, result.items || []);
             if (result.removed) {
               var kept = [];
               for (var r = 0; r < state.items.length; r += 1) {
