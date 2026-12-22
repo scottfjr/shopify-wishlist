@@ -169,10 +169,10 @@
     return Boolean(signedIn);
   }
 
-  function productForm(block) {
-    if (!block || !block.closest) return null;
+  function productFormChoice(block) {
+    if (!block || !block.closest) return { form: null, ambiguous: false };
     var nested = block.closest("form");
-    if (nested) return nested;
+    if (nested) return { form: nested, ambiguous: false };
     var selector =
       block.getAttribute("data-variant-input-selector") || '[name="id"]';
     var productId = String(block.getAttribute("data-product-id") || "");
@@ -181,13 +181,12 @@
       block.closest("product-info") ||
       block.closest(".shopify-section, .product, [data-section-id]") ||
       block.parentElement;
-    if (!scope || !scope.querySelectorAll) return null;
+    if (!scope || !scope.querySelectorAll) return { form: null, ambiguous: false };
     var forms = scope.querySelectorAll("form");
-    var matched = null;
-    var plain = null;
-    var plainCount = 0;
-    var plainCart = null;
-    var plainCartCount = 0;
+    var matched = [];
+    var matchedCart = [];
+    var plain = [];
+    var plainCart = [];
     for (var i = 0; i < forms.length; i += 1) {
       var form = forms[i];
       if (!form.querySelector(selector)) continue;
@@ -196,20 +195,24 @@
       var cart = form.getAttribute("data-type") === "add-to-cart-form";
       if (ownerId) {
         if (ownerId !== productId) continue;
-        if (!matched || cart) matched = form;
+        matched.push(form);
+        if (cart) matchedCart.push(form);
         continue;
       }
-      plainCount += 1;
-      plain = form;
-      if (cart) {
-        plainCartCount += 1;
-        plainCart = form;
-      }
+      plain.push(form);
+      if (cart) plainCart.push(form);
     }
-    if (matched) return matched;
-    if (plainCartCount === 1) return plainCart;
-    if (plainCount === 1) return plain;
-    return null;
+    if (matched.length === 1) return { form: matched[0], ambiguous: false };
+    if (matchedCart.length === 1) return { form: matchedCart[0], ambiguous: false };
+    if (matched.length > 1) return { form: null, ambiguous: true };
+    if (plainCart.length === 1) return { form: plainCart[0], ambiguous: false };
+    if (plain.length === 1) return { form: plain[0], ambiguous: false };
+    return { form: null, ambiguous: plain.length > 1 };
+  }
+
+  function productForm(block) {
+    var choice = productFormChoice(block);
+    return choice.ambiguous ? null : choice.form;
   }
 
   function labelRoot(block) {
@@ -233,6 +236,7 @@
     confirmOrRevert: confirmOrRevert,
     shouldContactProxy: shouldContactProxy,
     productForm: productForm,
+    productFormChoice: productFormChoice,
     labelRoot: labelRoot,
   };
 

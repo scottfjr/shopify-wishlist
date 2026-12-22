@@ -552,6 +552,65 @@ describe("saved items page", () => {
       lookup.document.querySelector("[data-saved-items-availability]")?.textContent,
     ).toBe("This item could not be loaded.");
     expect(lookup.document.querySelector("[data-saved-items-size]")).toBeNull();
+    expect(
+      lookup.document.querySelector("[data-saved-items-entry]")?.className,
+    ).not.toContain("saved-items-page__item--unavailable");
+
+    const hiddenLookup = loadPage(
+      pageHtml({
+        signedIn: true,
+        unavailable: "hide",
+        items: [{ p: "11", v: "999", t: "2026-12-22T10:00:00.000Z", pr: null }],
+      }),
+    );
+    mockFetch(hiddenLookup, (call) => {
+      if (call.body.includes("SavedVariant")) {
+        throw new Error("variant lookup failed");
+      }
+      return { data: { nodes: [productFixture({ id: "11", title: "Coat" })] } };
+    });
+    startPage(hiddenLookup);
+    await vi.waitFor(() =>
+      expect(hiddenLookup.document.body.textContent).toContain(
+        "This item could not be loaded.",
+      ),
+    );
+    expect(hiddenLookup.document.querySelector("[data-saved-items-entry]")).toBeTruthy();
+    expect(
+      hiddenLookup.document.querySelector("[data-saved-items-page-remove]"),
+    ).toBeTruthy();
+    expect(
+      hiddenLookup.document.querySelector("[data-saved-items-entry]")?.className,
+    ).not.toContain("saved-items-page__item--unavailable");
+
+    const hiddenPage = loadPage(
+      pageHtml({
+        signedIn: true,
+        unavailable: "hide",
+        items: [{ p: "11", v: "51", t: "2026-12-22T10:00:00.000Z", pr: null }],
+      }),
+    );
+    mockFetch(hiddenPage, (call) => {
+      if (call.body.includes("MoreVariants")) {
+        throw new Error("variant page failed");
+      }
+      const product = productFixture({ id: "11", title: "Coat" });
+      product.variants.pageInfo = { hasNextPage: true, endCursor: "cursor-1" };
+      return { data: { nodes: [product] } };
+    });
+    startPage(hiddenPage);
+    await vi.waitFor(() =>
+      expect(hiddenPage.document.body.textContent).toContain(
+        "This item could not be loaded.",
+      ),
+    );
+    expect(hiddenPage.document.querySelector("[data-saved-items-entry]")).toBeTruthy();
+    expect(
+      hiddenPage.document.querySelector("[data-saved-items-page-remove]"),
+    ).toBeTruthy();
+    expect(
+      hiddenPage.document.querySelector("[data-saved-items-entry]")?.className,
+    ).not.toContain("saved-items-page__item--unavailable");
 
     const foreign = loadPage(
       pageHtml({

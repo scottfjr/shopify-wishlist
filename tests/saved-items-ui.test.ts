@@ -502,6 +502,101 @@ describe("saved-items UI control", () => {
     expect(stored).toContain('"amount":"22.00"');
   });
 
+  it("refuses a save when product forms cannot be told apart", () => {
+    const unmarked = loadPage(`
+      ${stateHtml(false)}
+      <div class="shopify-section">
+        <form data-type="add-to-cart-form">
+          <input type="hidden" name="id" value="12" />
+        </form>
+        <form data-type="add-to-cart-form">
+          <select name="id"><option value="22" selected>22</option></select>
+        </form>
+        <div class="shopify-block shopify-app-block">
+          <div
+            data-saved-items-block
+            data-product-id="2"
+            data-variant-id="21"
+            data-variant-input-selector='[name="id"]'
+            data-surface="pdp"
+          >
+            <button type="button" data-saved-items-toggle aria-pressed="false">
+              <span data-saved-items-label>Save</span>
+            </button>
+            <p data-saved-items-status hidden></p>
+            <script type="application/json" data-saved-items-prices>
+              {"21":{"amount":"10.00","currency":"GBP"},"22":{"amount":"50.00","currency":"GBP"}}
+            </script>
+            <template data-saved-items-labels>
+              <span data-label-save>Save</span>
+              <span data-label-saved>Saved</span>
+            </template>
+          </div>
+        </div>
+      </div>
+    `);
+    mockWindowFetch(unmarked.window, () => {
+      throw new Error("proxy should not be called");
+    });
+    qs(unmarked.document, "[data-saved-items-toggle]").click();
+    expect(unmarked.window.localStorage.getItem("saved_items_640264ab53e5")).toBeNull();
+    expect(
+      qs(unmarked.document, "[data-saved-items-toggle]").getAttribute("aria-pressed"),
+    ).toBe("false");
+    expect(qs(unmarked.document, "[data-saved-items-status]").textContent).toBe(
+      "Failed",
+    );
+
+    const conflicting = (first: string, second: string) => `
+      ${stateHtml(false)}
+      <div class="shopify-section">
+        <form data-type="add-to-cart-form">
+          <input type="hidden" name="id" value="${first}" />
+          <input type="hidden" name="product-id" value="2" />
+        </form>
+        <form data-type="add-to-cart-form">
+          <input type="hidden" name="id" value="${second}" />
+          <input type="hidden" name="product-id" value="2" />
+        </form>
+        <div class="shopify-block shopify-app-block">
+          <div
+            data-saved-items-block
+            data-product-id="2"
+            data-variant-id="21"
+            data-variant-input-selector='[name="id"]'
+            data-surface="pdp"
+          >
+            <button type="button" data-saved-items-toggle aria-pressed="false">
+              <span data-saved-items-label>Save</span>
+            </button>
+            <p data-saved-items-status hidden></p>
+            <script type="application/json" data-saved-items-prices>
+              {"21":{"amount":"10.00","currency":"GBP"},"22":{"amount":"50.00","currency":"GBP"}}
+            </script>
+            <template data-saved-items-labels>
+              <span data-label-save>Save</span>
+              <span data-label-saved>Saved</span>
+            </template>
+          </div>
+        </div>
+      </div>
+    `;
+    for (const order of [
+      ["22", "12"],
+      ["12", "22"],
+    ] as const) {
+      const page = loadPage(conflicting(order[0], order[1]));
+      mockWindowFetch(page.window, () => {
+        throw new Error("proxy should not be called");
+      });
+      qs(page.document, "[data-saved-items-toggle]").click();
+      expect(page.window.localStorage.getItem("saved_items_640264ab53e5")).toBeNull();
+      expect(
+        qs(page.document, "[data-saved-items-toggle]").getAttribute("aria-pressed"),
+      ).toBe("false");
+    }
+  });
+
   it("refreshes every control for a product after save and remove", async () => {
     const html = (signedIn: boolean) => `
       ${stateHtml(signedIn)}

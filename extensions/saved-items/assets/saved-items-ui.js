@@ -51,13 +51,11 @@
   }
 
   function selectedVariantId(block) {
+    var choice = api.productFormChoice(block);
+    if (choice.ambiguous) return null;
     var selector = block.getAttribute("data-variant-input-selector") || '[name="id"]';
-    var form = api.productForm(block);
-    var input = form ? form.querySelector(selector) : null;
-    // Read the theme's current variant only when saving a product that is not saved.
-    if (input && "value" in input) {
-      return input.value ? String(input.value) : null;
-    }
+    var input = choice.form ? choice.form.querySelector(selector) : null;
+    if (input && "value" in input) return input.value ? String(input.value) : null;
     var rendered = block.getAttribute("data-variant-id");
     return rendered ? String(rendered) : null;
   }
@@ -149,7 +147,6 @@
         var selector =
           block.getAttribute("data-variant-input-selector") || '[name="id"]';
         var input = form ? form.querySelector(selector) : null;
-        // Dawn radios sit outside the form and point at it with form=.
         if (
           !form ||
           !input ||
@@ -180,6 +177,11 @@
 
       var items = currentItems(state, storage);
       var previousSaved = api.hasProduct(items, productId);
+      if (!previousSaved && api.productFormChoice(block).ambiguous) {
+        showStatus(block, strings.failed);
+        announce(strings.failed);
+        return;
+      }
       var variantId = previousSaved ? null : selectedVariantId(block);
       var optimisticSaved = !previousSaved;
       var requestId = String(Date.now()) + ":" + String(Math.random());

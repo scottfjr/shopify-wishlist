@@ -368,8 +368,10 @@ not sellable stay in the selector and are labelled out of stock. A
 Storefront `nodes` miss, or a saved variant that cannot be resolved,
 is "no longer available". A returned product whose saved variant is
 out of stock is out of stock, even when another size can still be
-sold. Language context maps Liquid locale codes onto Storefront
-`LanguageCode` values, including regional codes such as `PT_BR`.
+sold. A failed variant lookup or variant page is a load failure, not
+"no longer available", and hide mode keeps that row visible. Language
+context maps Liquid locale codes onto Storefront `LanguageCode`
+values, including regional codes such as `PT_BR`.
 
 ## D-016 — Size change keeps saved date and price-when-saved
 
@@ -427,8 +429,12 @@ Changing size in place stays on the saved items page. After a
 confirmed save or remove, every control for that product is refreshed.
 
 The form is chosen by Shopify's `product-id` field when more than one
-product form is in scope. If the forms cannot be told apart, the
-control does not guess. A standalone variant lookup is kept only when
-that variant belongs to the saved product. A failed catalogue slot or
-variant lookup is an error, not a confirmed miss. A saved entry with
-no variant keeps the size choice empty until the shopper picks one.
+product form is in scope. One add-to-cart form may still be preferred
+over an installment form for the same product. If two add-to-cart
+forms identify the same product, or unmarked forms cannot be told
+apart, the control does not guess and does not fall back to the Liquid
+variant. A save in that case shows the failure message and writes
+nothing. A standalone variant lookup is kept only when that variant
+belongs to the saved product. A failed catalogue slot or variant
+lookup is an error, not a confirmed miss. A saved entry with no
+variant keeps the size choice empty until the shopper picks one.

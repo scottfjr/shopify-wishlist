@@ -54,9 +54,9 @@
     var product = detail && detail.product;
     var failed = detail && detail.error;
     var missing = detail && !detail.error && !product;
-    var unresolved = Boolean(product && item.v && !catalog.findVariant(product, item.v));
-    if ((missing || unresolved) && hideUnavailable) return "";
     var variant = product ? catalog.findVariant(product, item.v) : null;
+    var unresolved = Boolean(!failed && product && item.v && !variant);
+    if ((missing || unresolved) && hideUnavailable) return "";
     var price =
       variant && variant.price
         ? {
@@ -83,7 +83,6 @@
       (variant && variant.image && variant.image.url) ||
       (product && product.featuredImage && product.featuredImage.url) ||
       "";
-    unresolved = Boolean(product && item.v && !variant);
     var heading = product
       ? product.title
       : !detail
