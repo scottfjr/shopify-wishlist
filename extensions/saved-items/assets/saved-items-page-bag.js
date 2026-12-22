@@ -194,6 +194,11 @@
         setPageStatus(page, strings.choose);
         return;
       }
+      var chosen = catalog.findVariant(resolvedProduct(item.p), variantId);
+      if (chosen && chosen.availableForSale === false) {
+        setPageStatus(page, strings.soldOut);
+        return;
+      }
       pending[productId] = true;
       button.disabled = true;
       setPageStatus(page, "");
@@ -225,6 +230,9 @@
             (id === wanted || namedId === wanted);
           if (result.status === 200 && result.answered && consistent) {
             setPageStatus(page, strings.moved);
+            if (root.SavedItemsPageBagRefresh) {
+              root.SavedItemsPageBagRefresh.refresh(page);
+            }
             return;
           }
           var reason =
