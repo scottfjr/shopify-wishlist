@@ -150,13 +150,12 @@ function storefrontItem(
   };
 }
 
-async function extraSurfaces(admin: AdminGraphqlClient): Promise<string[]> {
-  try {
-    const raw = await readSettingsDocument(admin);
-    return carouselNamesFromSettings(raw);
-  } catch {
-    return [];
-  }
+async function extraSurfaces(
+  admin: AdminGraphqlClient,
+  snapshot?: Record<string, unknown>,
+): Promise<string[]> {
+  const raw = snapshot ?? (await readSettingsDocument(admin));
+  return carouselNamesFromSettings(raw);
 }
 
 function surfaceFrom(
@@ -511,9 +510,10 @@ export async function handleMergeRequest(
 
   try {
     const admin = await getAdmin(verified.shop);
+    const snapshot = await readSettingsDocument(admin);
     const partitioned = partitionGuestItems(
       payload.items,
-      await extraSurfaces(admin),
+      await extraSurfaces(admin, snapshot),
     );
     const result = await mergeGuestList(
       admin,
@@ -521,6 +521,7 @@ export async function handleMergeRequest(
       marketKey,
       partitioned.valid,
       partitioned.invalid,
+      snapshot,
     );
     return Response.json({
       items: stateItems(result.list),

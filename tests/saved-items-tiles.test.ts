@@ -74,6 +74,7 @@ async function loadTiles(html: string, url = "https://shop.example/collections/a
   window.eval(readAsset("saved-items-ui-core.js"));
   window.eval(readAsset("saved-items-ui.js"));
   window.eval(readAsset("saved-items-tiles-config.js"));
+  window.eval(readAsset("saved-items-tiles-dom.js"));
   window.eval(readAsset("saved-items-tiles.js"));
   await new Promise((resolve) => setTimeout(resolve, 20));
   return {
@@ -82,11 +83,13 @@ async function loadTiles(html: string, url = "https://shop.example/collections/a
     tiles: (
       window as unknown as {
         SavedItemsTiles: {
+          scan: () => void;
           scanCount: number;
           diagnostics: {
             tilesProcessed: number;
             controlsAttached: number;
             skipped: { unidentified: number; conflict: number };
+            unnamed: number;
           };
         };
       }
@@ -232,25 +235,30 @@ describe("tile controls", () => {
   });
 
   it("AC-6 quick view follows its own form variant", async () => {
-    const { document, window } = await loadTiles(`
+    const { document, window, tiles } = await loadTiles(`
       ${stateBlock({ signedIn: false, items: [] })}
-      ${dawnTile("11", "One")}
-      <quick-add-modal>
-        <product-info data-product-id="22">
-          <form data-type="add-to-cart-form">
-            <input type="hidden" name="id" value="99" />
-            <input type="hidden" name="product-id" value="22" />
-          </form>
-        </product-info>
-      </quick-add-modal>
+      <div class="shopify-section">
+        <form id="product-form" data-type="add-to-cart-form">
+          <input type="hidden" name="id" value="11" />
+          <input type="hidden" name="product-id" value="11" />
+        </form>
+        ${dawnTile("11", "One")}
+        <quick-add-modal></quick-add-modal>
+      </div>
     `);
     window.fetch = (async () => {
       throw new Error("proxy should not be called");
     }) as unknown as typeof window.fetch;
-    const other = document.querySelector("#product-form [name='id']");
-    void other;
-    const tileVariant = document.querySelector(".product-card-wrapper input");
-    void tileVariant;
+    expect(document.querySelector("quick-add-modal [data-saved-items-toggle]")).toBeNull();
+    document.querySelector("quick-add-modal")!.innerHTML = `
+      <product-info data-product-id="22">
+        <h2>Quick view product</h2>
+        <form data-type="add-to-cart-form">
+          <input type="hidden" name="id" value="99" />
+          <input type="hidden" name="product-id" value="22" />
+        </form>
+      </product-info>`;
+    tiles.scan();
     const formInput = document.querySelector(
       "quick-add-modal [name='id']",
     ) as unknown as { value: string };
@@ -263,6 +271,30 @@ describe("tile controls", () => {
       window.localStorage.getItem("saved_items_640264ab53e5") || "[]",
     ) as Array<{ p: string; v: string | null; w: string }>;
     expect(stored[0]).toMatchObject({ p: "22", v: "77", w: "quickview" });
+
+    const emptyForm = await loadTiles(`
+      ${stateBlock({ signedIn: false, items: [] })}
+      <div class="shopify-section">
+        <form id="sibling-form" data-type="add-to-cart-form">
+          <input type="hidden" name="id" value="55" />
+          <input type="hidden" name="product-id" value="33" />
+        </form>
+        <quick-add-modal>
+          <product-info data-product-id="33">
+            <h2>No local form</h2>
+          </product-info>
+        </quick-add-modal>
+      </div>
+    `);
+    (
+      emptyForm.document.querySelector(
+        "quick-add-modal [data-saved-items-toggle]",
+      ) as unknown as { click: () => void }
+    ).click();
+    const emptyStored = JSON.parse(
+      emptyForm.window.localStorage.getItem("saved_items_640264ab53e5") || "[]",
+    ) as Array<{ p: string; v: string | null }>;
+    expect(emptyStored[0]).toMatchObject({ p: "33", v: null });
   });
 
   it("AC-7/8/8a records classified surface, product-only save, and marker price only", async () => {
@@ -456,6 +488,7 @@ describe("embed payload", () => {
       "saved-items-ui.js",
       "saved-items-merge.js",
       "saved-items-tiles-config.js",
+      "saved-items-tiles-dom.js",
       "saved-items-tiles.js",
       "saved-items.css",
     ];
@@ -498,5 +531,263 @@ describe("product page selector from app settings", () => {
     });
     expect(html).toContain('data-product-id-selector="[data-owner]"');
     expect(source).not.toContain("block.settings.product_id_selector");
+
+    const window = new Window({ url: "https://shop.example/products/demo" });
+    const document = window.document;
+    document.body.innerHTML = `
+      ${stateBlock({ signedIn: false, items: [] })}
+      <product-info>
+        <form id="wrong">
+          <input type="hidden" name="id" value="99" />
+          <input type="hidden" name="product-id" value="11" />
+        </form>
+        <form id="right">
+          <input type="hidden" name="id" value="22" />
+          <input data-owner value="11" />
+        </form>
+        ${html}
+      </product-info>`;
+    (globalThis as unknown as { window: Window }).window = window;
+    (globalThis as unknown as { document: typeof document }).document = document;
+    delete require.cache[require.resolve("../extensions/saved-items/assets/saved-items.js")];
+    require("../extensions/saved-items/assets/saved-items.js");
+    window.eval(readAsset("saved-items-form.js"));
+    window.eval(readAsset("saved-items-ui-core.js"));
+    window.eval(readAsset("saved-items-ui.js"));
+    (
+      document.querySelector("[data-saved-items-toggle]") as unknown as { click: () => void }
+    ).click();
+    const stored = JSON.parse(
+      window.localStorage.getItem("saved_items_640264ab53e5") || "[]",
+    ) as Array<{ p: string; v: string | null }>;
+    expect(stored[0]).toMatchObject({ p: "11", v: "22" });
   });
 });
+
+describe("fix round 1", () => {
+  it("keeps one confirmed state across save, remove, rescans, and late copies", async () => {
+    const fetches: FetchCall[] = [];
+    const { document, window, tiles } = await loadTiles(`
+      ${stateBlock({ signedIn: true, items: [] })}
+      <span data-saved-items-count></span>
+      <div id="product-grid">${dawnTile("11", "One")}</div>
+    `);
+    window.fetch = (async (input: unknown, init?: RequestInit) => {
+      const url = String(input);
+      fetches.push({ url, method: init?.method || "POST", body: String(init?.body || "") });
+      const saving = url.endsWith("/save");
+      return new Response(
+        JSON.stringify({
+          items: saving ? [{ p: "11", v: null }] : [],
+          count: saving ? 1 : 0,
+          removed: null,
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }) as unknown as typeof window.fetch;
+
+    (
+      document.querySelector("[data-saved-items-toggle]") as unknown as { click: () => void }
+    ).click();
+    await vi.waitFor(() =>
+      expect(document.querySelector("[data-saved-items-count]")?.textContent).toBe("1"),
+    );
+    document.body.insertAdjacentHTML("beforeend", "<p>unrelated</p>");
+    document
+      .querySelector("#product-grid")!
+      .insertAdjacentHTML("beforeend", dawnTile("11", "One copy"));
+    await vi.waitFor(() =>
+      expect(document.querySelectorAll("[data-saved-items-tile-control]")).toHaveLength(2),
+    );
+    expect(
+      [...document.querySelectorAll("[data-saved-items-toggle]")].every(
+        (button) => button.getAttribute("aria-pressed") === "true",
+      ),
+    ).toBe(true);
+    expect(document.querySelector("[data-saved-items-count]")?.textContent).toBe("1");
+
+    (
+      document.querySelector("[data-saved-items-toggle]") as unknown as { click: () => void }
+    ).click();
+    await vi.waitFor(() => expect(fetches).toHaveLength(2));
+    expect(fetches[1]?.url).toContain("/remove");
+    await vi.waitFor(() =>
+      expect(document.querySelector("[data-saved-items-count]")?.textContent).toBe("0"),
+    );
+    document.body.insertAdjacentHTML("beforeend", "<p>again</p>");
+    tiles.scan();
+    expect(
+      [...document.querySelectorAll("[data-saved-items-toggle]")].every(
+        (button) => button.getAttribute("aria-pressed") === "false",
+      ),
+    ).toBe(true);
+    expect(document.querySelector("[data-saved-items-count]")?.textContent).toBe("0");
+  });
+
+  it("reads each product-ID source only on matching elements and scopes nested tiles", async () => {
+    const { document } = await loadTiles(`
+      ${stateBlock({ signedIn: false, items: [] })}
+      <div class="product-card-wrapper" id="layout-77"><a href="/products/x">Bare</a></div>
+      <div class="product-card-wrapper" data-id="88"><a href="/products/y">Other</a></div>
+      <div class="product-card-wrapper" id="outer">
+        <a id="CardLink-template--1__grid-11" href="/products/11">Outer</a>
+        <article data-saved-items-product="22">
+          <a href="/products/22">Inner</a>
+        </article>
+      </div>
+    `);
+    expect(
+      document
+        .querySelector("#outer > [data-saved-items-tile-control]")
+        ?.getAttribute("data-product-id"),
+    ).toBe("11");
+    expect(
+      document
+        .querySelector("[data-saved-items-product='22'] [data-saved-items-toggle]")
+        ?.closest("[data-saved-items-block]")
+        ?.getAttribute("data-product-id"),
+    ).toBe("22");
+    expect(document.querySelector("#layout-77 [data-saved-items-toggle]")).toBeNull();
+    expect(document.querySelector("[data-id='88'] [data-saved-items-toggle]")).toBeNull();
+  });
+
+  it("re-evaluates reused wrappers and keeps diagnostics stable", async () => {
+    const { document, tiles } = await loadTiles(`
+      ${stateBlock({ signedIn: false, items: [] })}
+      <div class="product-card-wrapper" id="slot"></div>
+    `);
+    expect(tiles.diagnostics.skipped.unidentified).toBe(1);
+    document.querySelector("#slot")!.innerHTML = dawnTile("11", "One").replace(
+      'class="product-card-wrapper"',
+      'class="card"',
+    );
+    tiles.scan();
+    expect(document.querySelector("#slot [data-saved-items-toggle]")).toBeTruthy();
+    expect(tiles.diagnostics.controlsAttached).toBe(1);
+    expect(tiles.diagnostics.tilesProcessed).toBe(1);
+
+    document.querySelector("#slot")!.innerHTML = `
+      <a id="CardLink-template--1__grid-11" href="/products/11">One</a>
+      <a id="CardLink-template--1__grid-12" href="/products/12">Two</a>`;
+    tiles.scan();
+    expect(document.querySelector("#slot [data-saved-items-toggle]")).toBeNull();
+    expect(tiles.diagnostics.skipped.conflict).toBe(1);
+    tiles.scan();
+    expect(tiles.diagnostics.skipped.conflict).toBe(1);
+    expect(tiles.diagnostics.tilesProcessed).toBe(1);
+  });
+
+  it("places the control outside links and cancels activation before theme handlers", async () => {
+    const { document, window } = await loadTiles(`
+      ${stateBlock({ signedIn: false, items: [] })}
+      <a class="product-card-wrapper" data-saved-items-product="11" href="/products/11">
+        Linked tile
+        <span data-saved-items-heart></span>
+      </a>
+      <div class="product-card-wrapper" id="clickable">
+        <a id="CardLink-template--1__grid-12" href="/products/12">Twelve</a>
+      </div>
+    `);
+    const linked = document.querySelector("[data-saved-items-product='11']")!;
+    const linkedControl = linked.nextElementSibling;
+    expect(linkedControl?.hasAttribute("data-saved-items-tile-control")).toBe(true);
+    expect(linked.querySelector("[data-saved-items-toggle]")).toBeNull();
+    expect(linked.querySelector("[data-saved-items-heart] [data-saved-items-toggle]")).toBeNull();
+
+    const tile = document.querySelector("#clickable")!;
+    let themeRan = false;
+    tile.addEventListener("click", () => {
+      themeRan = true;
+    });
+    const button = tile.querySelector("[data-saved-items-toggle]")!;
+    const event = new window.MouseEvent("click", { bubbles: true, cancelable: true });
+    button.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+    expect(themeRan).toBe(false);
+  });
+
+  it("treats an empty range marker as present and reads a container price pair", async () => {
+    const { document, window } = await loadTiles(`
+      ${stateBlock({ signedIn: false, items: [] })}
+      <article data-saved-items-product="11" data-saved-items-price="19.99" data-saved-items-currency="GBP">
+        <a href="/products/11">Container price</a>
+      </article>
+      <article data-saved-items-product="12">
+        <a href="/products/12">Empty range</a>
+        <span data-saved-items-price="10.00" data-saved-items-price-max="" data-saved-items-currency="GBP"></span>
+      </article>
+    `);
+    (
+      document.querySelector("[data-saved-items-product='11'] + [data-saved-items-tile-control] [data-saved-items-toggle], [data-saved-items-product='11'] [data-saved-items-toggle]") as unknown as {
+        click: () => void;
+      }
+    ).click();
+    (
+      document.querySelector("[data-saved-items-product='12'] [data-saved-items-toggle]") as unknown as {
+        click: () => void;
+      }
+    ).click();
+    const stored = JSON.parse(
+      window.localStorage.getItem("saved_items_640264ab53e5") || "[]",
+    ) as Array<{ p: string; pr: unknown }>;
+    expect(stored.find((item) => item.p === "11")?.pr).toEqual({
+      amount: "19.99",
+      currency: "GBP",
+    });
+    expect(stored.find((item) => item.p === "12")?.pr).toBeNull();
+  });
+
+  it("resolves accessible names from the guide carousel example and the tile name attribute", async () => {
+    const { document, tiles } = await loadTiles(`
+      ${stateBlock({ signedIn: false, items: [] })}
+      <section class="recommendations-carousel">
+        <article class="product-tile" data-saved-items-product="11">
+          <a href="/products/example">Example product</a>
+          <span data-saved-items-heart></span>
+        </article>
+      </section>
+      <article data-saved-items-product="12" data-saved-items-name="Named tile">
+        <a href="/products/12">Ignored link text</a>
+      </article>
+      <article data-saved-items-product="13"></article>
+    `);
+    expect(
+      document
+        .querySelector("[data-saved-items-product='11'] [data-saved-items-toggle]")
+        ?.getAttribute("aria-label"),
+    ).toBe("Save Example product");
+    expect(
+      document
+        .querySelector("[data-saved-items-product='12'] [data-saved-items-toggle]")
+        ?.getAttribute("aria-label"),
+    ).toBe("Save Named tile");
+    expect(
+      document
+        .querySelector("[data-saved-items-product='13'] [data-saved-items-toggle]")
+        ?.getAttribute("aria-label"),
+    ).toBeNull();
+    expect(tiles.diagnostics.unnamed).toBe(1);
+  });
+
+  it("drops invalid configured surface names and keeps scanning after a bad selector", async () => {
+    const { document, window } = await loadTiles(`
+      ${stateBlock({ signedIn: false, items: [] })}
+      <script type="application/json" data-saved-items-config>${JSON.stringify({
+        surfaceRules: [
+          { value: "New Arrivals", selector: ".new-arrivals" },
+          { value: "new-arrivals", selector: ".new-arrivals" },
+        ],
+        quickViewSelector: ":::bad",
+      })}</script>
+      <div class="new-arrivals">${dawnTile("11", "One")}</div>
+    `);
+    (
+      document.querySelector("[data-saved-items-toggle]") as unknown as { click: () => void }
+    ).click();
+    const stored = JSON.parse(
+      window.localStorage.getItem("saved_items_640264ab53e5") || "[]",
+    ) as Array<{ w: string }>;
+    expect(stored[0]?.w).toBe("new-arrivals");
+  });
+});
+

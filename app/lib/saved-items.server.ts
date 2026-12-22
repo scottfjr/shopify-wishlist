@@ -1,6 +1,11 @@
 import { adminJson, type AdminGraphqlClient } from "./admin";
 import { logError } from "./log.server";
-import { SYSTEM_MAX, readSettings, validateSettings } from "./settings.server";
+import {
+  DEFAULT_SETTINGS,
+  SYSTEM_MAX,
+  readSettings,
+  validateSettings,
+} from "./settings.server";
 
 export const LIST_NAMESPACE = "$app";
 export const FIELD_SIZE_GUARD_BYTES = 120 * 1024;
@@ -183,7 +188,26 @@ function serializeList(items: SavedItem[]): string {
   return JSON.stringify(items);
 }
 
-async function configuredLimit(admin: AdminGraphqlClient): Promise<number> {
+function limitFromDocument(raw: Record<string, unknown>): number {
+  const validated = validateSettings({
+    savedItemsLimit: Number(
+      raw.savedItemsLimit ?? DEFAULT_SETTINGS.savedItemsLimit,
+    ),
+    systemMax:
+      raw.systemMax == null ? undefined : Number(raw.systemMax),
+    unavailableItems:
+      raw.unavailableItems === undefined
+        ? undefined
+        : (raw.unavailableItems as "show" | "hide"),
+  });
+  return Math.min(validated.savedItemsLimit, SYSTEM_MAX);
+}
+
+async function configuredLimit(
+  admin: AdminGraphqlClient,
+  snapshot?: Record<string, unknown>,
+): Promise<number> {
+  if (snapshot) return limitFromDocument(snapshot);
   const settings = await readSettings(admin);
   const validated = validateSettings({
     savedItemsLimit: settings.savedItemsLimit,
@@ -456,10 +480,11 @@ export async function mergeGuestList(
   marketKey: string,
   guestItems: SavedItem[],
   invalid: Array<{ p: string | null; v: string | null; reason: "invalid" | "limit" }>,
+  settingsSnapshot?: Record<string, unknown>,
 ): Promise<MergeWriteResult> {
   const { computeMerge } = await import("./saved-items-merge.server");
   await ensureListDefinition(admin, marketKey);
-  const limit = await configuredLimit(admin);
+  const limit = await configuredLimit(admin, settingsSnapshot);
 
   let lastError: unknown;
   for (let attempt = 1; attempt <= MAX_WRITE_ATTEMPTS; attempt += 1) {

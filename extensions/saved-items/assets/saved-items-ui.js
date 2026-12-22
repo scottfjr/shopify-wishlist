@@ -25,6 +25,7 @@
     if (!boundState) return;
     boundState.items = items || [];
     boundState.count = count || 0;
+    core.writeState(boundState);
     core.renderAll(boundState, root.localStorage);
   }
 
@@ -55,7 +56,9 @@
       }
     });
 
-    document.addEventListener("click", function (event) {
+    document.addEventListener(
+      "click",
+      function (event) {
       var button =
         event.target && event.target.closest
           ? event.target.closest("[data-saved-items-toggle]")
@@ -63,6 +66,7 @@
       if (!button) return;
       if (event.preventDefault) event.preventDefault();
       if (event.stopPropagation) event.stopPropagation();
+      if (event.stopImmediatePropagation) event.stopImmediatePropagation();
       var block = button.closest("[data-saved-items-block]");
       if (!block || !state.savingAvailable || !state.marketKey) return;
 
@@ -129,6 +133,7 @@
             );
           }
           state.count = api.readGuestList(state.marketKey, storage).length;
+          core.writeState(state);
           core.renderAll(state, storage);
           if (guestResult.removed) {
             var guestMessage = core.interpolate(strings.removedOldest, guestResult.removed.p);
@@ -160,6 +165,7 @@
           settle(function (result) {
             state.items = result.items || [];
             state.count = result.count || 0;
+            core.writeState(state);
             var confirmedSaved = api.hasProduct(state.items, productId);
             core.renderAll(state, storage);
             if (result.removed) {
@@ -178,7 +184,9 @@
             core.announce(strings.failed);
           }),
         );
-    });
+      },
+      true,
+    );
   }
 
   root.SavedItemsUI = {

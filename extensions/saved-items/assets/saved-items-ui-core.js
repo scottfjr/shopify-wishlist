@@ -2,14 +2,25 @@
   var api = root.SavedItems;
   if (!api) return;
 
+  var liveState = null;
+
   function readState() {
+    if (liveState) return liveState;
     var node = document.querySelector("[data-saved-items-state]");
     if (!node || !node.textContent) return null;
     try {
-      return JSON.parse(node.textContent);
+      liveState = JSON.parse(node.textContent);
+      return liveState;
     } catch (error) {
       return null;
     }
+  }
+
+  function writeState(state) {
+    if (!state) return;
+    liveState = state;
+    var node = document.querySelector("[data-saved-items-state]");
+    if (node) node.textContent = JSON.stringify(state);
   }
 
   function ensureLiveRegion() {
@@ -141,6 +152,7 @@
 
   root.SavedItemsUICore = {
     readState: readState,
+    writeState: writeState,
     announce: announce,
     interpolate: interpolate,
     currentItems: currentItems,

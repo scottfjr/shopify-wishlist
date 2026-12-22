@@ -68,7 +68,21 @@ function signedQuery(
 
 async function getAdmin() {
   return {
-    graphql: async () => Response.json({ data: {} }),
+    graphql: async () =>
+      Response.json({
+        data: {
+          shop: {
+            id: "gid://shopify/Shop/1",
+            metafield: {
+              value: JSON.stringify({
+                savedItemsLimit: 250,
+                systemMax: 500,
+                unavailableItems: "show",
+              }),
+            },
+          },
+        },
+      }),
   };
 }
 

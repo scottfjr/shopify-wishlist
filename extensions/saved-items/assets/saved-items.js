@@ -314,8 +314,19 @@
                 },
                 function () {
                   loadScript(
-                    src.replace(/saved-items\.js/, "saved-items-tiles.js"),
-                    "data-saved-items-tiles",
+                    src.replace(/saved-items\.js/, "saved-items-tiles-dom.js"),
+                    "data-saved-items-tiles-dom",
+                  );
+                  whenReady(
+                    function () {
+                      return Boolean(root.SavedItemsTilesDom);
+                    },
+                    function () {
+                      loadScript(
+                        src.replace(/saved-items\.js/, "saved-items-tiles.js"),
+                        "data-saved-items-tiles",
+                      );
+                    },
                   );
                 },
               );

@@ -24,6 +24,7 @@
     var selector =
       block.getAttribute("data-variant-input-selector") || '[name="id"]';
     var scope =
+      block.closest("[data-saved-items-quickview-root]") ||
       block.closest("product-info") ||
       block.closest(".shopify-section, .product, [data-section-id]") ||
       block.parentElement;

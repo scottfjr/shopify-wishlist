@@ -119,6 +119,9 @@
     state.items = result.items;
     state.count = result.count;
     writeState(state);
+    if (root.SavedItemsUICore && root.SavedItemsUICore.writeState) {
+      root.SavedItemsUICore.writeState(state);
+    }
     clearSubmitted(state.marketKey, storage, submittedRaw, submittedItems);
     if (root.SavedItemsUI && root.SavedItemsUI.applyMergedState) {
       root.SavedItemsUI.applyMergedState(state.items, state.count);

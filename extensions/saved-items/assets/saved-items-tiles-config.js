@@ -1,11 +1,9 @@
 (function (root) {
+  var TOKEN = /^[a-z][a-z0-9-]{0,63}$/;
   var DEFAULTS = {
     tileContainerSelector: ".product-card-wrapper, [data-saved-items-product]",
     productIdSources: [
-      {
-        selector: "[data-saved-items-product]",
-        attribute: "data-saved-items-product",
-      },
+      { selector: "[data-saved-items-product]", attribute: "data-saved-items-product" },
       {
         selector: "[id^='CardLink-'], [id^='StandardCardNoMediaLink-']",
         attribute: "id",
@@ -23,106 +21,89 @@
     quickViewProductIdSelector: "product-info[data-product-id]",
     quickViewProductIdAttribute: "data-product-id",
     countMarkerSelector: "[data-saved-items-count]",
-    tileNameSelector:
-      "[data-saved-items-name], .card__heading a, .card__heading",
+    tileNameSelector: "[data-saved-items-name], .card__heading a, .card__heading",
     surfaceRules: [
       { value: "quickview", selector: "quick-add-modal" },
       { value: "recommendations", selector: "product-recommendations" },
-      {
-        value: "featured-collection",
-        selector: "slider-component .product-grid",
-      },
+      { value: "featured-collection", selector: "slider-component .product-grid" },
       { value: "search", selector: ".template-search" },
       { value: "plp", selector: "#product-grid, .collection" },
     ],
   };
 
-  function parseJson(node) {
-    if (!node || !node.textContent) return null;
-    try {
-      return JSON.parse(node.textContent);
-    } catch (error) {
-      return null;
-    }
-  }
-
-  function readStored() {
-    var node = document.querySelector("[data-saved-items-config]");
-    var stored = parseJson(node);
-    return stored && typeof stored === "object" ? stored : {};
-  }
-
   function text(value, fallback) {
     return typeof value === "string" && value.trim() ? value : fallback;
   }
 
+  function validSurface(value) {
+    return typeof value === "string" && TOKEN.test(value);
+  }
+
+  function cleanRules(rules) {
+    var out = [];
+    for (var i = 0; i < rules.length; i += 1) {
+      var rule = rules[i];
+      if (!rule || !validSurface(rule.value) || typeof rule.selector !== "string") continue;
+      if (rule.selector.trim()) out.push({ value: rule.value, selector: rule.selector });
+    }
+    return out;
+  }
+
   function readConfig() {
-    var stored = readStored();
-    return {
-      tileContainerSelector: text(
-        stored.tileContainerSelector,
-        DEFAULTS.tileContainerSelector,
-      ),
-      productIdSources: Array.isArray(stored.productIdSources)
-        ? stored.productIdSources
-        : DEFAULTS.productIdSources,
-      heartPlaceholderSelector: text(
-        stored.heartPlaceholderSelector,
-        DEFAULTS.heartPlaceholderSelector,
-      ),
-      priceSelector: text(stored.priceSelector, DEFAULTS.priceSelector),
-      priceAmountAttribute: text(
-        stored.priceAmountAttribute,
-        DEFAULTS.priceAmountAttribute,
-      ),
-      priceCurrencyAttribute: text(
-        stored.priceCurrencyAttribute,
-        DEFAULTS.priceCurrencyAttribute,
-      ),
-      priceMaxAttribute: text(
-        stored.priceMaxAttribute,
-        DEFAULTS.priceMaxAttribute,
-      ),
-      formProductIdSelector: text(
-        stored.formProductIdSelector,
-        DEFAULTS.formProductIdSelector,
-      ),
-      variantInputSelector: text(
-        stored.variantInputSelector,
-        DEFAULTS.variantInputSelector,
-      ),
-      quickViewSelector: text(
-        stored.quickViewSelector,
-        DEFAULTS.quickViewSelector,
-      ),
-      quickViewProductIdSelector: text(
-        stored.quickViewProductIdSelector,
-        DEFAULTS.quickViewProductIdSelector,
-      ),
-      quickViewProductIdAttribute: text(
-        stored.quickViewProductIdAttribute,
-        DEFAULTS.quickViewProductIdAttribute,
-      ),
-      countMarkerSelector: text(
-        stored.countMarkerSelector,
-        DEFAULTS.countMarkerSelector,
-      ),
-      tileNameSelector: text(stored.tileNameSelector, DEFAULTS.tileNameSelector),
-      surfaceRules: Array.isArray(stored.surfaceRules)
-        ? stored.surfaceRules
-        : DEFAULTS.surfaceRules,
-    };
+    var node = document.querySelector("[data-saved-items-config]");
+    var stored = {};
+    try {
+      stored = node && node.textContent ? JSON.parse(node.textContent) : {};
+    } catch (error) {
+      stored = {};
+    }
+    if (!stored || typeof stored !== "object") stored = {};
+    var out = {};
+    for (var key in DEFAULTS) {
+      if (key === "productIdSources" || key === "surfaceRules") continue;
+      out[key] = text(stored[key], DEFAULTS[key]);
+    }
+    out.productIdSources = Array.isArray(stored.productIdSources)
+      ? stored.productIdSources
+      : DEFAULTS.productIdSources;
+    out.surfaceRules = Array.isArray(stored.surfaceRules)
+      ? cleanRules(stored.surfaceRules)
+      : DEFAULTS.surfaceRules;
+    return out;
+  }
+
+  function specificity(selector) {
+    var parts = String(selector).split(",");
+    var best = 0;
+    for (var i = 0; i < parts.length; i += 1) {
+      var part = parts[i];
+      var score =
+        (part.match(/#[\w-]+/g) || []).length * 100 +
+        (part.match(/\.[\w-]+|\[[^\]]+\]|:[\w-]+/g) || []).length * 10 +
+        (part.match(/(^|[\s>+~])[a-zA-Z][\w-]*/g) || []).length;
+      if (score > best) best = score;
+    }
+    return best;
+  }
+
+  function nestedTile(node, tile, config) {
+    var current = node;
+    while (current && current !== tile) {
+      try {
+        if (current.matches(config.tileContainerSelector)) return true;
+      } catch (error) {
+        return false;
+      }
+      current = current.parentElement;
+    }
+    return false;
   }
 
   function readMarker(node, source) {
     if (!node || !source) return { kind: "absent" };
-    var raw = "";
-    if (source.attribute) {
-      raw = node.getAttribute(source.attribute) || "";
-      if (!raw && source.attribute === "id") raw = node.id || "";
-    } else {
-      raw = (node.textContent || "").trim();
-    }
+    var raw = source.attribute
+      ? node.getAttribute(source.attribute) || (source.attribute === "id" ? node.id : "") || ""
+      : (node.textContent || "").trim();
     if (!raw) return { kind: "absent" };
     if (source.pattern) {
       try {
@@ -140,26 +121,21 @@
   function identifyProduct(tile, config) {
     var found = "";
     var sources = config.productIdSources || [];
-    var nodes = [tile];
     for (var s = 0; s < sources.length; s += 1) {
       var source = sources[s];
-      var matched;
+      if (!source || !source.selector) continue;
+      var nodes = [];
       try {
-        matched = tile.querySelectorAll(source.selector);
+        if (tile.matches(source.selector)) nodes.push(tile);
+        var matched = tile.querySelectorAll(source.selector);
+        for (var n = 0; n < matched.length; n += 1) {
+          if (!nestedTile(matched[n], tile, config)) nodes.push(matched[n]);
+        }
       } catch (error) {
-        return { kind: "conflict" };
+        continue;
       }
-      for (var n = 0; n < matched.length; n += 1) nodes.push(matched[n]);
-      var self = readMarker(tile, source);
-      if (self.kind === "conflict") return self;
-      if (self.kind === "ok") {
-        if (found && found !== self.id) return { kind: "conflict" };
-        found = self.id;
-      }
-    }
-    for (var i = 0; i < nodes.length; i += 1) {
-      for (var j = 0; j < sources.length; j += 1) {
-        var marker = readMarker(nodes[i], sources[j]);
+      for (var i = 0; i < nodes.length; i += 1) {
+        var marker = readMarker(nodes[i], source);
         if (marker.kind === "conflict") return marker;
         if (marker.kind !== "ok") continue;
         if (found && found !== marker.id) return { kind: "conflict" };
@@ -169,52 +145,96 @@
     return found ? { kind: "ok", id: found } : { kind: "unidentified" };
   }
 
+  function tileHost(block) {
+    var tile = block.closest("[data-saved-items-tile]");
+    if (tile) return tile;
+    var previous = block.previousElementSibling;
+    if (previous && previous.getAttribute("data-saved-items-tile") === "true") return previous;
+    return block.parentElement;
+  }
+
   function tilePrice(block, config) {
     var api = root.SavedItems;
-    var tile = block.closest("[data-saved-items-tile]") || block.parentElement;
+    var tile = tileHost(block);
     if (!tile || !api) return null;
-    var marker;
+    var marker = null;
     try {
-      marker = tile.querySelector(config.priceSelector);
+      if (tile.matches(config.priceSelector)) marker = tile;
+      else {
+        var found = tile.querySelectorAll(config.priceSelector);
+        for (var i = 0; i < found.length; i += 1) {
+          if (!nestedTile(found[i], tile, config)) {
+            marker = found[i];
+            break;
+          }
+        }
+      }
     } catch (error) {
       return null;
     }
-    if (!marker) return null;
-    if (marker.getAttribute(config.priceMaxAttribute)) return null;
+    if (!marker || marker.hasAttribute(config.priceMaxAttribute)) return null;
     var amount = marker.getAttribute(config.priceAmountAttribute);
     var currency = marker.getAttribute(config.priceCurrencyAttribute);
-    if (!amount || !currency) return null;
-    if (/[-–—]|from|to/i.test(amount)) return null;
+    if (!amount || !currency || /[-–—]|from|to/i.test(amount)) return null;
     return api.parsePrice({ amount: amount, currency: currency });
   }
 
   function classifySurface(tile, config) {
     var rules = config.surfaceRules || [];
+    var best = null;
+    var bestScore = -1;
     for (var i = 0; i < rules.length; i += 1) {
       var rule = rules[i];
-      if (!rule || !rule.selector || !rule.value) continue;
+      if (!rule || !rule.selector || !validSurface(rule.value)) continue;
       try {
-        if (tile.closest(rule.selector)) return String(rule.value);
+        if (!tile.closest(rule.selector)) continue;
       } catch (error) {
         continue;
       }
+      var score = specificity(rule.selector);
+      if (score >= bestScore) {
+        best = rule.value;
+        bestScore = score;
+      }
     }
-    return "tile";
+    return best || "tile";
+  }
+
+  function cleanName(value) {
+    return value ? String(value).replace(/\s+/g, " ").trim() : "";
   }
 
   function productName(tile, config) {
     try {
-      var node = tile.querySelector(config.tileNameSelector);
-      var name = node && (node.getAttribute("data-saved-items-name") || node.textContent);
-      name = name ? String(name).replace(/\s+/g, " ").trim() : "";
-      return name;
+      var marked = tile.querySelector("[data-saved-items-name]");
+      if (marked && !nestedTile(marked, tile, config)) {
+        var fromMarker = cleanName(
+          marked.getAttribute("data-saved-items-name") || marked.textContent,
+        );
+        if (fromMarker) return fromMarker;
+      }
+      var own = cleanName(tile.getAttribute("data-saved-items-name"));
+      if (own) return own;
+      var link = tile.querySelector("a[href]");
+      if (link && !nestedTile(link, tile, config)) {
+        var fromLink = cleanName(link.textContent);
+        if (fromLink) return fromLink;
+      }
+      if (config.tileNameSelector) {
+        var named = tile.querySelector(config.tileNameSelector);
+        if (named && !nestedTile(named, tile, config)) {
+          return cleanName(named.getAttribute("data-saved-items-name") || named.textContent);
+        }
+      }
     } catch (error) {
       return "";
     }
+    return "";
   }
 
   root.SavedItemsTilesConfig = {
     defaults: DEFAULTS,
+    validSurface: validSurface,
     readConfig: readConfig,
     identifyProduct: identifyProduct,
     tilePrice: tilePrice,

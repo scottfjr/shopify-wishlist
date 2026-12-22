@@ -39,7 +39,22 @@ function signedQuery(
 
 async function getAdmin() {
   return {
-    graphql: async () => Response.json({ data: {} }),
+    graphql: async () =>
+      Response.json({
+        data: {
+          shop: {
+            id: "gid://shopify/Shop/1",
+            metafield: {
+              value: JSON.stringify({
+                savedItemsLimit: 250,
+                systemMax: 500,
+                unavailableItems: "show",
+                surfaceRules: [{ value: "new-arrivals", selector: ".new-arrivals" }],
+              }),
+            },
+          },
+        },
+      }),
   };
 }
 
@@ -136,6 +151,7 @@ describe("AC-12 merge acts only for the signed customer", () => {
       "acb9f40e6001",
       [expect.objectContaining({ p: "111", v: "222" })],
       [],
+      expect.objectContaining({ savedItemsLimit: 250 }),
     );
     expect(await response.json()).toMatchObject({
       count: 1,
@@ -226,6 +242,7 @@ describe("AC-10 invalid entries are excluded", () => {
       "acb9f40e6001",
       [expect.objectContaining({ p: "111", v: "222" })],
       [{ p: null, v: "222", reason: "invalid" }],
+      expect.objectContaining({ savedItemsLimit: 250 }),
     );
     expect(await response.json()).toMatchObject({
       notKept: [{ p: null, v: "222", reason: "invalid" }],
@@ -245,6 +262,28 @@ describe("AC-6 merge write failure", () => {
     );
     expect(response.status).toBe(503);
     expect(await response.json()).toEqual({ error: "unavailable" });
+  });
+});
+
+describe("configuration read failure", () => {
+  it("returns unavailable and does not merge when settings cannot be read", async () => {
+    const query = signedQuery();
+    const response = await handleMergeRequest(
+      mergeRequest(query, {
+        marketKey: "acb9f40e6001",
+        items: [{ ...guestItem, w: "new-arrivals" }],
+      }),
+      SECRET,
+      async () => ({
+        graphql: async () => {
+          throw new Error("settings unavailable");
+        },
+      }),
+      NOW,
+    );
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: "unavailable" });
+    expect(mergeMock).not.toHaveBeenCalled();
   });
 });
 

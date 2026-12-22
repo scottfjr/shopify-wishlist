@@ -71,6 +71,7 @@ used as the surface value.
 <section class="recommendations-carousel">
   <article class="product-tile" data-saved-items-product="15664162865491">
     <a href="/products/example">Example product</a>
+    <span data-saved-items-name>Example product</span>
     <span data-saved-items-heart></span>
   </article>
 </section>
@@ -106,7 +107,7 @@ ships as the default.
 | Setting | Dawn / launch default | Used for |
 |---|---|---|
 | `tileContainerSelector` | `.product-card-wrapper, [data-saved-items-product]` | One product tile |
-| `productIdSources` | documented `data-saved-items-product`, then Dawn `CardLink-…-{id}` and `StandardCardNoMediaLink-…-{id}` | Unique product ID on that tile |
+| `productIdSources` | documented `data-saved-items-product`, then Dawn `CardLink-…-{id}` and `StandardCardNoMediaLink-…-{id}` | Unique product ID on that tile. Each entry is `{ "selector", "attribute", "pattern"? }`. `pattern` is a regular expression; capture group 1 is the product ID |
 | `heartPlaceholderSelector` | `[data-saved-items-heart]` | Optional reserved heart slot |
 | `priceSelector` | `[data-saved-items-price]` | Machine-readable tile price |
 | `priceAmountAttribute` | `data-saved-items-price` | Amount |
@@ -116,9 +117,10 @@ ships as the default.
 | `variantInputSelector` | `[name="id"]` | Quick-view selected variant. The product-page block still has its own theme-editor override |
 | `quickViewSelector` | `quick-add-modal` | Quick view container |
 | `quickViewProductIdSelector` | `product-info[data-product-id]` | Product ID inside a quick view |
+| `quickViewProductIdAttribute` | `data-product-id` | Attribute read on the quick-view container and on nodes matching `quickViewProductIdSelector` |
 | `countMarkerSelector` | `[data-saved-items-count]` | Header count |
 | `tileNameSelector` | `[data-saved-items-name], .card__heading a, .card__heading` | Accessible name |
-| `surfaceRules` | `quickview`, `recommendations`, `featured-collection`, `search`, `plp` with Dawn selectors | Origin surface `w` |
+| `surfaceRules` | `quickview` on `quick-add-modal`; `recommendations` on `product-recommendations`; `featured-collection` on `slider-component .product-grid`; `search` on `.template-search`; `plp` on `#product-grid, .collection` | Origin surface `w`. A configured name must match `^[a-z][a-z0-9-]{0,63}$` |
 | `unavailableItems` | `show` | Saved items page display |
 | `savedItemsLimit` | `250` | List limit |
 
@@ -134,9 +136,19 @@ a tile: its control follows the variant selected in that form alone.
 
 `w` is one of the fixed values `pdp`, `plp`, `search`, `quickview`,
 `carousel`, `bag`, `saved-page`, `tile`, plus a carousel name held in
-`surfaceRules`. The embed records the most specific rule the tile's
-ancestors actually match. If none match, it records `tile`. It never
-guesses a named carousel from a heading.
+`surfaceRules`. Names use `^[a-z][a-z0-9-]{0,63}$`. The client drops a
+configured name that fails that syntax when it reads configuration, so a
+guest save never records it. The embed records the matching rule with
+the highest CSS specificity. If two matching rules have the same
+specificity, the later rule in `surfaceRules` wins. If none match, it
+records `tile`. It never guesses a named carousel from a heading. An
+invalid selector disables only that rule.
+
+The accessible name is resolved in this order: the documented
+`data-saved-items-name` marker, the tile's own `data-saved-items-name`
+attribute, then the tile's product link text. If none of those yields a
+name, the control keeps the generic Save / Saved label and the tile is
+counted in `SavedItemsDiagnostics.unnamed`.
 
 ## Product page form markers
 

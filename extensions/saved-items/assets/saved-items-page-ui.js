@@ -175,11 +175,29 @@
       function finish() {
         delete pageState.pending[productId];
       }
-      function applyRemove() {
+      function syncEmbed(items, count) {
+        var core = root.SavedItemsUICore;
+        var live = core && core.readState ? core.readState() : state;
+        if (!live) return;
+        if (live.signedIn && items) live.items = items;
+        if (typeof count === "number") live.count = count;
+        else if (!live.signedIn) live.count = api.readGuestList(live.marketKey, storage).length;
+        if (core && core.writeState) core.writeState(live);
+        if (core && core.renderAll) core.renderAll(live, storage);
+      }
+      function applyRemove(result) {
         if (state.signedIn) {
           pageState.items = pageState.items.filter(function (item) {
             return item.p !== String(productId);
           });
+          var nextItems = result && result.items ? result.items : pageState.items;
+          var nextCount =
+            result && typeof result.count === "number"
+              ? result.count
+              : pageState.items.length;
+          syncEmbed(nextItems, nextCount);
+        } else {
+          syncEmbed(null, api.readGuestList(state.marketKey, storage).length);
         }
         delete pageState.details[productId];
         render(page, state, storage);

@@ -755,15 +755,23 @@ Status: implemented for Brief #7
 
 Tiles that receive no control are counted in `SavedItemsDiagnostics`
 and `[data-saved-items-diagnostics]` as `skipped.unidentified` and
-`skipped.conflict`. No new endpoint is added.
+`skipped.conflict`. A control whose product name cannot be resolved is
+counted as `unnamed`. Counts are a snapshot of the current tiles, not a
+running total. No new endpoint is added.
 
 The origin surface `w` is one of `pdp`, `plp`, `search`, `quickview`,
 `carousel`, `bag`, `saved-page`, `tile`, or a carousel name held in
-`surfaceRules`. Dawn defaults include `recommendations` and
-`featured-collection`. An unmatched tile records `tile`. The save and
+`surfaceRules`. Configured names use `^[a-z][a-z0-9-]{0,63}$` and are
+dropped at configuration read when they fail that syntax. Dawn defaults
+include `recommendations` and `featured-collection`. Among matching
+rules, the highest CSS specificity wins; equal specificity keeps the
+later rule. An unmatched tile records `tile`. The save and
 merge routes accept those values. An omitted surface on the existing
 product-page path still records `pdp`. An unknown non-empty surface is
-refused rather than rewritten to `pdp`.
+refused rather than rewritten to `pdp`. A settings read failure on
+save, remove, or merge is a retryable 503, never an invalid guest
+entry. Merge takes one settings snapshot for surface names and the
+list limit.
 
 A plain tile save is product-only. A quick view follows the variant in
 its own form. The header count is every stored item for the market.
