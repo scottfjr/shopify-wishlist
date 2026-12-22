@@ -510,10 +510,9 @@ describe("bag moves", () => {
     });
     startSavedPage(window);
     await vi.waitFor(() =>
-      expect(window.document.querySelector("[data-saved-items-entry]")).toBeTruthy(),
+      expect(window.document.body.textContent).toContain("No longer available"),
     );
-    const button = window.document.querySelector("[data-saved-items-page-bag]");
-    if (button) click(window, "[data-saved-items-page-bag]");
+    expect(window.document.querySelector("[data-saved-items-page-bag]")).toBeNull();
     expect(fetches.every((call) => !call.url.includes("cart/add.js"))).toBe(true);
   });
 
@@ -755,6 +754,48 @@ describe("bag moves", () => {
       ),
     );
     expect(window.document.body.textContent).not.toContain("Added to bag");
+  });
+
+  it("does not treat HTTP 202 or conflicting add identifiers as success", async () => {
+    const item = {
+      p: "11",
+      v: "111",
+      t: "2026-12-22T10:00:00.000Z",
+      pr: null,
+    };
+
+    const accepted = prepareSavedPage(pageHtml({ signedIn: true, items: [item] }));
+    mockFetch(accepted, (call) => {
+      if (call.url.includes("cart/add.js")) {
+        return { status: 202, body: { id: 111, variant_id: 111 } };
+      }
+      return catalogue(call) || {};
+    });
+    startSavedPage(accepted);
+    await readyMove(accepted);
+    click(accepted, "[data-saved-items-page-bag]");
+    await vi.waitFor(() =>
+      expect(accepted.document.body.textContent).toContain(
+        "Could not add this item to the bag. Please try again.",
+      ),
+    );
+    expect(accepted.document.body.textContent).not.toContain("Added to bag");
+    expect(fetches.filter((call) => call.url.includes("cart/add.js"))).toHaveLength(1);
+
+    const conflict = prepareSavedPage(pageHtml({ signedIn: true, items: [item] }));
+    mockFetch(conflict, (call) => {
+      if (call.url.includes("cart/add.js")) return { id: 112, variant_id: 111 };
+      return catalogue(call) || {};
+    });
+    startSavedPage(conflict);
+    await readyMove(conflict);
+    click(conflict, "[data-saved-items-page-bag]");
+    await vi.waitFor(() =>
+      expect(conflict.document.body.textContent).toContain(
+        "Could not add this item to the bag. Please try again.",
+      ),
+    );
+    expect(conflict.document.body.textContent).not.toContain("Added to bag");
   });
 
   const mainLine = `
@@ -1119,6 +1160,180 @@ describe("bag moves", () => {
           ?.getAttribute("data-line-key"),
       ).toBe("111:new"),
     );
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    const afterRedraw = fetches.filter((call) => call.url.includes("cart.js")).length;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(fetches.filter((call) => call.url.includes("cart.js")).length).toBe(
+      afterRedraw,
+    );
+    expect(afterRedraw).toBeLessThan(5);
+  });
+
+  it("hides move controls when a cart refresh fails", async () => {
+    const window = loadCart(
+      cartHtml({
+        signedIn: false,
+        lines: [
+          {
+            key: "111:aaa",
+            variantId: 111,
+            productId: 11,
+            price: { amount: 20, currency: "GBP" },
+          },
+        ],
+        containers: mainLine,
+      }),
+    );
+    mockFetch(window, (call) => {
+      if (call.url.includes("cart.js")) throw new Error("cart unread");
+      throw new Error("unexpected " + call.url);
+    });
+    const main = window.document.querySelector("#main-cart-items");
+    main!.innerHTML = `
+      <div class="cart-item" id="one">
+        <input data-quantity-line-key="111:aaa" value="1" />
+      </div>
+    `;
+    await vi.waitFor(() =>
+      expect(fetches.some((call) => call.url.includes("cart.js"))).toBe(true),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(window.document.querySelector("[data-saved-items-cart-move]")).toBeNull();
+    expect(fetches.some((call) => call.url.includes("/save"))).toBe(false);
+    expect(fetches.some((call) => call.url.includes("cart/change.js"))).toBe(false);
+  });
+
+  it("does not remove a line that changed while the save was pending", async () => {
+    const window = loadCart(
+      cartHtml({
+        signedIn: true,
+        lines: [
+          {
+            key: "111:aaa",
+            variantId: 111,
+            productId: 11,
+            price: { amount: 20, currency: "GBP" },
+          },
+        ],
+        containers: mainLine,
+      }),
+    );
+    let release: ((value: unknown) => void) | undefined;
+    let cartItems = [
+      { key: "111:aaa", variant_id: 111, product_id: 11, final_price: 2000 },
+    ];
+    mockFetch(window, (call) => {
+      if (call.url.includes("/save")) {
+        return new Promise((resolve) => {
+          release = resolve;
+        });
+      }
+      if (call.url.includes("cart.js")) return { items: cartItems };
+      throw new Error("cart should not change");
+    });
+    click(window, "[data-saved-items-cart-move]");
+    await vi.waitFor(() =>
+      expect(fetches.some((call) => call.url.includes("/save"))).toBe(true),
+    );
+    cartItems = [
+      { key: "111:aaa", variant_id: 112, product_id: 11, final_price: 2500 },
+    ];
+    release?.({ items: [{ p: "11", v: "111" }], count: 1, removed: null });
+    await vi.waitFor(() =>
+      expect(window.document.body.textContent).toContain(
+        "Could not move this item to saved items. Please try again.",
+      ),
+    );
+    expect(fetches.some((call) => call.url.includes("cart/change.js"))).toBe(false);
+  });
+
+  it("does not claim completion when the verification cart is unreadable", async () => {
+    const window = loadCart(
+      cartHtml({
+        signedIn: true,
+        lines: [
+          {
+            key: "111:aaa",
+            variantId: 111,
+            productId: 11,
+            price: { amount: 20, currency: "GBP" },
+          },
+        ],
+        containers: mainLine,
+      }),
+    );
+    const reload = vi.fn();
+    Object.defineProperty(window, "location", {
+      value: { reload },
+      configurable: true,
+    });
+    let changed = false;
+    mockFetch(window, (call) => {
+      if (call.url.includes("/save")) {
+        return { items: [{ p: "11", v: "111" }], count: 1, removed: null };
+      }
+      if (call.url.includes("cart/change.js")) {
+        changed = true;
+        return { items: [] };
+      }
+      if (call.url.includes("cart.js")) {
+        return changed
+          ? {}
+          : {
+              items: [
+                { key: "111:aaa", variant_id: 111, product_id: 11, final_price: 2000 },
+              ],
+            };
+      }
+      throw new Error("unexpected " + call.url);
+    });
+    click(window, "[data-saved-items-cart-move]");
+    await vi.waitFor(() =>
+      expect(window.document.body.textContent).toContain(
+        "Could not move this item to saved items. Please try again.",
+      ),
+    );
+    expect(reload).not.toHaveBeenCalled();
+    expect(fetches.filter((call) => call.url.includes("cart/change.js"))).toHaveLength(
+      1,
+    );
+  });
+
+  it("settles cart reads after a failed save", async () => {
+    const window = loadCart(
+      cartHtml({
+        signedIn: true,
+        lines: [
+          {
+            key: "111:aaa",
+            variantId: 111,
+            productId: 11,
+            price: { amount: 20, currency: "GBP" },
+          },
+        ],
+        containers: mainLine,
+      }),
+    );
+    mockFetch(window, (call) => {
+      if (call.url.includes("/save")) {
+        return { status: 503, body: { error: "unavailable" } };
+      }
+      if (call.url.includes("cart.js")) {
+        return {
+          items: [{ key: "111:aaa", variant_id: 111, product_id: 11, final_price: 2000 }],
+        };
+      }
+      throw new Error("cart should not change");
+    });
+    click(window, "[data-saved-items-cart-move]");
+    await vi.waitFor(() =>
+      expect(window.document.body.textContent).toContain(
+        "Could not move this item to saved items. Please try again.",
+      ),
+    );
+    const afterFail = fetches.filter((call) => call.url.includes("cart.js")).length;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(fetches.filter((call) => call.url.includes("cart.js")).length).toBe(afterFail);
   });
 
   it("AC-10 updates an existing saved entry and then removes the bag line", async () => {
