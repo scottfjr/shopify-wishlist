@@ -38,11 +38,13 @@ it can uniquely associate. Association uses two block settings:
 The control looks only inside its own line container. The line's
 variant, product, and price come from the cart data Shopify rendered
 into the block, matched by that line key. After a cart redraw the
-block reads `/cart.js` and places the controls again. A line with no
-key, two containers sharing a key, or a key that does not match
-exactly one cart line gets no control. The unique row and key are
-checked again immediately before the save and before the line is
-removed.
+block reads `/cart.js` and places the controls again. If that read
+fails, the cart is treated as unknown and the move controls stay
+unavailable until a later read succeeds. A line with no key, two
+containers sharing a key, or a key that does not match exactly one
+cart line gets no control. Immediately before the save and again
+before the line is removed, the block reads `/cart.js` and requires
+the same unique key, product, and variant.
 
 Price-when-saved is the line's `final_price` as rendered by Liquid.
 The raw value is kept only when it round-trips as the same number. A
