@@ -72,18 +72,42 @@
     return out;
   }
 
-  function specificity(selector) {
+  function branchScore(part) {
+    return (
+      (part.match(/#[\w-]+/g) || []).length * 100 +
+      (part.match(/\.[\w-]+|\[[^\]]+\]|:[\w-]+/g) || []).length * 10 +
+      (part.match(/(^|[\s>+~])[a-zA-Z][\w-]*/g) || []).length
+    );
+  }
+
+  function matchingSpecificity(tile, selector) {
     var parts = String(selector).split(",");
-    var best = 0;
+    var best = -1;
     for (var i = 0; i < parts.length; i += 1) {
-      var part = parts[i];
-      var score =
-        (part.match(/#[\w-]+/g) || []).length * 100 +
-        (part.match(/\.[\w-]+|\[[^\]]+\]|:[\w-]+/g) || []).length * 10 +
-        (part.match(/(^|[\s>+~])[a-zA-Z][\w-]*/g) || []).length;
+      var part = parts[i].trim();
+      if (!part) continue;
+      try {
+        if (!tile.closest(part)) continue;
+      } catch (error) {
+        continue;
+      }
+      var score = branchScore(part);
       if (score > best) best = score;
     }
     return best;
+  }
+
+  function ownMatch(tile, selector, config) {
+    try {
+      if (tile.matches(selector)) return tile;
+      var found = tile.querySelectorAll(selector);
+      for (var i = 0; i < found.length; i += 1) {
+        if (!nestedTile(found[i], tile, config)) return found[i];
+      }
+    } catch (error) {
+      return null;
+    }
+    return null;
   }
 
   function nestedTile(node, tile, config) {
@@ -146,6 +170,13 @@
   }
 
   function tileHost(block) {
+    var owner = block.getAttribute("data-saved-items-for");
+    if (owner) {
+      var owned = block.ownerDocument.querySelector(
+        '[data-saved-items-owner="' + owner + '"]',
+      );
+      if (owned) return owned;
+    }
     var tile = block.closest("[data-saved-items-tile]");
     if (tile) return tile;
     var previous = block.previousElementSibling;
@@ -186,12 +217,8 @@
     for (var i = 0; i < rules.length; i += 1) {
       var rule = rules[i];
       if (!rule || !rule.selector || !validSurface(rule.value)) continue;
-      try {
-        if (!tile.closest(rule.selector)) continue;
-      } catch (error) {
-        continue;
-      }
-      var score = specificity(rule.selector);
+      var score = matchingSpecificity(tile, rule.selector);
+      if (score < 0) continue;
       if (score >= bestScore) {
         best = rule.value;
         bestScore = score;
@@ -206,8 +233,8 @@
 
   function productName(tile, config) {
     try {
-      var marked = tile.querySelector("[data-saved-items-name]");
-      if (marked && !nestedTile(marked, tile, config)) {
+      var marked = ownMatch(tile, "[data-saved-items-name]", config);
+      if (marked) {
         var fromMarker = cleanName(
           marked.getAttribute("data-saved-items-name") || marked.textContent,
         );
@@ -215,14 +242,14 @@
       }
       var own = cleanName(tile.getAttribute("data-saved-items-name"));
       if (own) return own;
-      var link = tile.querySelector("a[href]");
-      if (link && !nestedTile(link, tile, config)) {
+      var link = tile.matches("a[href]") ? tile : ownMatch(tile, "a[href]", config);
+      if (link) {
         var fromLink = cleanName(link.textContent);
         if (fromLink) return fromLink;
       }
       if (config.tileNameSelector) {
-        var named = tile.querySelector(config.tileNameSelector);
-        if (named && !nestedTile(named, tile, config)) {
+        var named = ownMatch(tile, config.tileNameSelector, config);
+        if (named) {
           return cleanName(named.getAttribute("data-saved-items-name") || named.textContent);
         }
       }
@@ -240,5 +267,6 @@
     tilePrice: tilePrice,
     classifySurface: classifySurface,
     productName: productName,
+    ownMatch: ownMatch,
   };
 })(typeof window !== "undefined" ? window : global);

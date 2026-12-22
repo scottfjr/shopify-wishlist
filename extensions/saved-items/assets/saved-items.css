@@ -54,12 +54,27 @@
   margin: 0.35rem 0 0;
 }
 
+.saved-items-block--tile {
+  display: block;
+  box-sizing: border-box;
+  width: 96px;
+  height: 40px;
+  overflow: hidden;
+}
+
 .saved-items-block--tile .saved-items-block__button {
   box-sizing: border-box;
-  min-width: 5.5rem;
-  min-height: 2.5rem;
-  padding: 0.35rem 0.5rem;
+  width: 96px;
+  min-width: 96px;
+  max-width: 96px;
+  height: 40px;
+  min-height: 40px;
+  max-height: 40px;
+  padding: 0;
+  font-size: 14px;
+  line-height: 38px;
   white-space: nowrap;
+  overflow: hidden;
 }
 
 .saved-items-block--overlay {
@@ -70,10 +85,15 @@
 }
 
 [data-saved-items-heart] {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  display: inline-block;
+  vertical-align: top;
   box-sizing: border-box;
-  min-width: 5.5rem;
-  min-height: 2.5rem;
+  width: 96px;
+  min-width: 96px;
+  max-width: 96px;
+  height: 40px;
+  min-height: 40px;
+  max-height: 40px;
+  overflow: hidden;
+  line-height: 0;
 }

@@ -8,6 +8,7 @@
   var config = cfgApi.readConfig();
   var scanCount = 0;
   var placing = false;
+  var ownerSeq = 0;
   var diagnostics = {
     tilesProcessed: 0,
     controlsAttached: 0,
@@ -31,8 +32,7 @@
     return (
       node &&
       node.nodeType === 1 &&
-      (node.hasAttribute("data-saved-items-block") ||
-        node.hasAttribute("data-saved-items-live") ||
+      (node.hasAttribute("data-saved-items-live") ||
         node.hasAttribute("data-saved-items-diagnostics") ||
         node.hasAttribute("data-saved-items-tile-control") ||
         node.hasAttribute("data-saved-items-quickview-control"))
@@ -57,6 +57,7 @@
           record.attributeName === "data-saved-items-tile" ||
           record.attributeName === "data-saved-items-skip" ||
           record.attributeName === "data-saved-items-quickview-root" ||
+          record.attributeName === "data-saved-items-owner" ||
           record.attributeName === "style"
         ) {
           continue;
@@ -82,33 +83,34 @@
     }
   }
 
-  function nestedTile(node, tile) {
-    var current = node;
-    while (current && current !== tile) {
-      try {
-        if (current.matches(config.tileContainerSelector)) return true;
-      } catch (error) {
-        return false;
-      }
-      current = current.parentElement;
-    }
-    return false;
+  function ownerId(tile) {
+    var id = tile.getAttribute("data-saved-items-owner");
+    if (id) return id;
+    ownerSeq += 1;
+    id = String(ownerSeq);
+    tile.setAttribute("data-saved-items-owner", id);
+    return id;
   }
 
   function tileControl(tile) {
-    var found = tile.querySelectorAll("[data-saved-items-tile-control]");
-    for (var i = 0; i < found.length; i += 1) {
-      if (!nestedTile(found[i], tile)) return found[i];
+    var id = tile.getAttribute("data-saved-items-owner");
+    if (!id) return null;
+    return document.querySelector(
+      '[data-saved-items-tile-control][data-saved-items-for="' + id + '"]',
+    );
+  }
+
+  function retireOrphans(tiles) {
+    var live = {};
+    for (var i = 0; i < tiles.length; i += 1) {
+      var id = tiles[i].getAttribute("data-saved-items-owner");
+      if (id) live[id] = true;
     }
-    var linked = false;
-    try {
-      linked = Boolean(tile.matches("a") || tile.closest("a"));
-    } catch (error) {
-      linked = false;
+    var controls = document.querySelectorAll("[data-saved-items-tile-control]");
+    for (var c = 0; c < controls.length; c += 1) {
+      var owner = controls[c].getAttribute("data-saved-items-for");
+      if (!owner || !live[owner]) controls[c].parentNode.removeChild(controls[c]);
     }
-    var next = tile.nextElementSibling;
-    if (linked && next && next.hasAttribute("data-saved-items-tile-control")) return next;
-    return null;
   }
 
   function retire(tile) {
@@ -157,13 +159,11 @@
     if (existing) existing.parentNode.removeChild(existing);
     var control = dom.controlMarkup(identity.id, name, surface, saved, strings);
     control.setAttribute("data-saved-items-tile-control", "");
+    control.setAttribute("data-saved-items-for", ownerId(tile));
     control.setAttribute("data-tile", "true");
-    var placeholder = null;
-    try {
-      placeholder = tile.querySelector(config.heartPlaceholderSelector);
-    } catch (error) {
-      placeholder = null;
-    }
+    var placeholder = cfgApi.ownMatch
+      ? cfgApi.ownMatch(tile, config.heartPlaceholderSelector, config)
+      : null;
     tile.setAttribute("data-saved-items-tile", "true");
     tile.removeAttribute("data-saved-items-skip");
     placing = true;
@@ -206,6 +206,7 @@
       for (i = 0; i < views.length; i += 1) {
         dom.attachQuickView(views[i], state, storage, config, currentItems(state, storage));
       }
+      retireOrphans(tiles);
       snapshotDiagnostics(tiles);
       writeDiagnostics();
       if (core && state) core.writeCount(state, storage);

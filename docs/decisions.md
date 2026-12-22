@@ -765,13 +765,14 @@ The origin surface `w` is one of `pdp`, `plp`, `search`, `quickview`,
 dropped at configuration read when they fail that syntax. Dawn defaults
 include `recommendations` and `featured-collection`. Among matching
 rules, the highest CSS specificity wins; equal specificity keeps the
-later rule. An unmatched tile records `tile`. The save and
+later rule. Specificity is scored only on selector branches that match
+the tile. An unmatched tile records `tile`. The save and
 merge routes accept those values. An omitted surface on the existing
 product-page path still records `pdp`. An unknown non-empty surface is
 refused rather than rewritten to `pdp`. A settings read failure on
 save, remove, or merge is a retryable 503, never an invalid guest
-entry. Merge takes one settings snapshot for surface names and the
-list limit.
+entry. Save and merge each take one settings snapshot for surface
+names and the list limit.
 
 A plain tile save is product-only. A quick view follows the variant in
 its own form. The header count is every stored item for the market.

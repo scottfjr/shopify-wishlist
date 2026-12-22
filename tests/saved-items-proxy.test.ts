@@ -198,6 +198,7 @@ describe("AC-8 proxy writes act only for the signed customer", () => {
       "42",
       "acb9f40e6001",
       expect.objectContaining({ p: "111", v: "222", pr: null, w: "pdp" }),
+      expect.objectContaining({ savedItemsLimit: 250 }),
     );
     expect(await response.json()).toEqual({
       items: [{ p: "111", v: "222" }],
@@ -248,6 +249,67 @@ describe("AC-8 proxy writes act only for the signed customer", () => {
         w: "bag",
         pr: { amount: "20.00", currency: "GBP" },
       }),
+      expect.objectContaining({ savedItemsLimit: 250 }),
+    );
+  });
+
+  it("reads shop settings once and reuses that snapshot for the save", async () => {
+    addItemMock.mockResolvedValue({
+      list: [
+        {
+          p: "111",
+          v: "222",
+          t: "2026-12-22T12:00:00.000Z",
+          i: null,
+          s: "storefront",
+          w: "pdp",
+          pr: null,
+        },
+      ],
+      removed: null,
+    });
+    let reads = 0;
+    const countingAdmin = async () => ({
+      graphql: async () => {
+        reads += 1;
+        return Response.json({
+          data: {
+            shop: {
+              id: "gid://shopify/Shop/1",
+              metafield: {
+                value: JSON.stringify({
+                  savedItemsLimit: 250,
+                  systemMax: 500,
+                  unavailableItems: "show",
+                }),
+              },
+            },
+          },
+        });
+      },
+    });
+    const query = signedQuery({ logged_in_customer_id: "42" });
+    const request = new Request(
+      `https://app.example/apps/saved-items/save?${query}`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          marketKey: "acb9f40e6001",
+          productId: "111",
+          variantId: "222",
+        }),
+      },
+    );
+    const response = await handleSaveRequest(request, SECRET, countingAdmin, NOW);
+    expect(response.status).toBe(200);
+    expect(reads).toBe(1);
+    expect(addItemMock).toHaveBeenCalledWith(
+      expect.anything(),
+      "42",
+      "acb9f40e6001",
+      expect.objectContaining({ p: "111", v: "222" }),
+      expect.objectContaining({ savedItemsLimit: 250 }),
     );
   });
 });
@@ -311,6 +373,7 @@ describe("AC-11 save stores Shopify-rendered price-when-saved", () => {
       expect.objectContaining({
         pr: { amount: "19.99", currency: "GBP" },
       }),
+      expect.objectContaining({ savedItemsLimit: 250 }),
     );
 
     const malformed = new Request(
@@ -332,6 +395,7 @@ describe("AC-11 save stores Shopify-rendered price-when-saved", () => {
       "42",
       "acb9f40e6001",
       expect.objectContaining({ pr: null }),
+      expect.objectContaining({ savedItemsLimit: 250 }),
     );
   });
 });

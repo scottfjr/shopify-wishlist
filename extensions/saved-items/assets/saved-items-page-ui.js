@@ -232,17 +232,31 @@
     if (page && state) render(page, state, root.localStorage);
   }
 
-  function applyMergedItems(items) {
+  function heldItem(productId) {
+    for (var i = 0; i < pageState.items.length; i += 1) {
+      if (pageState.items[i].p === String(productId)) return pageState.items[i];
+    }
+    return null;
+  }
+
+  function applyConfirmedList(items) {
     var page = document.querySelector("[data-saved-items-page]");
-    var state = readJson("[data-saved-items-state]");
+    var state =
+      (root.SavedItemsUICore && root.SavedItemsUICore.readState
+        ? root.SavedItemsUICore.readState()
+        : null) || readJson("[data-saved-items-state]");
     if (!page || !state) return;
+    var source = state.signedIn
+      ? items || []
+      : api.readGuestList(state.marketKey, root.localStorage);
     pageState.items = sortItems(
-      (items || []).map(function (item) {
+      source.map(function (item) {
+        var held = heldItem(item.p);
         return {
           p: String(item.p),
           v: api.variantKey(item.v),
-          t: item.t,
-          pr: api.parsePrice(item.pr),
+          t: item.t || (held && held.t) || new Date().toISOString(),
+          pr: item.pr != null ? api.parsePrice(item.pr) : held ? held.pr : null,
         };
       }),
     );
@@ -256,12 +270,17 @@
     }
   }
 
+  function applyMergedItems(items) {
+    applyConfirmedList(items);
+  }
+
   root.SavedItemsPage = {
     bind: bind,
     start: start,
     state: pageState,
     refresh: refresh,
     applyMergedItems: applyMergedItems,
+    applyConfirmedList: applyConfirmedList,
   };
 
   if (document.readyState === "loading") {

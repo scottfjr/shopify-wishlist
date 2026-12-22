@@ -36,7 +36,7 @@ Put these on the tile container, outside the tile's link:
 | Marker | Required | Meaning |
 |---|---|---|
 | `data-saved-items-product` | yes | The Shopify product ID, digits only |
-| `data-saved-items-heart` | no | Empty placeholder where the heart should sit. It reserves its own space so adding the control does not shift the tile |
+| `data-saved-items-heart` | no | Empty placeholder where the heart should sit. The embed gives it a fixed 96×40 px footprint so adding or toggling the control does not shift the tile, including under theme root font sizes |
 | `data-saved-items-price` | no | Price-when-saved amount, digits and an optional decimal point |
 | `data-saved-items-currency` | with price | ISO 4217 currency code, for example `GBP` |
 | `data-saved-items-price-max` | no | If present, the marker is a range and price-when-saved is stored as null |
@@ -139,16 +139,20 @@ a tile: its control follows the variant selected in that form alone.
 `surfaceRules`. Names use `^[a-z][a-z0-9-]{0,63}$`. The client drops a
 configured name that fails that syntax when it reads configuration, so a
 guest save never records it. The embed records the matching rule with
-the highest CSS specificity. If two matching rules have the same
-specificity, the later rule in `surfaceRules` wins. If none match, it
-records `tile`. It never guesses a named carousel from a heading. An
-invalid selector disables only that rule.
+the highest CSS specificity. Specificity is scored only on the
+comma-separated branches that match the tile. If two matching rules
+have the same specificity, the later rule in `surfaceRules` wins. If
+none match, it records `tile`. It never guesses a named carousel from
+a heading. An invalid selector disables only that rule.
 
 The accessible name is resolved in this order: the documented
 `data-saved-items-name` marker, the tile's own `data-saved-items-name`
-attribute, then the tile's product link text. If none of those yields a
-name, the control keeps the generic Save / Saved label and the tile is
-counted in `SavedItemsDiagnostics.unnamed`.
+attribute, then the tile's product link text, including when the tile
+element is itself that link. The search stays inside the tile. If the
+name source later disappears, the label falls back on the next scan.
+If none of those yields a name, the control keeps the generic Save /
+Saved label and the tile is counted in
+`SavedItemsDiagnostics.unnamed`.
 
 ## Product page form markers
 

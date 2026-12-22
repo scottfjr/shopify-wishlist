@@ -18,7 +18,13 @@ describe("tile placeholder geometry", () => {
     try {
       const html = `<!doctype html>
         <html>
-          <head><style>${readAsset("saved-items.css")}</style></head>
+          <head>
+            <style>
+              html { font-size: 62.5%; }
+              body { font: 16px Arial; }
+              ${readAsset("saved-items.css")}
+            </style>
+          </head>
           <body>
             <script type="application/json" data-saved-items-state>${JSON.stringify({
               marketKey: "640264ab53e5",
@@ -33,6 +39,7 @@ describe("tile placeholder geometry", () => {
               <a href="/products/11">Example product</a>
               <span data-saved-items-name>Example product</span>
               <span data-saved-items-heart></span>
+              <p id="after-heart">After</p>
             </article>
           </body>
         </html>`;
@@ -41,7 +48,9 @@ describe("tile placeholder geometry", () => {
       );
       await page.goto("https://shop.example/collections/all");
       const before = await page.locator("[data-saved-items-heart]").boundingBox();
+      const neighbourBefore = await page.locator("#after-heart").boundingBox();
       expect(before).toBeTruthy();
+      expect(neighbourBefore).toBeTruthy();
       await page.addScriptTag({ content: readAsset("saved-items.js") });
       await page.addScriptTag({ content: readAsset("saved-items-form.js") });
       await page.addScriptTag({ content: readAsset("saved-items-ui-core.js") });
@@ -51,12 +60,19 @@ describe("tile placeholder geometry", () => {
       await page.addScriptTag({ content: readAsset("saved-items-tiles.js") });
       await page.waitForSelector("[data-saved-items-heart] [data-saved-items-toggle]");
       const afterInsert = await page.locator("[data-saved-items-heart]").boundingBox();
+      const neighbourInsert = await page.locator("#after-heart").boundingBox();
       expect(afterInsert?.width).toBe(before?.width);
       expect(afterInsert?.height).toBe(before?.height);
+      expect(neighbourInsert?.x).toBe(neighbourBefore?.x);
+      expect(neighbourInsert?.y).toBe(neighbourBefore?.y);
+      expect(await page.locator("[data-saved-items-label]").textContent()).toBe("Save item");
       await page.click("[data-saved-items-toggle]");
       const afterSave = await page.locator("[data-saved-items-heart]").boundingBox();
+      const neighbourSave = await page.locator("#after-heart").boundingBox();
       expect(afterSave?.width).toBe(before?.width);
       expect(afterSave?.height).toBe(before?.height);
+      expect(neighbourSave?.x).toBe(neighbourBefore?.x);
+      expect(neighbourSave?.y).toBe(neighbourBefore?.y);
       expect(await page.locator("[data-saved-items-label]").textContent()).toBe("Saved");
     } finally {
       await browser.close();

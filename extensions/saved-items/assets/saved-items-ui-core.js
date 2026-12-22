@@ -95,6 +95,8 @@
         "aria-label",
         fillName(saved ? strings.removeNamed : strings.saveNamed, productName),
       );
+    } else {
+      button.removeAttribute("aria-label");
     }
   }
 

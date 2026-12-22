@@ -395,9 +395,10 @@ export async function addItem(
   customerId: string,
   marketKey: string,
   item: SavedItem,
+  settingsSnapshot?: Record<string, unknown>,
 ): Promise<AddItemResult> {
   await ensureListDefinition(admin, marketKey);
-  const limit = await configuredLimit(admin);
+  const limit = await configuredLimit(admin, settingsSnapshot);
 
   const saved = withUtcSavedAt(item);
 

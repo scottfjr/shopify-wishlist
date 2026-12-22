@@ -135,6 +135,11 @@
           state.count = api.readGuestList(state.marketKey, storage).length;
           core.writeState(state);
           core.renderAll(state, storage);
+          if (root.SavedItemsPage && root.SavedItemsPage.applyConfirmedList) {
+            root.SavedItemsPage.applyConfirmedList(
+              api.readGuestList(state.marketKey, storage),
+            );
+          }
           if (guestResult.removed) {
             var guestMessage = core.interpolate(strings.removedOldest, guestResult.removed.p);
             core.showStatus(block, guestMessage);
@@ -168,6 +173,9 @@
             core.writeState(state);
             var confirmedSaved = api.hasProduct(state.items, productId);
             core.renderAll(state, storage);
+            if (root.SavedItemsPage && root.SavedItemsPage.applyConfirmedList) {
+              root.SavedItemsPage.applyConfirmedList(state.items);
+            }
             if (result.removed) {
               var message = core.interpolate(strings.removedOldest, result.removed.p);
               core.showStatus(block, message);

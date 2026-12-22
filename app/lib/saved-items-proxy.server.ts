@@ -197,10 +197,11 @@ export async function handleSaveRequest(
 
   try {
     const admin = await getAdmin(verified.shop);
+    const snapshot = await readSettingsDocument(admin);
     const priceWhenSaved = parsePriceWhenSaved(
       body.priceWhenSaved ?? body.pr,
     );
-    const surface = surfaceFrom(body, await extraSurfaces(admin));
+    const surface = surfaceFrom(body, await extraSurfaces(admin, snapshot));
     if (!surface) {
       return jsonError(400, "invalid_request");
     }
@@ -209,6 +210,7 @@ export async function handleSaveRequest(
       verified.loggedInCustomerId,
       input.marketKey,
       storefrontItem(input.productId, input.variantId, priceWhenSaved, surface),
+      snapshot,
     );
     const event = {
       productId: input.productId,
