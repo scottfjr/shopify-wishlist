@@ -51,7 +51,9 @@ the product URL. When the tile itself sits inside a link, the control
 is placed after that link. The embed keeps the recorded association
 between that live tile and its control, including across rescans, so
 price-when-saved and retirement still follow the tile that owns the
-control.
+control. If a theme refresh replaces the tile's contents, a control
+that is no longer in the document is discarded and a fresh control is
+placed in the tile's current slot.
 
 ### Standard tile
 

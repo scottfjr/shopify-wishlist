@@ -1409,3 +1409,69 @@ describe("fix round 4", () => {
   });
 });
 
+describe("fix round 5", () => {
+  async function expectRedrawnSlot(
+    document: {
+      querySelector: (selector: string) => {
+        querySelector: (selector: string) => unknown;
+        isConnected?: boolean;
+      } | null;
+      querySelectorAll: (selector: string) => { length: number };
+    },
+    tiles: {
+      scanCount: number;
+      diagnostics: { tilesProcessed: number; controlsAttached: number };
+    },
+  ) {
+    await vi.waitFor(() => expect(tiles.scanCount).toBeGreaterThan(1));
+    const slot = document.querySelector("[data-saved-items-heart]");
+    const button = slot?.querySelector("[data-saved-items-toggle]") as
+      | { isConnected?: boolean }
+      | null;
+    expect(document.querySelectorAll("[data-saved-items-toggle]")).toHaveLength(1);
+    expect(button?.isConnected).toBe(true);
+    expect(tiles.diagnostics.tilesProcessed).toBe(1);
+    expect(tiles.diagnostics.controlsAttached).toBe(1);
+  }
+
+  it("replaces a detached control after a same-product children redraw", async () => {
+    const { document, window, tiles } = await loadTiles(`
+      ${stateBlock({ signedIn: false, items: [] })}
+      <article data-saved-items-product="11"><span data-saved-items-heart></span></article>
+    `);
+    expect(document.querySelectorAll("[data-saved-items-toggle]")).toHaveLength(1);
+    document.querySelector("article")!.innerHTML =
+      '<a href="/products/11">New</a><span data-saved-items-heart></span>';
+    await expectRedrawnSlot(document, tiles);
+    expect(
+      document.querySelector("[data-saved-items-toggle]")?.getAttribute("aria-label"),
+    ).toBe("Save New");
+
+    document.body.insertAdjacentHTML("beforeend", "<p>rescan</p>");
+    await vi.waitFor(() => expect(tiles.scanCount).toBeGreaterThan(2));
+    await expectRedrawnSlot(document, tiles);
+    (
+      document.querySelector("[data-saved-items-toggle]") as unknown as { click: () => void }
+    ).click();
+    expect(window.localStorage.getItem("saved_items_640264ab53e5")).toContain('"p":"11"');
+  });
+
+  it("replaces a detached control after the slot is swapped for a clone", async () => {
+    const { document, window, tiles } = await loadTiles(`
+      ${stateBlock({ signedIn: false, items: [] })}
+      <article data-saved-items-product="11"><span data-saved-items-heart></span></article>
+    `);
+    const slot = document.querySelector("[data-saved-items-heart]")!;
+    slot.replaceWith(slot.cloneNode(true));
+    await expectRedrawnSlot(document, tiles);
+
+    document.body.insertAdjacentHTML("beforeend", "<p>rescan</p>");
+    await vi.waitFor(() => expect(tiles.scanCount).toBeGreaterThan(2));
+    await expectRedrawnSlot(document, tiles);
+    (
+      document.querySelector("[data-saved-items-toggle]") as unknown as { click: () => void }
+    ).click();
+    expect(window.localStorage.getItem("saved_items_640264ab53e5")).toContain('"p":"11"');
+  });
+});
+

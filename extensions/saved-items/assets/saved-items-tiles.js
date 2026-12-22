@@ -113,8 +113,12 @@
   function tileControl(tile) {
     if (!links) return null;
     var control = links.hosts.get(tile);
-    if (control && control.parentNode && links.controls.get(control) === tile) return control;
-    return null;
+    if (!control) return null;
+    if (!control.isConnected || links.controls.get(control) !== tile) {
+      dropControl(control);
+      return null;
+    }
+    return control;
   }
 
   function dropControl(control) {
@@ -208,7 +212,7 @@
       var skip = tiles[i].getAttribute("data-saved-items-skip");
       if (skip === "unidentified" || skip === "conflict") diagnostics.skipped[skip] += 1;
       var control = tileControl(tiles[i]);
-      if (!control) continue;
+      if (!control || !control.isConnected) continue;
       diagnostics.controlsAttached += 1;
       if (!control.getAttribute("data-product-name")) diagnostics.unnamed += 1;
     }
