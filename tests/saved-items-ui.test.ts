@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Window } from "happy-dom";
+import { Liquid } from "liquidjs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -31,6 +32,9 @@ function loadPage(html: string) {
   (globalThis as unknown as { window: Window }).window = window;
   (globalThis as unknown as { document: typeof document }).document = document;
 
+  delete require.cache[
+    require.resolve("../extensions/saved-items/assets/saved-items.js")
+  ];
   require("../extensions/saved-items/assets/saved-items.js");
   const uiSource = readFileSync(
     join(root, "extensions/saved-items/assets/saved-items-ui.js"),
@@ -246,6 +250,87 @@ describe("saved-items UI control", () => {
     await vi.waitFor(() => expect(button.disabled).toBe(false));
     expect(button.getAttribute("aria-pressed")).toBe("true");
     expect(fetches).toHaveLength(1);
+  });
+
+  it("AC-11 stores Shopify-rendered prices from actual Liquid for guest and proxy saves", async () => {
+    const locales = JSON.parse(
+      readFileSync(
+        join(root, "extensions/saved-items/locales/en.default.json"),
+        "utf8",
+      ),
+    ) as Record<string, string>;
+    const engine = new Liquid({ strictFilters: true, strictVariables: false });
+    engine.registerFilter("t", (key: string) => locales[key] ?? key);
+    const source = readFileSync(
+      join(root, "extensions/saved-items/blocks/save-item.liquid"),
+      "utf8",
+    ).replace(/\{%\s*schema\s*%\}[\s\S]*?\{%\s*endschema\s*%\}/g, "");
+    const blockHtml = await engine.parseAndRender(source, {
+      product: {
+        id: 11,
+        selected_variant: { id: 22 },
+        selected_or_first_available_variant: { id: 22, price: 1999 },
+        variants: [
+          { id: 22, price: 1999 },
+          { id: 33, price: 1550 },
+        ],
+      },
+      cart: { currency: { iso_code: "GBP" } },
+      routes: { root_url: "/" },
+      request: { locale: { iso_code: "en" } },
+      customer: null,
+      shop: { metafields: { $app: { settings: { value: {} } } } },
+      localization: {
+        country: { iso_code: "GB" },
+        language: { iso_code: "en" },
+        market: {
+          metafields: { $app: { saved_items_key: { value: "640264ab53e5" } } },
+        },
+      },
+      block: { settings: { proxy_path: "/apps/saved-items" } },
+    });
+    const prices = blockHtml.match(
+      /<script type="application\/json" data-saved-items-prices>[\s\S]*?<\/script>/,
+    )?.[0];
+    expect(prices).toBeTruthy();
+
+    const guest = loadPage(
+      productPage({ signedIn: false, items: [] }).replace(
+        /<script type="application\/json" data-saved-items-prices>[\s\S]*?<\/script>/,
+        prices!,
+      ),
+    );
+    mockWindowFetch(guest.window, () => {
+      throw new Error("proxy should not be called");
+    });
+    changeInput(guest.window, qs(guest.document, "#product-form [name='id']"), "33");
+    qs(guest.document, "[data-saved-items-toggle]").click();
+    expect(guest.window.localStorage.getItem("saved_items_640264ab53e5")).toContain(
+      '"amount":"15.5"',
+    );
+
+    const signedIn = loadPage(
+      productPage({ signedIn: true, items: [] }).replace(
+        /<script type="application\/json" data-saved-items-prices>[\s\S]*?<\/script>/,
+        prices!,
+      ),
+    );
+    mockWindowFetch(signedIn.window, () => ({
+      items: [{ p: "11", v: "33" }],
+      count: 1,
+      removed: null,
+    }));
+    changeInput(
+      signedIn.window,
+      qs(signedIn.document, "#product-form [name='id']"),
+      "33",
+    );
+    qs(signedIn.document, "[data-saved-items-toggle]").click();
+    await vi.waitFor(() => expect(fetches).toHaveLength(1));
+    expect(JSON.parse(fetches[0]!.body)).toMatchObject({
+      variantId: "33",
+      priceWhenSaved: { amount: "15.5", currency: "GBP" },
+    });
   });
 
   it("guest path updates the selected variant without calling the proxy", () => {

@@ -85,6 +85,38 @@ function readState(html: string) {
   return JSON.parse(jsonMatch![1]) as Record<string, unknown>;
 }
 
+describe("Save item Liquid prices", () => {
+  it("AC-11 quotes variant IDs so two sale prices parse as JSON", async () => {
+    const engine = createEngine();
+    const source = stripSchema(
+      readFileSync(
+        join(root, "extensions/saved-items/blocks/save-item.liquid"),
+        "utf8",
+      ),
+    );
+    const html = await engine.parseAndRender(source, {
+      ...storefrontContext("acb9f40e6001"),
+      product: {
+        id: 11,
+        selected_variant: { id: 222 },
+        selected_or_first_available_variant: { id: 222, price: 1999 },
+        variants: [
+          { id: 222, price: 1999 },
+          { id: 333, price: 1550 },
+        ],
+      },
+    });
+    const jsonMatch = html.match(
+      /<script type="application\/json" data-saved-items-prices>([\s\S]*?)<\/script>/,
+    );
+    expect(jsonMatch?.[1]).toBeTruthy();
+    expect(JSON.parse(jsonMatch![1])).toEqual({
+      "222": { amount: 19.99, currency: "GBP" },
+      "333": { amount: 15.5, currency: "GBP" },
+    });
+  });
+});
+
 describe("Liquid fail-soft when the market key is missing", () => {
   it("renders the Save item block and embed without throwing", async () => {
     const engine = createEngine();
@@ -141,6 +173,17 @@ describe("Saved items page Liquid", () => {
     expect(shown).toContain('data-unavailable-items="show"');
     expect(shown).toContain('data-empty-link="/"');
     expect(shown).toContain('data-country="GB"');
+    expect(shown).toContain('data-language="EN"');
+
+    const regional = await engine.parseAndRender(source, {
+      ...storefrontContext("acb9f40e6001"),
+      localization: {
+        ...storefrontContext("acb9f40e6001").localization,
+        language: { iso_code: "pt-BR" },
+      },
+      block: { settings: {} },
+    });
+    expect(regional).toContain('data-language="PT-BR"');
 
     const hidden = await engine.parseAndRender(source, {
       ...storefrontContext("acb9f40e6001"),
