@@ -38,20 +38,27 @@ it can uniquely associate. Association uses two block settings:
   earlier write that key only on the remove link, as the `id` query
   value of `url_to_remove`. The control reads the key from the matched
   marker. If the configured marker is absent from a line, the block
-  reads a unique cart-change remove link inside that same line. A line
-  with no unique key still gets no control.
+  reads a unique cart-change remove link inside that same line. Markers
+  that disagree, or a remove link with more than one different `id`,
+  make the line unassociable. A line with no unique key still gets no
+  control.
 
 The move control is placed inside the line. On Dawn the line is a
 table row, so the control goes in that row's quantity cell.
 
 ## Saved items page bag refresh
 
-After a confirmed move to the bag, the saved items page re-renders the
+After a confirmed move to the bag, the saved items page fetches the
 theme cart sections named in the **Cart section IDs** setting, default
 `cart-drawer,cart-icon-bubble`. Those are Dawn's drawer and header
-count. A theme that uses the cart notification instead can name
+count. If the theme exposes `cart-drawer.renderContents` or
+`cart-notification.renderContents`, the confirmed add and the returned
+sections are passed to that renderer, so Dawn can rebind overlay
+dismissal and show the added line by key. A theme that uses the cart
+notification instead can name
 `cart-notification-product,cart-notification-button,cart-icon-bubble`.
-The add itself is not repeated if that refresh fails.
+A refresh response overtaken by a newer add is discarded. The add
+itself is not repeated if that refresh fails.
 
 The control looks only inside its own line container. The line's
 variant, product, and price come from the cart data Shopify rendered

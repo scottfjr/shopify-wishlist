@@ -579,11 +579,12 @@ identifiers, or any other status gets the general failure message, and
 the add is not retried. A sold-out refusal on move-to-bag refreshes
 that entry's catalogue data.
 
-When the resolved catalogue variant has `availableForSale` false, the
-move does not call the cart. The shopper sees the sold-out message and
-the entry stays saved. The page already uses that flag for its
-out-of-stock label. The 422 path still covers a size that sells out
-after the catalogue read.
+A move to the bag proceeds only when the resolved catalogue variant
+has `availableForSale` true. Explicit false shows the sold-out message
+and does not call the cart. Missing or null availability is unknown: no
+write, and the general failure message, not a guessed sold-out reason.
+The 422 path still covers a size that sells out after the catalogue
+read.
 
 The live add of Fixture Hoodie M could not be replayed here: the
 development storefront returns the password page, and this session did
@@ -632,7 +633,13 @@ id on the quantity input and the line key on the remove link
 quantity-input attribute, so they never covered that table row or the
 remove-link key. The default key selector now matches either marker.
 When the configured marker is absent, the block reads a unique
-cart-change link inside the same line. The control is mounted in the
-row's quantity cell. A line that still has no unique key gets no
-control.
+cart-change link inside the same line. Conflicting markers, including a
+remove link with two different `id` values, make the line unassociable.
+The control is mounted in the row's quantity cell. A line that still
+has no unique key gets no control.
+
+Section refreshes are generation-ordered, so an older response cannot
+replace a newer bag. Where Dawn exposes a cart drawer or notification
+renderer, the confirmed add and returned sections go through that
+renderer.
 
