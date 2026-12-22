@@ -550,7 +550,8 @@ exact product and variant requested, and those values are scalar IDs.
 A guest save confirms only when the local list then holds that product
 and variant. Immediately before the save and again before removal, the
 block reads `/cart.js` and requires a unique row whose key, product,
-and variant still match. Cart keys must be non-blank strings. The line
+and variant still match. Cart keys must be strings with at least one
+non-whitespace character. The line
 is then removed with Ajax Cart `change.js` and quantity 0, and
 `/cart.js` is read again. Completion is claimed only when that read is
 a well-formed cart whose lines are identifiable and no longer include
@@ -568,7 +569,8 @@ read is discarded. Cached lines are not used after a failure.
 A move to the bag adds only when the catalogue product has resolved
 and contains the candidate variant. Success is an HTTP 200 whose
 supplied identifiers are scalar IDs and each match the requested
-variant.
+variant. A supplied `product_id` must also be a scalar matching the
+saved product. A response that omits `product_id` remains acceptable.
 Specific refusal reasons come only from an answered 422. A stalled
 body, invalid JSON, network error, timeout, HTTP 202, conflicting
 identifiers, or any other status gets the general failure message, and
