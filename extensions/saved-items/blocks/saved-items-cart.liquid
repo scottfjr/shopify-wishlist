@@ -1,0 +1,75 @@
+{%- liquid
+  assign market_key = localization.market.metafields["$app"].saved_items_key.value
+  assign line_selector = block.settings.line_selector | default: ".cart-item"
+  assign line_key_selector = block.settings.line_key_selector | default: "[data-quantity-line-key]"
+  assign label_move = block.settings.label_move_to_saved
+  if label_move == blank
+    assign label_move = "cart_move_to_saved" | t
+  endif
+  assign item_offsets = "0,50,100,150,200,250,300,350,400,450" | split: ","
+  assign currency_code = cart.currency.iso_code
+-%}
+<div
+  class="saved-items-cart"
+  data-saved-items-cart
+  data-line-selector="{{ line_selector | escape }}"
+  data-line-key-selector="{{ line_key_selector | escape }}"
+  data-currency="{{ currency_code | escape }}"
+>
+  {%- if market_key == blank -%}
+    <p class="saved-items-block__meta">{{ "save_item_unavailable" | t }}</p>
+  {%- endif -%}
+  <script type="application/json" data-saved-items-cart-lines>
+    [
+      {%- assign needs_comma = false -%}
+      {%- for offset_s in item_offsets -%}
+        {%- assign chunk_offset = offset_s | plus: 0 -%}
+        {%- for item in cart.items offset: chunk_offset limit: 50 -%}
+          {%- if needs_comma -%},{%- endif -%}
+          {"key":{{ item.key | json }},"variantId":{{ item.variant_id | json }},"productId":{{ item.product_id | json }},"price":{% if item.final_price == blank %}null{% else %}{"amount":{{ item.final_price | times: 1.0 | divided_by: 100.0 | json }},"currency":{{ currency_code | json }}}{% endif %}}
+          {%- assign needs_comma = true -%}
+        {%- endfor -%}
+      {%- endfor -%}
+    ]
+  </script>
+  <template data-saved-items-cart-labels>
+    <span data-label-move>{{ label_move }}</span>
+    <span data-label-failed>{{ "cart_move_failed" | t }}</span>
+    <span data-label-saved>{{ "save_item_saved_announce" | t }}</span>
+    <span data-label-removed-oldest>{{ "save_item_removed_oldest" | t }}</span>
+  </template>
+</div>
+
+{% schema %}
+{
+  "name": "Saved items cart",
+  "target": "content",
+  "enabled_on": {
+    "templates": ["cart"]
+  },
+  "javascript": "saved-items-cart.js",
+  "stylesheet": "saved-items.css",
+  "settings": [
+    {
+      "type": "text",
+      "id": "label_move_to_saved",
+      "label": "t:settings.cart_move_to_saved.label",
+      "info": "t:settings.label_save.info"
+    },
+    {
+      "type": "text",
+      "id": "line_selector",
+      "label": "t:settings.cart_line_selector.label",
+      "default": ".cart-item",
+      "info": "t:settings.cart_line_selector.info"
+    },
+    {
+      "type": "text",
+      "id": "line_key_selector",
+      "label": "t:settings.cart_line_key_selector.label",
+      "default": "[data-quantity-line-key]",
+      "info": "t:settings.cart_line_key_selector.info"
+    }
+  ]
+}
+{% endschema %}

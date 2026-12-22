@@ -18,3 +18,26 @@ If the product is known and the size cannot be read from one uniquely
 identified form, the save stores the product with no size and no
 variant price. The shopper can choose the size later on the saved
 items page. The save is refused only when the block has no product ID.
+
+## Cart block
+
+Add the **Saved items cart** app block to the cart template. Keep the
+**Saved items embed** switched on: the cart block reads market key,
+sign-in state, and the guest or signed-in list path from that embed.
+
+The cart block adds a **Move to saved items** control to each bag line
+it can uniquely associate. Association uses two block settings:
+
+- Cart line selector, default `.cart-item`. Dawn wraps each bag line in
+  that class.
+- Cart line key selector, default `[data-quantity-line-key]`. Dawn
+  writes the cart line key on the quantity input.
+
+The control looks only inside its own line container. The line's
+variant, product, and price come from the cart data Shopify rendered
+into the block, matched by that line key. A line with no key, two
+containers sharing a key, or a key that does not match exactly one
+cart line gets no control.
+
+Price-when-saved is the line's `final_price` as rendered by Liquid. If
+that value is missing, `pr` is stored as null.

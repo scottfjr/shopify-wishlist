@@ -502,3 +502,60 @@ Layout:
 The product-page and embed blocks still load `saved-items.js`. The
 saved items page block still loads `saved-items-page.js`. Those loaders
 pull the split files in order.
+
+Brief #5 then added:
+
+- `saved-items-page-bag.js` — move a saved entry to the bag
+- `saved-items-cart.js` — cart block loader
+- `saved-items-cart-ui.js` — cart line association and move to saved
+  items
+
+## D-022 — A bag move adds quantity 1
+
+Date: 22 Dec 2026
+Status: recorded for Brief #5
+
+FR-BAG-01's "move a saved item to the bag in one action" is one unit of
+the confirmed variant. The requirements give no quantity choice on a
+move.
+
+## D-023 — Move-to-bag event transport is Brief #10
+
+Date: 22 Dec 2026
+Status: recorded for Brief #5
+
+Design note section 8 makes events server-side, and a move to the bag
+is its own event. The endpoint map has no route for it, and this piece
+adds none. A bag move in either direction is never reported as a
+removal. The bag-to-saved direction uses the ordinary save path, so its
+save event is the ordinary one, with `w` = `bag`.
+
+## D-024 — Bag line price and cart refresh
+
+Date: 22 Dec 2026
+Status: implemented
+
+Price-when-saved on a bag-to-saved move is the line's `final_price`
+from the cart data Shopify rendered into the cart block, stored as
+`{ amount, currency }`. A missing or malformed value is stored as
+`pr` null.
+
+After a confirmed save, the line is removed with Ajax Cart
+`change.js` and quantity 0, identified by line key. The cart page then
+reloads so the theme redraws the bag. If the save fails, the line
+stays and the cart is not changed.
+
+A sold-out refusal on move-to-bag refreshes that entry's catalogue
+data. A network error or timeout is a failed request and always gets
+the general failure message.
+
+## D-025 — Cart line association uses the line key
+
+Date: 22 Dec 2026
+Status: implemented
+
+The cart block follows the Brief #4 association rule: markers are
+configuration, the control is scoped to the line's own container, and
+the variant comes from Shopify's cart data. The default markers match
+Dawn. A line that cannot be uniquely associated gets no control.
+
