@@ -10,7 +10,7 @@
     assign empty_link = routes.root_url
   endif
   assign country_code = localization.country.iso_code
-  assign language_code = localization.language.iso_code | default: request.locale.iso_code | slice: 0, 2
+  assign language_code = localization.language.iso_code | default: request.locale.iso_code
   assign heading = block.settings.heading
   if heading == blank
     assign heading = "saved_page_heading" | t

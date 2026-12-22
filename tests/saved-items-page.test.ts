@@ -35,6 +35,7 @@ function productFixture(options: {
       { name: "Size", optionValues: [{ name: options.size || "M" }] },
     ],
     variants: {
+      pageInfo: { hasNextPage: false, endCursor: null as string | null },
       nodes: [
         {
           id: `gid://shopify/ProductVariant/${variantId}`,
@@ -118,6 +119,9 @@ function loadPage(html: string) {
   (globalThis as unknown as { window: Window }).window = window;
   (globalThis as unknown as { document: typeof window.document }).document =
     window.document;
+  delete require.cache[
+    require.resolve("../extensions/saved-items/assets/saved-items.js")
+  ];
   require("../extensions/saved-items/assets/saved-items.js");
   window.eval(readAsset("saved-items-catalog.js"));
   window.eval(readAsset("saved-items-page-render.js"));
@@ -152,7 +156,7 @@ describe("saved items page", () => {
         body: String(init?.body || ""),
       };
       fetches.push(call);
-      const payload = handler(call);
+      const payload = await handler(call);
       if (payload instanceof Error) throw payload;
       return new Response(JSON.stringify(payload), {
         status: 200,
@@ -354,5 +358,368 @@ describe("saved items page", () => {
     ).click();
     expect(window.localStorage.getItem("saved_items_640264ab53e5")).toBe("[]");
     expect(fetches.every((call) => !call.url.includes("/apps/"))).toBe(true);
+  });
+
+  it("AC-12 shows the saved size stock and marks unavailable sizes", async () => {
+    const product = productFixture({ id: "11", title: "Coat" });
+    product.availableForSale = true;
+    product.variants.nodes[0]!.availableForSale = false;
+    product.variants.nodes[1]!.availableForSale = true;
+    const window = loadPage(
+      pageHtml({
+        signedIn: true,
+        items: [{ p: "11", v: "111", t: "2026-12-22T10:00:00.000Z", pr: null }],
+      }),
+    );
+    mockFetch(window, () => ({ data: { nodes: [product] } }));
+    startPage(window);
+    await vi.waitFor(() =>
+      expect(window.document.body.textContent).toContain("Out of stock"),
+    );
+    const select = window.document.querySelector(
+      "[data-saved-items-size]",
+    ) as unknown as {
+      value: string;
+      options: Array<{ textContent: string | null }>;
+      dispatchEvent: (event: unknown) => void;
+    };
+    expect(select.options[0]?.textContent).toContain("Out of stock");
+    expect(select.options[1]?.textContent).not.toContain("Out of stock");
+    select.value = "112";
+    select.dispatchEvent(new window.Event("change", { bubbles: true }));
+    await vi.waitFor(() =>
+      expect(
+        window.document.querySelector("[data-saved-items-availability]"),
+      ).toBeNull(),
+    );
+  });
+
+  it("AC-2/5/10 does not substitute the first variant for a missing saved ID", async () => {
+    const window = loadPage(
+      pageHtml({
+        signedIn: true,
+        items: [
+          {
+            p: "11",
+            v: "999",
+            t: "2026-12-22T10:00:00.000Z",
+            pr: { amount: "25.00", currency: "GBP" },
+          },
+        ],
+      }),
+    );
+    mockFetch(window, (call) => {
+      if (call.body.includes("SavedVariant")) {
+        return { data: { node: null } };
+      }
+      return {
+        data: {
+          nodes: [
+            productFixture({
+              id: "11",
+              title: "Coat",
+              price: "18.0",
+            }),
+          ],
+        },
+      };
+    });
+    startPage(window);
+    await vi.waitFor(() =>
+      expect(window.document.body.textContent).toContain("Coat"),
+    );
+    expect(window.document.querySelector("[data-saved-items-price]")).toBeNull();
+    expect(window.document.body.textContent).not.toContain("Now cheaper");
+    expect(window.document.body.textContent).toContain("No longer available");
+    const select = window.document.querySelector(
+      "[data-saved-items-size]",
+    ) as unknown as {
+      value: string;
+      options: Array<{ textContent: string | null }>;
+    };
+    expect(select.value).toBe("");
+    expect(select.options[0]?.textContent).toContain("No longer available");
+  });
+
+  it("pages remaining sizes and shows a saved variant past the first 50", async () => {
+    const firstPage = Array.from({ length: 50 }, (_, index) => ({
+      id: `gid://shopify/ProductVariant/${index + 1}`,
+      availableForSale: true,
+      price: { amount: "20.0", currencyCode: "GBP" },
+      compareAtPrice: null,
+      selectedOptions: [
+        { name: "Colour", value: "Navy" },
+        { name: "Size", value: `S${index + 1}` },
+      ],
+      image: null,
+    }));
+    const window = loadPage(
+      pageHtml({
+        signedIn: true,
+        items: [{ p: "11", v: "51", t: "2026-12-22T10:00:00.000Z", pr: null }],
+      }),
+    );
+    mockFetch(window, (call) => {
+      if (call.body.includes("MoreVariants")) {
+        return {
+          data: {
+            node: {
+              variants: {
+                pageInfo: { hasNextPage: false, endCursor: null },
+                nodes: [
+                  {
+                    id: "gid://shopify/ProductVariant/51",
+                    availableForSale: true,
+                    price: { amount: "31.0", currencyCode: "GBP" },
+                    compareAtPrice: null,
+                    selectedOptions: [
+                      { name: "Colour", value: "Navy" },
+                      { name: "Size", value: "S51" },
+                    ],
+                    image: null,
+                  },
+                ],
+              },
+            },
+          },
+        };
+      }
+      const product = productFixture({ id: "11", title: "Coat" });
+      product.variants = {
+        pageInfo: { hasNextPage: true, endCursor: "c1" },
+        nodes: firstPage,
+      };
+      return { data: { nodes: [product] } };
+    });
+    startPage(window);
+    await vi.waitFor(() =>
+      expect(window.document.querySelector("[data-saved-items-price]")?.textContent).toContain(
+        "31.0",
+      ),
+    );
+    expect(window.document.body.textContent).toContain("S51");
+  });
+
+  it("AC-3 retries only the failed slice and keeps later batches", async () => {
+    const items = Array.from({ length: 17 }, (_, index) => ({
+      p: String(index + 1),
+      v: `${index + 1}1`,
+      t: `2026-12-22T10:${String(index).padStart(2, "0")}:00.000Z`,
+      pr: null,
+    }));
+    const window = loadPage(pageHtml({ signedIn: true, items }));
+    let failedOnce = false;
+    mockFetch(window, (call) => {
+      const body = JSON.parse(call.body) as { variables: { ids?: string[] } };
+      const ids = body.variables.ids || [];
+      if (ids.length === 8 && !failedOnce) {
+        failedOnce = true;
+        throw new Error("first batch failed");
+      }
+      return {
+        data: {
+          nodes: ids.map((id) => {
+            const numeric = id.split("/").pop() || "";
+            return productFixture({ id: numeric, title: `Item ${numeric}` });
+          }),
+        },
+      };
+    });
+    startPage(window);
+    await vi.waitFor(() =>
+      expect(window.document.body.textContent).toContain("Item 17"),
+    );
+    const nodeCalls = fetches.filter((call) => call.body.includes("SavedProducts"));
+    expect(
+      nodeCalls.some((call) => {
+        const ids = (JSON.parse(call.body) as { variables: { ids: string[] } })
+          .variables.ids;
+        return ids.length === 8;
+      }),
+    ).toBe(true);
+    expect(nodeCalls.length).toBeLessThan(17);
+  });
+
+  it("AC-3 keeps a partial GraphQL success and lets the first batch be used", async () => {
+    const items = Array.from({ length: 9 }, (_, index) => ({
+      p: String(index + 1),
+      v: `${index + 1}1`,
+      t: `2026-12-22T11:${String(index).padStart(2, "0")}:00.000Z`,
+      pr: null,
+    }));
+    const window = loadPage(pageHtml({ signedIn: true, items }));
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let batch = 0;
+    mockFetch(window, async (call) => {
+      const body = JSON.parse(call.body) as { variables: { ids?: string[] } };
+      const ids = body.variables.ids || [];
+      batch += 1;
+      if (batch === 1) {
+        return {
+          data: {
+            nodes: ids.map((id) => {
+              const numeric = id.split("/").pop() || "";
+              return productFixture({ id: numeric, title: `Item ${numeric}` });
+            }),
+          },
+        };
+      }
+      await gate;
+      return {
+        data: {
+          nodes: [
+            productFixture({ id: "1", title: "Item 1" }),
+          ],
+        },
+        errors: [{ message: "partial" }],
+      };
+    });
+    startPage(window);
+    await vi.waitFor(() =>
+      expect(window.document.body.textContent).toContain("Item 9"),
+    );
+    expect(window.document.body.textContent).not.toContain("Item 1");
+    release?.();
+    await vi.waitFor(() =>
+      expect(window.document.body.textContent).toContain("Item 1"),
+    );
+  });
+
+  it("maps a regional language and translated colour-first options", async () => {
+    const html = pageHtml({
+      signedIn: true,
+      items: [{ p: "11", v: "111", t: "2026-12-22T10:00:00.000Z", pr: null }],
+    }).replace('data-language="EN"', 'data-language="PT-BR"');
+    const window = loadPage(html);
+    const product = productFixture({ id: "11", title: "Casaco", colour: "Azul" });
+    product.options = [
+      { name: "Cor", optionValues: [{ name: "Azul" }] },
+      { name: "Tamanho", optionValues: [{ name: "M" }, { name: "L" }] },
+    ];
+    product.variants.nodes[0]!.selectedOptions = [
+      { name: "Cor", value: "Azul" },
+      { name: "Tamanho", value: "M" },
+    ];
+    product.variants.nodes[1]!.selectedOptions = [
+      { name: "Cor", value: "Azul" },
+      { name: "Tamanho", value: "L" },
+    ];
+    mockFetch(window, (call) => {
+      expect(call.body).toContain("language:PT_BR");
+      return { data: { nodes: [product] } };
+    });
+    startPage(window);
+    await vi.waitFor(() =>
+      expect(window.document.body.textContent).toContain("Casaco"),
+    );
+    expect(window.document.body.textContent).toContain("Azul");
+    const select = window.document.querySelector(
+      "[data-saved-items-size]",
+    ) as unknown as {
+      options: Array<{ textContent: string | null }>;
+    };
+    expect([...select.options].map((option) => option.textContent)).toEqual([
+      "M",
+      "L",
+    ]);
+  });
+
+  it("AC-7 greys a missing product, keeps a hidden row, and shows it again", async () => {
+    const shown = loadPage(
+      pageHtml({
+        signedIn: false,
+        items: [],
+      }),
+    );
+    shown.localStorage.setItem(
+      "saved_items_640264ab53e5",
+      JSON.stringify([
+        { p: "11", v: "111", t: "2026-12-22T10:00:00.000Z", pr: null },
+      ]),
+    );
+    mockFetch(shown, () => ({ data: { nodes: [null] } }));
+    startPage(shown);
+    await vi.waitFor(() =>
+      expect(shown.document.body.textContent).toContain("No longer available"),
+    );
+    const missing = shown.document.querySelector("[data-saved-items-entry]");
+    expect(missing?.className).toContain("saved-items-page__item--unavailable");
+    expect(missing?.querySelector("h2")?.textContent).toBe("No longer available");
+    expect(missing?.querySelector("[data-saved-items-page-remove]")).toBeTruthy();
+
+    const hidden = loadPage(
+      pageHtml({
+        signedIn: false,
+        unavailable: "hide",
+        items: [],
+      }),
+    );
+    hidden.localStorage.setItem(
+      "saved_items_640264ab53e5",
+      JSON.stringify([
+        { p: "11", v: "111", t: "2026-12-22T10:00:00.000Z", pr: null },
+      ]),
+    );
+    mockFetch(hidden, () => ({ data: { nodes: [null] } }));
+    startPage(hidden);
+    await vi.waitFor(() =>
+      expect(hidden.document.querySelector("[data-saved-items-entry]")).toBeNull(),
+    );
+    expect(hidden.localStorage.getItem("saved_items_640264ab53e5")).toContain(
+      '"p":"11"',
+    );
+
+    const again = loadPage(
+      pageHtml({
+        signedIn: false,
+        items: [],
+      }),
+    );
+    again.localStorage.setItem(
+      "saved_items_640264ab53e5",
+      hidden.localStorage.getItem("saved_items_640264ab53e5") || "[]",
+    );
+    mockFetch(again, () => ({
+      data: { nodes: [productFixture({ id: "11", title: "Coat" })] },
+    }));
+    startPage(again);
+    await vi.waitFor(() =>
+      expect(again.document.body.textContent).toContain("Coat"),
+    );
+  });
+
+  it("AC-10 does not show now cheaper for equal, higher, or null prices", async () => {
+    for (const pr of [
+      { amount: "18.00", currency: "GBP" },
+      { amount: "10.00", currency: "GBP" },
+      null,
+    ]) {
+      const window = loadPage(
+        pageHtml({
+          signedIn: true,
+          items: [
+            {
+              p: "11",
+              v: "111",
+              t: "2026-12-22T10:00:00.000Z",
+              pr,
+            },
+          ],
+        }),
+      );
+      mockFetch(window, () => ({
+        data: {
+          nodes: [productFixture({ id: "11", title: "Coat", price: "18.0" })],
+        },
+      }));
+      startPage(window);
+      await vi.waitFor(() =>
+        expect(window.document.body.textContent).toContain("Coat"),
+      );
+      expect(window.document.body.textContent).not.toContain("Now cheaper");
+    }
   });
 });

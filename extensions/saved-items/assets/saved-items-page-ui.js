@@ -78,7 +78,7 @@
           batchSize: 8,
         },
         items.map(function (item) {
-          return item.p;
+          return { p: item.p, v: item.v };
         }),
         function (batch) {
           for (var i = 0; i < batch.length; i += 1) {

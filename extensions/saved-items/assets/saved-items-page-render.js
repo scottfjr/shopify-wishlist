@@ -82,23 +82,40 @@
       (variant && variant.image && variant.image.url) ||
       (product && product.featuredImage && product.featuredImage.url) ||
       "";
+    var unresolved = Boolean(product && item.v && !variant);
+    var heading = product
+      ? product.title
+      : !detail
+        ? strings.loading
+        : failed
+          ? strings.failed
+          : strings.unavailable;
     var status = !detail
       ? strings.loading
       : failed
         ? strings.failed
-        : missing
+        : missing || unresolved
           ? strings.unavailable
-          : product && !product.availableForSale
+          : variant && variant.availableForSale === false
             ? strings.oos
-            : "";
+            : product && !variant && product.availableForSale === false
+              ? strings.oos
+              : "";
     var sizeControl = "";
-    if (product && sizeName && variants.length) {
+    if (product && sizeName && variants.length && !missing) {
       sizeControl =
         '<label class="saved-items-page__size">' +
         escapeHtml(strings.size) +
         '<select data-saved-items-size data-product-id="' +
         escapeHtml(item.p) +
         '">';
+      var matched = false;
+      if (item.v && !variant) {
+        sizeControl +=
+          '<option value="" selected disabled>' +
+          escapeHtml(strings.unavailable) +
+          "</option>";
+      }
       for (var i = 0; i < variants.length; i += 1) {
         var option = variants[i];
         var value = catalog.numericId(option.id);
@@ -106,6 +123,10 @@
           catalog.optionValue(option.selectedOptions, [
             String(sizeName).toLowerCase(),
           ]) || value;
+        if (option.availableForSale === false) {
+          label += " (" + strings.oos + ")";
+        }
+        if (String(item.v) === String(value)) matched = true;
         sizeControl +=
           '<option value="' +
           escapeHtml(value) +
@@ -115,11 +136,19 @@
           escapeHtml(label) +
           "</option>";
       }
+      if (item.v && !matched && variant) {
+        sizeControl +=
+          '<option value="' +
+          escapeHtml(item.v) +
+          '" selected>' +
+          escapeHtml(savedSize || item.v) +
+          "</option>";
+      }
       sizeControl += "</select></label>";
     }
     return (
       '<article class="saved-items-page__item' +
-      (missing ? " saved-items-page__item--unavailable" : "") +
+      (missing || unresolved ? " saved-items-page__item--unavailable" : "") +
       '" data-saved-items-entry data-product-id="' +
       escapeHtml(item.p) +
       '">' +
@@ -129,7 +158,7 @@
           '" alt="">'
         : "") +
       '<div class="saved-items-page__body"><h2>' +
-      escapeHtml(product ? product.title : strings.loading) +
+      escapeHtml(heading) +
       "</h2>" +
       (colour
         ? "<p>" + escapeHtml(strings.colour) + ": " + escapeHtml(colour) + "</p>"
