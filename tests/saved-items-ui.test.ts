@@ -141,6 +141,7 @@ function productPage(options: {
       <product-info>
         <form id="product-form-installment-template" class="installment">
           <input type="hidden" name="id" value="22" />
+          <input type="hidden" name="product-id" value="11" />
         </form>
         <variant-selects>
           <fieldset>
@@ -170,6 +171,7 @@ function productPage(options: {
           data-type="add-to-cart-form"
         >
           <input type="hidden" name="id" value="22" class="product-variant-id" />
+          <input type="hidden" name="product-id" value="11" />
           <input
             type="checkbox"
             name="properties[__shopify_send_gift_card_to_recipient]"
@@ -396,6 +398,168 @@ describe("saved-items UI control", () => {
     expect(window.localStorage.getItem("saved_items_640264ab53e5")).toBe("[]");
     expect(button.getAttribute("aria-pressed")).toBe("false");
     expect(label.textContent).toBe("Save");
+  });
+
+  function controlHtml(productId: string, variantId: string, price: string) {
+    return `
+      <div class="shopify-block shopify-app-block">
+        <div
+          data-saved-items-block
+          data-product-id="${productId}"
+          data-variant-id="${variantId}"
+          data-variant-input-selector='[name="id"]'
+          data-surface="pdp"
+        >
+          <button type="button" data-saved-items-toggle aria-pressed="false">
+            <span data-saved-items-label>Save</span>
+          </button>
+          <p data-saved-items-status hidden></p>
+          <script type="application/json" data-saved-items-prices>
+            {"${variantId}":{"amount":"${price}","currency":"GBP"}}
+          </script>
+          <template data-saved-items-labels>
+            <span data-label-save>Save</span>
+            <span data-label-saved>Saved</span>
+          </template>
+        </div>
+      </div>`;
+  }
+
+  function stateHtml(signedIn: boolean) {
+    return `<div data-saved-items-state>${JSON.stringify({
+      marketKey: "640264ab53e5",
+      signedIn,
+      items: [],
+      count: 0,
+      limit: 250,
+      savingAvailable: true,
+      proxyPath: "/apps/saved-items",
+      strings: {
+        save: "Save",
+        saved: "Saved",
+        savedAnnounce: "Saved",
+        removedAnnounce: "Removed",
+        removedOldest: "Removed {product}",
+        failed: "Failed",
+      },
+    })}</div>`;
+  }
+
+  it("saves the matching product form when another form comes first", () => {
+    const sibling = loadPage(`
+      ${stateHtml(false)}
+      <div class="shopify-section">
+        <form data-type="add-to-cart-form">
+          <input type="hidden" name="id" value="12" />
+          <input type="hidden" name="product-id" value="1" />
+        </form>
+        ${controlHtml("1", "12", "12.00")}
+        <form data-type="add-to-cart-form">
+          <select name="id"><option value="22" selected>22</option></select>
+          <input type="hidden" name="product-id" value="2" />
+        </form>
+        ${controlHtml("2", "22", "22.00")}
+      </div>
+    `);
+    mockWindowFetch(sibling.window, () => {
+      throw new Error("proxy should not be called");
+    });
+    const second = sibling.document.querySelectorAll("[data-saved-items-toggle]")[1] as unknown as DomElement;
+    second.click();
+    expect(sibling.window.localStorage.getItem("saved_items_640264ab53e5")).toContain(
+      '"p":"2"',
+    );
+    expect(sibling.window.localStorage.getItem("saved_items_640264ab53e5")).toContain(
+      '"v":"22"',
+    );
+    expect(sibling.window.localStorage.getItem("saved_items_640264ab53e5")).toContain(
+      '"amount":"22.00"',
+    );
+
+    const quickAdd = loadPage(`
+      ${stateHtml(false)}
+      <div class="shopify-section">
+        <product-info>
+          <form data-type="add-to-cart-form">
+            <input type="hidden" name="id" value="12" />
+            <input type="hidden" name="product-id" value="1" />
+          </form>
+          <form data-type="add-to-cart-form">
+            <input type="hidden" name="id" value="22" />
+            <input type="hidden" name="product-id" value="2" />
+          </form>
+          ${controlHtml("2", "22", "22.00")}
+        </product-info>
+      </div>
+    `);
+    mockWindowFetch(quickAdd.window, () => {
+      throw new Error("proxy should not be called");
+    });
+    qs(quickAdd.document, "[data-saved-items-toggle]").click();
+    const stored = quickAdd.window.localStorage.getItem("saved_items_640264ab53e5");
+    expect(stored).toContain('"p":"2"');
+    expect(stored).toContain('"v":"22"');
+    expect(stored).toContain('"amount":"22.00"');
+  });
+
+  it("refreshes every control for a product after save and remove", async () => {
+    const html = (signedIn: boolean) => `
+      ${stateHtml(signedIn)}
+      <div class="shopify-section">
+        <product-info>
+          <form data-type="add-to-cart-form">
+            <input type="hidden" name="id" value="22" />
+            <input type="hidden" name="product-id" value="11" />
+          </form>
+          ${controlHtml("11", "22", "10.00")}
+        </product-info>
+      </div>
+      <div class="shopify-section">
+        <product-info>
+          <form data-type="add-to-cart-form">
+            <input type="hidden" name="id" value="33" />
+            <input type="hidden" name="product-id" value="11" />
+          </form>
+          ${controlHtml("11", "33", "50.00")}
+        </product-info>
+      </div>
+    `;
+
+    const guest = loadPage(html(false));
+    mockWindowFetch(guest.window, () => {
+      throw new Error("proxy should not be called");
+    });
+    const guestButtons = guest.document.querySelectorAll("[data-saved-items-toggle]");
+    (guestButtons[0] as unknown as DomElement).click();
+    expect((guestButtons[0] as unknown as DomElement).getAttribute("aria-pressed")).toBe("true");
+    expect((guestButtons[1] as unknown as DomElement).getAttribute("aria-pressed")).toBe("true");
+    (guestButtons[1] as unknown as DomElement).click();
+    expect(guest.window.localStorage.getItem("saved_items_640264ab53e5")).toBe("[]");
+    expect((guestButtons[0] as unknown as DomElement).getAttribute("aria-pressed")).toBe("false");
+    expect((guestButtons[1] as unknown as DomElement).getAttribute("aria-pressed")).toBe("false");
+
+    const signedIn = loadPage(html(true));
+    mockWindowFetch(signedIn.window, (call) => {
+      if (call.url.includes("/remove")) {
+        return { items: [], count: 0, removed: null };
+      }
+      return { items: [{ p: "11", v: "22" }], count: 1, removed: null };
+    });
+    const signedButtons = signedIn.document.querySelectorAll("[data-saved-items-toggle]");
+    (signedButtons[0] as unknown as DomElement).click();
+    await vi.waitFor(() =>
+      expect((signedButtons[1] as unknown as DomElement).getAttribute("aria-pressed")).toBe(
+        "true",
+      ),
+    );
+    (signedButtons[1] as unknown as DomElement).click();
+    await vi.waitFor(() => expect(fetches).toHaveLength(2));
+    expect(fetches[1]!.url).toContain("/remove");
+    await vi.waitFor(() =>
+      expect((signedButtons[0] as unknown as DomElement).getAttribute("aria-pressed")).toBe(
+        "false",
+      ),
+    );
   });
 
   it("AC-11 keeps theme-editor labels through initialization and toggling", () => {

@@ -175,25 +175,41 @@
     if (nested) return nested;
     var selector =
       block.getAttribute("data-variant-input-selector") || '[name="id"]';
+    var productId = String(block.getAttribute("data-product-id") || "");
     // App blocks sit in .shopify-block, which does not contain the product form.
     var scope =
-      block.closest(
-        ".shopify-section, product-info, .product, [data-section-id]",
-      ) || block.parentElement;
+      block.closest("product-info") ||
+      block.closest(".shopify-section, .product, [data-section-id]") ||
+      block.parentElement;
     if (!scope || !scope.querySelectorAll) return null;
-    var preferred = scope.querySelector('form[data-type="add-to-cart-form"]');
-    if (preferred && preferred.querySelector(selector)) return preferred;
     var forms = scope.querySelectorAll("form");
-    var installment = null;
+    var matched = null;
+    var plain = null;
+    var plainCount = 0;
+    var plainCart = null;
+    var plainCartCount = 0;
     for (var i = 0; i < forms.length; i += 1) {
-      if (!forms[i].querySelector(selector)) continue;
-      if (String(forms[i].id || "").indexOf("installment") !== -1) {
-        installment = installment || forms[i];
+      var form = forms[i];
+      if (!form.querySelector(selector)) continue;
+      var owner = form.querySelector('[name="product-id"]');
+      var ownerId = owner && owner.value ? String(owner.value) : "";
+      var cart = form.getAttribute("data-type") === "add-to-cart-form";
+      if (ownerId) {
+        if (ownerId !== productId) continue;
+        if (!matched || cart) matched = form;
         continue;
       }
-      return forms[i];
+      plainCount += 1;
+      plain = form;
+      if (cart) {
+        plainCartCount += 1;
+        plainCart = form;
+      }
     }
-    return installment;
+    if (matched) return matched;
+    if (plainCartCount === 1) return plainCart;
+    if (plainCount === 1) return plain;
+    return null;
   }
 
   function labelRoot(block) {

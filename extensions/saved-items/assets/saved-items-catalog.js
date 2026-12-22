@@ -6,7 +6,7 @@
     FIELDS +
     "}}}";
   var VARIANT_QUERY =
-    "query SavedVariant($id:ID!){node(id:$id){... on ProductVariant{id availableForSale price{amount currencyCode} compareAtPrice{amount currencyCode} selectedOptions{name value} image{url altText}}}}";
+    "query SavedVariant($id:ID!){node(id:$id){... on ProductVariant{id availableForSale price{amount currencyCode} compareAtPrice{amount currencyCode} selectedOptions{name value} image{url altText} product{id}}}}";
   var MORE_QUERY =
     "query MoreVariants($id:ID!,$cursor:String){node(id:$id){... on Product{variants(first:50,after:$cursor){pageInfo{hasNextPage endCursor} nodes{id availableForSale price{amount currencyCode} compareAtPrice{amount currencyCode} selectedOptions{name value} image{url altText}}}}}}";
   var COLOUR = "color colour cor couleur farbe colore kleur farg farve vari kolor barva szin culoare";
@@ -80,7 +80,7 @@
 
   function findVariant(product, variantId) {
     var nodes = (((product || {}).variants || {}).nodes) || [];
-    if (!variantId) return nodes[0] || null;
+    if (!variantId) return null;
     for (var i = 0; i < nodes.length; i += 1) {
       if (numericId(nodes[i].id) === String(variantId)) return nodes[i];
     }
@@ -136,7 +136,7 @@
         cursor: cursor,
       }).then(function (payload) {
         var variants = payload.data && payload.data.node && payload.data.node.variants;
-        if (!variants) return;
+        if (!variants) throw new Error("catalog_page");
         mergeVariants(product, variants.nodes);
         if (variants.pageInfo && variants.pageInfo.hasNextPage) {
           return page(variants.pageInfo.endCursor);
@@ -150,7 +150,10 @@
         id: gid(variantId, "ProductVariant"),
       }).then(function (payload) {
         var node = payload.data && payload.data.node;
-        if (node) mergeVariants(product, [node]);
+        if (!node && payload.errors && payload.errors.length) throw new Error("catalog_variant");
+        if (node && node.product && numericId(node.product.id) === numericId(product.id)) {
+          mergeVariants(product, [node]);
+        }
         return product;
       });
     });
@@ -161,11 +164,19 @@
       throw new Error("catalog_query");
     }
     var nodes = (payload.data && payload.data.nodes) || [];
+    var errors = payload.errors || [];
     return slice.map(function (item, offset) {
+      var product = nodes[offset] || null;
+      var failed = false;
+      for (var i = 0; !product && i < errors.length; i += 1) {
+        var path = errors[i].path;
+        failed = !path || (path[0] === "nodes" && Number(path[1]) === offset);
+        if (failed) break;
+      }
       return {
         id: String(item.p),
-        product: nodes[offset] || null,
-        error: false,
+        product: product,
+        error: failed,
         variantId: item.v,
       };
     });
@@ -210,11 +221,12 @@
             mapped.map(function (entry) {
               if (!entry.product) return entry;
               return fillProduct(config, entry.product, entry.variantId)
-                .catch(function () {
-                  return entry.product;
-                })
                 .then(function (product) {
                   entry.product = product;
+                  return entry;
+                })
+                .catch(function () {
+                  entry.error = true;
                   return entry;
                 });
             }),

@@ -54,7 +54,8 @@
     var product = detail && detail.product;
     var failed = detail && detail.error;
     var missing = detail && !detail.error && !product;
-    if (missing && hideUnavailable) return "";
+    var unresolved = Boolean(product && item.v && !catalog.findVariant(product, item.v));
+    if ((missing || unresolved) && hideUnavailable) return "";
     var variant = product ? catalog.findVariant(product, item.v) : null;
     var price =
       variant && variant.price
@@ -82,7 +83,7 @@
       (variant && variant.image && variant.image.url) ||
       (product && product.featuredImage && product.featuredImage.url) ||
       "";
-    var unresolved = Boolean(product && item.v && !variant);
+    unresolved = Boolean(product && item.v && !variant);
     var heading = product
       ? product.title
       : !detail
@@ -102,7 +103,7 @@
               ? strings.oos
               : "";
     var sizeControl = "";
-    if (product && sizeName && variants.length && !missing) {
+    if (product && sizeName && variants.length && !missing && !failed) {
       sizeControl =
         '<label class="saved-items-page__size">' +
         escapeHtml(strings.size) +
@@ -110,10 +111,10 @@
         escapeHtml(item.p) +
         '">';
       var matched = false;
-      if (item.v && !variant) {
+      if (!item.v || !variant) {
         sizeControl +=
           '<option value="" selected disabled>' +
-          escapeHtml(strings.unavailable) +
+          escapeHtml(item.v ? strings.unavailable : strings.size) +
           "</option>";
       }
       for (var i = 0; i < variants.length; i += 1) {

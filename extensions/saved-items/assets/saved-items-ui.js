@@ -224,7 +224,7 @@
               storage,
             );
           }
-          setControlState(block, optimisticSaved, strings);
+          renderAll(state, storage);
           if (guestResult.removed) {
             var guestMessage = interpolate(
               strings.removedOldest,
@@ -261,7 +261,7 @@
             state.items = result.items || [];
             state.count = result.count || 0;
             var confirmedSaved = api.hasProduct(state.items, productId);
-            setControlState(block, confirmedSaved, strings);
+            renderAll(state, storage);
             if (result.removed) {
               var message = interpolate(strings.removedOldest, result.removed.p);
               showStatus(block, message);

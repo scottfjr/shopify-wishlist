@@ -46,8 +46,13 @@
     for (var i = 0; i < selects.length; i += 1) {
       var productId = selects[i].getAttribute("data-product-id");
       for (var j = 0; j < items.length; j += 1) {
-        if (String(items[j].p) === String(productId) && items[j].v) {
-          selects[i].value = catalog.numericId(items[j].v);
+        if (String(items[j].p) === String(productId)) {
+          var wanted = items[j].v ? catalog.numericId(items[j].v) : "";
+          var found = false;
+          for (var k = 0; k < selects[i].options.length; k += 1) {
+            if (selects[i].options[k].value === wanted) found = true;
+          }
+          selects[i].value = found ? wanted : "";
         }
       }
     }

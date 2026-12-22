@@ -423,4 +423,12 @@ product. The control shows the product as saved whenever an entry with
 that product ID exists, whichever variant is selected and whichever
 variant the entry holds. Remove deletes that entry. The current form
 variant is read only when saving a product that is not already saved.
-Changing size in place stays on the saved items page.
+Changing size in place stays on the saved items page. After a
+confirmed save or remove, every control for that product is refreshed.
+
+The form is chosen by Shopify's `product-id` field when more than one
+product form is in scope. If the forms cannot be told apart, the
+control does not guess. A standalone variant lookup is kept only when
+that variant belongs to the saved product. A failed catalogue slot or
+variant lookup is an error, not a confirmed miss. A saved entry with
+no variant keeps the size choice empty until the shopper picks one.
