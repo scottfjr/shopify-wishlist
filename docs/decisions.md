@@ -413,7 +413,14 @@ Dawn marks the shopper's choice with option radios outside the product
 form, then writes the variant ID into the add-to-cart form's hidden
 `name="id"` input. Shopify wraps the save control in `.shopify-block`,
 so the control looks through that wrapper to the section and prefers
-the add-to-cart form over the installment form. Save and saved state
-read that input's current value. The Liquid `data-variant-id` is only
-a fallback when the form has no variant input. A wrong variant read
-also stores the wrong price, because `pr` is looked up by variant ID.
+the add-to-cart form over the installment form. The Liquid
+`data-variant-id` is only a fallback when the form has no variant
+input. A wrong variant read also stores the wrong price, because `pr`
+is looked up by variant ID.
+
+Saved state on the product page is product-level: one entry per
+product. The control shows the product as saved whenever an entry with
+that product ID exists, whichever variant is selected and whichever
+variant the entry holds. Remove deletes that entry. The current form
+variant is read only when saving a product that is not already saved.
+Changing size in place stays on the saved items page.

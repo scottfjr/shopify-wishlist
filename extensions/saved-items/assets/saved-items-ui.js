@@ -54,8 +54,7 @@
     var selector = block.getAttribute("data-variant-input-selector") || '[name="id"]';
     var form = api.productForm(block);
     var input = form ? form.querySelector(selector) : null;
-    // The theme writes the shopper's choice into this input. Read it on every
-    // save and saved-state check, including before any change event.
+    // Read the theme's current variant only when saving a product that is not saved.
     if (input && "value" in input) {
       return input.value ? String(input.value) : null;
     }
@@ -94,10 +93,9 @@
 
   function renderBlock(block, state, storage) {
     var productId = block.getAttribute("data-product-id");
-    var variantId = selectedVariantId(block);
     setControlState(
       block,
-      api.isSaved(currentItems(state, storage), productId, variantId),
+      api.hasProduct(currentItems(state, storage), productId),
       state.strings || {},
     );
   }
@@ -180,9 +178,9 @@
       var productId = block.getAttribute("data-product-id");
       if (pendingByProduct[productId]) return;
 
-      var variantId = selectedVariantId(block);
       var items = currentItems(state, storage);
-      var previousSaved = api.isSaved(items, productId, variantId);
+      var previousSaved = api.hasProduct(items, productId);
+      var variantId = previousSaved ? null : selectedVariantId(block);
       var optimisticSaved = !previousSaved;
       var requestId = String(Date.now()) + ":" + String(Math.random());
 
@@ -262,11 +260,7 @@
           settle(function (result) {
             state.items = result.items || [];
             state.count = result.count || 0;
-            var confirmedSaved = api.isSaved(
-              state.items,
-              productId,
-              variantId,
-            );
+            var confirmedSaved = api.hasProduct(state.items, productId);
             setControlState(block, confirmedSaved, strings);
             if (result.removed) {
               var message = interpolate(strings.removedOldest, result.removed.p);

@@ -266,7 +266,7 @@ describe("saved-items UI control", () => {
     return node as unknown as DomElement;
   }
 
-  it("AC-3/5 saves the newly selected variant instead of removing the product", async () => {
+  it("AC-3/5 keeps the product saved after the selected variant changes", async () => {
     const { window, document } = loadPage(
       productPage({
         signedIn: true,
@@ -275,20 +275,18 @@ describe("saved-items UI control", () => {
       }),
     );
     mockWindowFetch(window, () => ({
-      items: [{ p: "11", v: "33" }],
-      count: 1,
+      items: [],
+      count: 0,
       removed: null,
     }));
     changeInput(window, qs(document, "#product-form [name='id']"), "33");
     const button = qs(document, "[data-saved-items-toggle]");
-    expect(button.getAttribute("aria-pressed")).toBe("false");
+    expect(button.getAttribute("aria-pressed")).toBe("true");
     button.click();
     await vi.waitFor(() => expect(fetches).toHaveLength(1));
-    expect(fetches[0].url).toContain("/save");
+    expect(fetches[0].url).toContain("/remove");
     expect(JSON.parse(fetches[0].body)).toMatchObject({
       productId: "11",
-      variantId: "33",
-      priceWhenSaved: { amount: "15.5", currency: "GBP" },
     });
   });
 
@@ -321,37 +319,13 @@ describe("saved-items UI control", () => {
     const guest = loadPage(
       productPage({
         signedIn: false,
-        items: [{ p: "11", v: "22" }],
+        items: [],
         prices,
       }),
     );
     mockWindowFetch(guest.window, () => {
       throw new Error("proxy should not be called");
     });
-    guest.window.localStorage.setItem(
-      "saved_items_640264ab53e5",
-      JSON.stringify([
-        {
-          p: "11",
-          v: "22",
-          t: "2026-12-22T09:00:00.000Z",
-          i: null,
-          s: "storefront",
-          w: "pdp",
-          pr: { amount: "10.0", currency: "GBP" },
-        },
-      ]),
-    );
-    guest.ui.renderAll(
-      JSON.parse(
-        guest.document.querySelector("[data-saved-items-state]")?.textContent ||
-          "{}",
-      ),
-      guest.window.localStorage,
-    );
-    expect(
-      qs(guest.document, "[data-saved-items-toggle]").getAttribute("aria-pressed"),
-    ).toBe("true");
     const guestInput = qs(guest.document, "#product-form [name='id']");
     guestInput.value = "33";
     expect(
@@ -362,9 +336,6 @@ describe("saved-items UI control", () => {
     expect(guest.ui.selectedVariantId(qs(guest.document, "[data-saved-items-block]"))).toBe(
       "33",
     );
-    expect(
-      qs(guest.document, "[data-saved-items-toggle]").getAttribute("aria-pressed"),
-    ).toBe("false");
     qs(guest.document, "[data-saved-items-toggle]").click();
     const stored = JSON.parse(
       guest.window.localStorage.getItem("saved_items_640264ab53e5") || "[]",
@@ -390,6 +361,41 @@ describe("saved-items UI control", () => {
       variantId: "33",
       priceWhenSaved: { amount: "50.0", currency: "GBP" },
     });
+  });
+
+  it("keeps a saved product saved after the selection changes, and Remove deletes it", () => {
+    const { window, document } = loadPage(
+      productPage({
+        signedIn: false,
+        items: [],
+        prices: `<script type="application/json" data-saved-items-prices>
+          {"22":{"amount":"10.0","currency":"GBP"},"33":{"amount":"50.0","currency":"GBP"}}
+        </script>`,
+      }),
+    );
+    mockWindowFetch(window, () => {
+      throw new Error("proxy should not be called");
+    });
+    selectGiftCardDenomination(window, document, "33");
+    const button = qs(document, "[data-saved-items-toggle]");
+    const label = qs(document, "[data-saved-items-label]");
+    button.click();
+    expect(button.getAttribute("aria-pressed")).toBe("true");
+    expect(label.textContent).toBe("Saved");
+
+    const ten = qs(document, "#denomination-10") as DomElement & {
+      checked?: boolean;
+    };
+    ten.checked = true;
+    ten.dispatchEvent(new window.Event("change", { bubbles: true }));
+    changeInput(window, qs(document, "#product-form [name='id']"), "22");
+
+    expect(button.getAttribute("aria-pressed")).toBe("true");
+    expect(label.textContent).toBe("Saved");
+    button.click();
+    expect(window.localStorage.getItem("saved_items_640264ab53e5")).toBe("[]");
+    expect(button.getAttribute("aria-pressed")).toBe("false");
+    expect(label.textContent).toBe("Save");
   });
 
   it("AC-11 keeps theme-editor labels through initialization and toggling", () => {
