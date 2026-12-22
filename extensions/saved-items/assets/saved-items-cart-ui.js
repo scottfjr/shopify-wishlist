@@ -6,6 +6,7 @@
 
   var pending = {};
   var liveLines = null;
+  var cartUnknown = false;
   var placing = false;
 
   function labels(block) {
@@ -28,7 +29,15 @@
   }
 
   function currentLines() {
+    if (cartUnknown) return [];
     return liveLines || assoc.readJson("[data-saved-items-cart-lines]") || [];
+  }
+
+  function lineIdentity(line) {
+    return {
+      productId: String((line && (line.productId || line.product_id)) || ""),
+      variantId: String((line && (line.variantId || line.variant_id)) || ""),
+    };
   }
 
   function matchFor(block, container, key) {
@@ -83,8 +92,10 @@
         button.setAttribute("data-saved-items-cart-move", "");
         container.appendChild(button);
       }
-      button.setAttribute("data-line-key", matches[i].line.key);
-      button.textContent = strings.move;
+      if (button.getAttribute("data-line-key") !== String(matches[i].line.key)) {
+        button.setAttribute("data-line-key", matches[i].line.key);
+      }
+      if (button.textContent !== strings.move) button.textContent = strings.move;
     }
     var extras = document.querySelectorAll("[data-saved-items-cart-move]");
     for (var e = 0; e < extras.length; e += 1) {
@@ -97,16 +108,46 @@
     placing = false;
   }
 
+  function markUnknown(block, strings) {
+    cartUnknown = true;
+    liveLines = null;
+    placeControls(block, strings);
+  }
+
+  function applyCart(block, strings, cart) {
+    var lines = move.linesFromCart(cart);
+    if (!lines) {
+      markUnknown(block, strings);
+      return false;
+    }
+    cartUnknown = false;
+    liveLines = lines;
+    placeControls(block, strings);
+    return true;
+  }
+
   function refreshLines(block, strings) {
     return move
       .readCart()
       .then(function (cart) {
-        liveLines = move.linesFromCart(cart);
-        placeControls(block, strings);
+        applyCart(block, strings, cart);
       })
       .catch(function () {
-        placeControls(block, strings);
+        markUnknown(block, strings);
       });
+  }
+
+  function freshMatch(block, strings, container, key, productId, variantId) {
+    return move.readCart().then(function (cart) {
+      if (!applyCart(block, strings, cart)) throw new Error("cart_unknown");
+      var matched = matchFor(block, container, key);
+      if (!matched) throw new Error("line_unconfirmed");
+      var identity = lineIdentity(matched.line);
+      if (identity.productId !== productId || identity.variantId !== variantId) {
+        throw new Error("line_unconfirmed");
+      }
+      return matched;
+    });
   }
 
   function bind(block) {
@@ -119,13 +160,13 @@
 
     if (typeof MutationObserver === "function") {
       var timer = null;
-      new MutationObserver(function () {
-        if (placing) return;
+      new MutationObserver(function (records) {
+        if (placing || !assoc.externalChange(records)) return;
         if (timer) clearTimeout(timer);
         timer = setTimeout(function () {
           refreshLines(block, strings);
         }, 30);
-      }).observe(document.body, { childList: true, subtree: true });
+      }).observe(assoc.observeRoot(block), { childList: true, subtree: true });
     }
 
     block.ownerDocument.addEventListener("click", function (event) {
@@ -133,20 +174,20 @@
         event.target && event.target.closest
           ? event.target.closest("[data-saved-items-cart-move]")
           : null;
-      if (!button) return;
+      if (!button || cartUnknown) return;
       var container = button.parentNode;
       var key = button.getAttribute("data-line-key");
       var matched = matchFor(block, container, key);
-      if (!matched || !matched.line.variantId || !matched.line.productId) return;
-      var line = matched.line;
+      if (!matched) return;
+      var identity = lineIdentity(matched.line);
+      if (!identity.variantId || !identity.productId) return;
       if (pending[key]) return;
       pending[key] = true;
       button.disabled = true;
       setStatus(container, "");
 
-      var productId = String(line.productId || line.product_id);
-      var variantId = String(line.variantId || line.variant_id);
-      var price = move.linePrice(line, currency);
+      var productId = identity.productId;
+      var variantId = identity.variantId;
       function fail() {
         setStatus(container, strings.failed);
         announce(strings.failed);
@@ -154,65 +195,70 @@
         button.disabled = false;
       }
       function afterSave(removed) {
-        var again = matchFor(block, container, key);
-        if (!again) throw new Error("line_unconfirmed");
-        return move.removeLine(key).then(function () {
-          return move.readCart().then(function (cart) {
-            if (move.cartHoldsKey(cart, key)) throw new Error("line_still_present");
-            if (removed) {
-              announce(interpolate(strings.removedOldest, removed.p));
-            } else {
-              announce(strings.saved);
-            }
-            root.location.reload();
+        return freshMatch(
+          block,
+          strings,
+          container,
+          key,
+          productId,
+          variantId,
+        ).then(function () {
+          return move.removeLine(key).then(function () {
+            return move.readCart().then(function (cart) {
+              var holds = move.cartHoldsKey(cart, key);
+              if (holds !== false) throw new Error("cart_unconfirmed");
+              if (removed) {
+                announce(interpolate(strings.removedOldest, removed.p));
+              } else {
+                announce(strings.saved);
+              }
+              root.location.reload();
+            });
           });
         });
       }
 
-      if (!state.signedIn) {
-        try {
-          var guest = api.addGuestItem(
-            state.marketKey,
-            {
-              p: productId,
-              v: variantId,
-              t: new Date().toISOString(),
-              w: "bag",
-              pr: price,
-            },
-            state.limit,
-            storage,
-          );
-          if (
-            !api.isSaved(
-              api.readGuestList(state.marketKey, storage),
-              productId,
-              variantId,
-            )
-          ) {
-            fail();
-            return;
+      freshMatch(block, strings, container, key, productId, variantId)
+        .then(function (fresh) {
+          var price = move.linePrice(fresh.line, currency);
+          if (!state.signedIn) {
+            var guest = api.addGuestItem(
+              state.marketKey,
+              {
+                p: productId,
+                v: variantId,
+                t: new Date().toISOString(),
+                w: "bag",
+                pr: price,
+              },
+              state.limit,
+              storage,
+            );
+            if (
+              !api.isSaved(
+                api.readGuestList(state.marketKey, storage),
+                productId,
+                variantId,
+              )
+            ) {
+              throw new Error("save_unconfirmed");
+            }
+            return afterSave(guest.removed);
           }
-          afterSave(guest.removed).catch(fail);
-        } catch (error) {
-          fail();
-        }
-        return;
-      }
-
-      move
-        .postProxy(state, {
-          marketKey: state.marketKey,
-          productId: productId,
-          variantId: variantId,
-          surface: "bag",
-          priceWhenSaved: price,
-        })
-        .then(function (result) {
-          if (!move.saveConfirmed(result, productId, variantId)) {
-            throw new Error("save_unconfirmed");
-          }
-          return afterSave(result.removed);
+          return move
+            .postProxy(state, {
+              marketKey: state.marketKey,
+              productId: productId,
+              variantId: variantId,
+              surface: "bag",
+              priceWhenSaved: price,
+            })
+            .then(function (result) {
+              if (!move.saveConfirmed(result, productId, variantId)) {
+                throw new Error("save_unconfirmed");
+              }
+              return afterSave(result.removed);
+            });
         })
         .catch(fail);
     });

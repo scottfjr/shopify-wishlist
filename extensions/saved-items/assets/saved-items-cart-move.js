@@ -75,16 +75,29 @@
       });
   }
 
+  function validCart(cart) {
+    if (!cart || typeof cart !== "object" || !Array.isArray(cart.items)) {
+      return false;
+    }
+    for (var i = 0; i < cart.items.length; i += 1) {
+      if (!cart.items[i] || cart.items[i].key == null || cart.items[i].key === "") {
+        return false;
+      }
+    }
+    return true;
+  }
+
   function cartHoldsKey(cart, key) {
-    var items = (cart && cart.items) || [];
-    for (var i = 0; i < items.length; i += 1) {
-      if (String(items[i].key) === String(key)) return true;
+    if (!validCart(cart)) return null;
+    for (var i = 0; i < cart.items.length; i += 1) {
+      if (String(cart.items[i].key) === String(key)) return true;
     }
     return false;
   }
 
   function linesFromCart(cart) {
-    return ((cart && cart.items) || []).map(function (item) {
+    if (!validCart(cart)) return null;
+    return cart.items.map(function (item) {
       return {
         key: item.key,
         variantId: item.variant_id,
@@ -100,6 +113,7 @@
     saveConfirmed: saveConfirmed,
     readCart: readCart,
     removeLine: removeLine,
+    validCart: validCart,
     cartHoldsKey: cartHoldsKey,
     linesFromCart: linesFromCart,
   };

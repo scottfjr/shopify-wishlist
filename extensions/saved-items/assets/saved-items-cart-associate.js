@@ -75,8 +75,49 @@
     return matches;
   }
 
+  function ownNode(node) {
+    return (
+      node &&
+      node.nodeType === 1 &&
+      (node.hasAttribute("data-saved-items-cart-move") ||
+        node.hasAttribute("data-saved-items-cart-status") ||
+        node.hasAttribute("data-saved-items-live"))
+    );
+  }
+
+  function externalChange(records) {
+    for (var i = 0; i < records.length; i += 1) {
+      var record = records[i];
+      var nodes = [];
+      var a;
+      for (a = 0; a < record.addedNodes.length; a += 1) {
+        nodes.push(record.addedNodes[a]);
+      }
+      for (a = 0; a < record.removedNodes.length; a += 1) {
+        nodes.push(record.removedNodes[a]);
+      }
+      for (a = 0; a < nodes.length; a += 1) {
+        if (!ownNode(nodes[a])) return true;
+      }
+    }
+    return false;
+  }
+
+  function observeRoot(block) {
+    var selector =
+      block.getAttribute("data-line-selector") || "#main-cart-items .cart-item";
+    var idMatch = String(selector).match(/^#([^\s>+~.#[]+)/);
+    if (idMatch) {
+      var named = document.getElementById(idMatch[1]);
+      if (named) return named;
+    }
+    return document.body;
+  }
+
   root.SavedItemsCartAssociate = {
     readJson: readJson,
     associate: associate,
+    externalChange: externalChange,
+    observeRoot: observeRoot,
   };
 })(typeof window !== "undefined" ? window : global);
