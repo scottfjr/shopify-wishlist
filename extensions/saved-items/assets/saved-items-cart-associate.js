@@ -12,19 +12,30 @@
     }
   }
 
-  function keyFromNode(node, selector) {
-    var attr = String(selector || "").match(/\[([^\]=\s]+)/);
-    if (attr) return api.cartKey(node.getAttribute(attr[1])) || "";
-    return api.cartKey(node.getAttribute("data-quantity-line-key")) || "";
-  }
-
-  function uniqueKey(container, selector) {
-    var nodes;
+  function keyFromHref(href) {
+    if (!href) return "";
+    var parsed;
     try {
-      nodes = container.querySelectorAll(selector);
+      parsed = new URL(href, "https://shop.example");
     } catch (error) {
       return "";
     }
+    if (parsed.pathname.indexOf("/cart/change") < 0) return "";
+    return api.cartKey(parsed.searchParams.get("id")) || "";
+  }
+
+  function keyFromNode(node, selector) {
+    var hrefKey = keyFromHref(node.getAttribute && node.getAttribute("href"));
+    if (hrefKey) return hrefKey;
+    var attr = String(selector || "").match(/\[([^[\]=\s*]+)/);
+    if (attr && attr[1] !== "href") {
+      var named = api.cartKey(node.getAttribute(attr[1]));
+      if (named) return named;
+    }
+    return api.cartKey(node.getAttribute("data-quantity-line-key")) || "";
+  }
+
+  function uniqueFrom(nodes, selector) {
     var found = "";
     for (var i = 0; i < nodes.length; i += 1) {
       var value = keyFromNode(nodes[i], selector);
@@ -35,11 +46,31 @@
     return found;
   }
 
+  function uniqueKey(container, selector) {
+    var nodes;
+    try {
+      nodes = container.querySelectorAll(selector);
+    } catch (error) {
+      return "";
+    }
+    var found = uniqueFrom(nodes, selector);
+    if (found) return found;
+    try {
+      return uniqueFrom(
+        container.querySelectorAll('a[href*="/cart/change"]'),
+        'a[href*="/cart/change"]',
+      );
+    } catch (error) {
+      return "";
+    }
+  }
+
   function associate(block, lines) {
     var lineSelector =
       block.getAttribute("data-line-selector") || "#main-cart-items .cart-item";
     var keySelector =
-      block.getAttribute("data-line-key-selector") || "[data-quantity-line-key]";
+      block.getAttribute("data-line-key-selector") ||
+      "[data-quantity-line-key], a[href*='/cart/change']";
     var containers;
     try {
       containers = document.querySelectorAll(lineSelector);

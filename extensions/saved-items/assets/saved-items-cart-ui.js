@@ -35,6 +35,23 @@
     return null;
   }
 
+  function mountNode(container) {
+    if (!container || String(container.tagName || "").toLowerCase() !== "tr") {
+      return container;
+    }
+    return (
+      container.querySelector(".cart-item__quantity") ||
+      container.querySelector("td:last-child") ||
+      container
+    );
+  }
+
+  function lineContainer(block, button) {
+    var selector =
+      block.getAttribute("data-line-selector") || "#main-cart-items .cart-item";
+    return button.closest ? button.closest(selector) : button.parentNode;
+  }
+
   function placeControls(block, strings) {
     placing = true;
     var matches = assoc.associate(block, currentLines());
@@ -42,13 +59,14 @@
     for (var i = 0; i < matches.length; i += 1) {
       keep[String(matches[i].line.key)] = matches[i].container;
       var container = matches[i].container;
+      var mount = mountNode(container);
       var button = container.querySelector("[data-saved-items-cart-move]");
       if (!button) {
         button = document.createElement("button");
         button.type = "button";
         button.className = "saved-items-cart-move";
         button.setAttribute("data-saved-items-cart-move", "");
-        container.appendChild(button);
+        mount.appendChild(button);
       }
       if (button.getAttribute("data-line-key") !== String(matches[i].line.key)) {
         button.setAttribute("data-line-key", matches[i].line.key);
@@ -59,7 +77,7 @@
     for (var e = 0; e < extras.length; e += 1) {
       var extra = extras[e];
       var extraKey = extra.getAttribute("data-line-key");
-      if (!keep[extraKey] || keep[extraKey] !== extra.parentNode) {
+      if (!keep[extraKey] || !keep[extraKey].contains(extra)) {
         extra.parentNode.removeChild(extra);
       }
     }
@@ -142,8 +160,9 @@
           ? event.target.closest("[data-saved-items-cart-move]")
           : null;
       if (!button || cartUnknown) return;
-      var container = button.parentNode;
+      var container = lineContainer(block, button);
       var key = button.getAttribute("data-line-key");
+      if (!container) return;
       var matched = matchFor(block, container, key);
       if (!matched) return;
       var identity = lineIdentity(matched.line);
@@ -151,14 +170,14 @@
       if (pending[key]) return;
       pending[key] = true;
       button.disabled = true;
-        assoc.setStatus(container, "");
+        assoc.setStatus(mountNode(container), "");
 
       var productId = identity.productId;
       var variantId = identity.variantId;
       var saved = false;
       function fail() {
         var message = saved ? strings.savedUnremoved : strings.failed;
-        assoc.setStatus(container, message);
+        assoc.setStatus(mountNode(container), message);
         assoc.announce(message);
         delete pending[key];
         if (!cartUnknown) button.disabled = false;

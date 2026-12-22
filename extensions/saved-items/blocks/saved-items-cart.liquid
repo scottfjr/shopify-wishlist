@@ -1,7 +1,7 @@
 {%- liquid
   assign market_key = localization.market.metafields["$app"].saved_items_key.value
   assign line_selector = block.settings.line_selector | default: "#main-cart-items .cart-item"
-  assign line_key_selector = block.settings.line_key_selector | default: "[data-quantity-line-key]"
+  assign line_key_selector = block.settings.line_key_selector | default: "[data-quantity-line-key], a[href*='/cart/change']"
   assign label_move = block.settings.label_move_to_saved
   if label_move == blank
     assign label_move = "cart_move_to_saved" | t
@@ -78,7 +78,7 @@
       "type": "text",
       "id": "line_key_selector",
       "label": "t:settings.cart_line_key_selector.label",
-      "default": "[data-quantity-line-key]",
+      "default": "[data-quantity-line-key], a[href*='/cart/change']",
       "info": "t:settings.cart_line_key_selector.info"
     }
   ]
