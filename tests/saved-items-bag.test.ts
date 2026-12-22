@@ -794,6 +794,43 @@ describe("bag moves", () => {
       ),
     );
     expect(blankNamed.document.body.textContent).not.toContain("Added to bag");
+
+    const wrongProduct = prepareSavedPage(pageHtml({ signedIn: true, items: [item] }));
+    mockFetch(wrongProduct, (call) => {
+      if (call.url.includes("cart/add.js")) {
+        return { id: 111, variant_id: 111, product_id: 22 };
+      }
+      return catalogue(call) || {};
+    });
+    startSavedPage(wrongProduct);
+    await readyMove(wrongProduct);
+    click(wrongProduct, "[data-saved-items-page-bag]");
+    await vi.waitFor(() =>
+      expect(wrongProduct.document.body.textContent).toContain(
+        "Could not add this item to the bag. Please try again.",
+      ),
+    );
+    expect(wrongProduct.document.body.textContent).not.toContain("Added to bag");
+    expect(
+      fetches.filter((call) => call.url.includes("cart/add.js")),
+    ).toHaveLength(3);
+
+    const arrayProduct = prepareSavedPage(pageHtml({ signedIn: true, items: [item] }));
+    mockFetch(arrayProduct, (call) => {
+      if (call.url.includes("cart/add.js")) {
+        return { id: 111, variant_id: 111, product_id: [11] };
+      }
+      return catalogue(call) || {};
+    });
+    startSavedPage(arrayProduct);
+    await readyMove(arrayProduct);
+    click(arrayProduct, "[data-saved-items-page-bag]");
+    await vi.waitFor(() =>
+      expect(arrayProduct.document.body.textContent).toContain(
+        "Could not add this item to the bag. Please try again.",
+      ),
+    );
+    expect(arrayProduct.document.body.textContent).not.toContain("Added to bag");
   });
 
   it("does not treat HTTP 202 or conflicting add identifiers as success", async () => {
@@ -1337,56 +1374,101 @@ describe("bag moves", () => {
     );
   });
 
-  it("does not claim completion when a verification line key is unidentifiable", async () => {
+  it("does not write from a whitespace-only cart key", async () => {
     const window = loadCart(
       cartHtml({
         signedIn: true,
         lines: [
           {
-            key: "111:aaa",
+            key: "   ",
             variantId: 111,
             productId: 11,
             price: { amount: 20, currency: "GBP" },
           },
         ],
-        containers: mainLine,
+        containers: `
+          <div id="main-cart-items">
+            <div class="cart-item" id="one">
+              <input data-quantity-line-key="   " value="1" />
+            </div>
+          </div>
+        `,
       }),
     );
-    const reload = vi.fn();
-    Object.defineProperty(window, "location", {
-      value: { reload },
-      configurable: true,
-    });
-    let changed = false;
     mockFetch(window, (call) => {
-      if (call.url.includes("/save")) {
-        return { items: [{ p: "11", v: "111" }], count: 1, removed: null };
-      }
-      if (call.url.includes("cart/change.js")) {
-        changed = true;
-        return { items: [] };
-      }
-      if (call.url.includes("cart.js")) {
-        return changed
-          ? { items: [{ key: {} }] }
-          : {
-              items: [
-                { key: "111:aaa", variant_id: 111, product_id: 11, final_price: 2000 },
-              ],
-            };
-      }
       throw new Error("unexpected " + call.url);
     });
-    click(window, "[data-saved-items-cart-move]");
-    await vi.waitFor(() =>
-      expect(window.document.body.textContent).toContain(
-        "Saved, but this item could not be confirmed as removed from the bag.",
-      ),
-    );
-    expect(reload).not.toHaveBeenCalled();
-    expect(fetches.filter((call) => call.url.includes("cart/change.js"))).toHaveLength(
-      1,
-    );
+    expect(window.document.querySelector("[data-saved-items-cart-move]")).toBeNull();
+    expect(fetches).toHaveLength(0);
+  });
+
+  it("does not claim completion when a verification line key is unidentifiable", async () => {
+    async function attempt(badKey: unknown) {
+      const window = loadCart(
+        cartHtml({
+          signedIn: true,
+          lines: [
+            {
+              key: "111:aaa",
+              variantId: 111,
+              productId: 11,
+              price: { amount: 20, currency: "GBP" },
+            },
+          ],
+          containers: mainLine,
+        }),
+      );
+      const reload = vi.fn();
+      Object.defineProperty(window, "location", {
+        value: { reload },
+        configurable: true,
+      });
+      let changed = false;
+      mockFetch(window, (call) => {
+        if (call.url.includes("/save")) {
+          return { items: [{ p: "11", v: "111" }], count: 1, removed: null };
+        }
+        if (call.url.includes("cart/change.js")) {
+          changed = true;
+          return { items: [] };
+        }
+        if (call.url.includes("cart.js")) {
+          return changed
+            ? {
+                items: [
+                  {
+                    key: badKey,
+                    variant_id: 111,
+                    product_id: 11,
+                    final_price: 2000,
+                  },
+                ],
+              }
+            : {
+                items: [
+                  { key: "111:aaa", variant_id: 111, product_id: 11, final_price: 2000 },
+                ],
+              };
+        }
+        throw new Error("unexpected " + call.url);
+      });
+      click(window, "[data-saved-items-cart-move]");
+      await vi.waitFor(() =>
+        expect(window.document.body.textContent).toContain(
+          "Saved, but this item could not be confirmed as removed from the bag.",
+        ),
+      );
+      expect(reload).not.toHaveBeenCalled();
+      expect(fetches.filter((call) => call.url.includes("cart/change.js"))).toHaveLength(
+        1,
+      );
+    }
+
+    await attempt({});
+    fetches.length = 0;
+    await attempt("");
+    fetches.length = 0;
+    await attempt("   ");
   });
 
   it("settles cart reads after a failed save", async () => {
