@@ -444,8 +444,9 @@ describe("saved items storage", () => {
     seedList(fields, MARKET_A, [item("P", "M", "2026-01-01T00:00:00.000Z")]);
     const before = fields[`list_${MARKET_A}`]!.value;
 
-    const list = await removeItem(admin, CUSTOMER, MARKET_A, "MISSING");
-    expect(list).toHaveLength(1);
+    const result = await removeItem(admin, CUSTOMER, MARKET_A, "MISSING");
+    expect(result.list).toHaveLength(1);
+    expect(result.removed).toBeNull();
     expect(fields[`list_${MARKET_A}`]!.value).toBe(before);
     expect(writes).toHaveLength(0);
   });

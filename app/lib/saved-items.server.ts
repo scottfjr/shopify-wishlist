@@ -414,12 +414,14 @@ export async function removeItem(
   customerId: string,
   marketKey: string,
   productId: string,
-): Promise<SavedItem[]> {
-  const result = await mutateList(admin, customerId, marketKey, (items) => ({
-    items: items.filter((entry) => entry.p !== productId),
-    removed: null,
-  }));
-  return result.list;
+): Promise<{ list: SavedItem[]; removed: SavedItem | null }> {
+  return mutateList(admin, customerId, marketKey, (items) => {
+    const removed = items.find((entry) => entry.p === productId) ?? null;
+    return {
+      items: items.filter((entry) => entry.p !== productId),
+      removed,
+    };
+  });
 }
 
 // Size change keeps the saved instant, source, and price-when-saved so the

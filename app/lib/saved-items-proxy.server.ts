@@ -195,9 +195,11 @@ export async function handleSaveRequest(
     recordSavedItemSaved(event);
     if (result.removed) {
       recordSavedItemRemovedOldest({
-        ...event,
         productId: result.removed.p,
         variantId: result.removed.v,
+        marketKey: input.marketKey,
+        surface,
+        priceWhenSaved: result.removed.pr,
       });
     }
     return Response.json({
@@ -246,7 +248,7 @@ export async function handleRemoveRequest(
 
   try {
     const admin = await getAdmin(verified.shop);
-    const list = await removeItem(
+    const result = await removeItem(
       admin,
       verified.loggedInCustomerId,
       input.marketKey,
@@ -254,14 +256,14 @@ export async function handleRemoveRequest(
     );
     recordSavedItemRemoved({
       productId: input.productId,
-      variantId: input.variantId,
+      variantId: result.removed?.v ?? input.variantId,
       marketKey: input.marketKey,
       surface: surfaceFrom(body),
-      priceWhenSaved: parsePriceWhenSaved(body.priceWhenSaved ?? body.pr),
+      priceWhenSaved: result.removed?.pr ?? null,
     });
     return Response.json({
-      items: idsOnly(list),
-      count: list.length,
+      items: idsOnly(result.list),
+      count: result.list.length,
       removed: null,
     });
   } catch (error) {

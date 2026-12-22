@@ -10,7 +10,17 @@ import {
   handleSizeRequest,
 } from "../app/lib/saved-items-proxy.server";
 import { addItem, changeVariant, removeItem } from "../app/lib/saved-items.server";
+import {
+  recordSavedItemRemoved,
+  recordSavedItemRemovedOldest,
+} from "../app/lib/saved-items-events.server";
 import { action, loader } from "../app/routes/apps.saved-items.seed";
+
+vi.mock("../app/lib/saved-items-events.server", () => ({
+  recordSavedItemSaved: vi.fn(),
+  recordSavedItemRemoved: vi.fn(),
+  recordSavedItemRemovedOldest: vi.fn(),
+}));
 
 vi.mock("../app/lib/saved-items.server", async () => {
   const actual = await vi.importActual<
@@ -29,11 +39,15 @@ const NOW = 1_317_327_555;
 const addItemMock = vi.mocked(addItem);
 const removeItemMock = vi.mocked(removeItem);
 const changeVariantMock = vi.mocked(changeVariant);
+const removedMock = vi.mocked(recordSavedItemRemoved);
+const removedOldestMock = vi.mocked(recordSavedItemRemovedOldest);
 
 afterEach(() => {
   addItemMock.mockReset();
   removeItemMock.mockReset();
   changeVariantMock.mockReset();
+  removedMock.mockReset();
+  removedOldestMock.mockReset();
 });
 
 function signedQuery(
@@ -302,9 +316,94 @@ describe("size proxy", () => {
   });
 });
 
+describe("FR-KLV-02 removal events use the stored record", () => {
+  it("records the evicted item's original price, not the new save", async () => {
+    addItemMock.mockResolvedValue({
+      list: [
+        {
+          p: "222",
+          v: "444",
+          t: "2026-12-22T12:00:00.000Z",
+          i: null,
+          s: "storefront",
+          w: "pdp",
+          pr: { amount: "40.00", currency: "GBP" },
+        },
+      ],
+      removed: {
+        p: "111",
+        v: "333",
+        t: "2026-12-21T12:00:00.000Z",
+        i: null,
+        s: "storefront",
+        w: "pdp",
+        pr: { amount: "20.00", currency: "GBP" },
+      },
+    });
+    const query = signedQuery();
+    const request = new Request(
+      `https://app.example/apps/saved-items/save?${query}`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          marketKey: "acb9f40e6001",
+          productId: "222",
+          variantId: "444",
+          priceWhenSaved: { amount: "40.00", currency: "GBP" },
+        }),
+      },
+    );
+    await handleSaveRequest(request, SECRET, getAdmin, NOW);
+    expect(removedOldestMock).toHaveBeenCalledWith({
+      productId: "111",
+      variantId: "333",
+      marketKey: "acb9f40e6001",
+      surface: "pdp",
+      priceWhenSaved: { amount: "20.00", currency: "GBP" },
+    });
+  });
+
+  it("records the removed item's stored price on an explicit remove", async () => {
+    removeItemMock.mockResolvedValue({
+      list: [],
+      removed: {
+        p: "111",
+        v: "333",
+        t: "2026-12-21T12:00:00.000Z",
+        i: null,
+        s: "storefront",
+        w: "pdp",
+        pr: { amount: "20.00", currency: "GBP" },
+      },
+    });
+    const query = signedQuery();
+    const request = new Request(
+      `https://app.example/apps/saved-items/remove?${query}`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          marketKey: "acb9f40e6001",
+          productId: "111",
+          priceWhenSaved: { amount: "15.00", currency: "GBP" },
+        }),
+      },
+    );
+    await handleRemoveRequest(request, SECRET, getAdmin, NOW);
+    expect(removedMock).toHaveBeenCalledWith({
+      productId: "111",
+      variantId: "333",
+      marketKey: "acb9f40e6001",
+      surface: "pdp",
+      priceWhenSaved: { amount: "20.00", currency: "GBP" },
+    });
+  });
+});
+
 describe("remove proxy", () => {
   it("removes only for the signed customer", async () => {
-    removeItemMock.mockResolvedValue([]);
+    removeItemMock.mockResolvedValue({ list: [], removed: null });
     const query = signedQuery();
     const request = new Request(
       `https://app.example/apps/saved-items/remove?${query}`,
