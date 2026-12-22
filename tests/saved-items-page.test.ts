@@ -582,6 +582,12 @@ describe("saved items page", () => {
       expect(window.document.body.textContent).toContain("Item 9"),
     );
     expect(window.document.body.textContent).not.toContain("Item 1");
+    const select = window.document.querySelector(
+      "[data-product-id='9'] [data-saved-items-size]",
+    ) as unknown as { value: string; dispatchEvent: (event: unknown) => void };
+    expect(select).toBeTruthy();
+    select.value = "92";
+    select.dispatchEvent(new window.Event("change", { bubbles: true }));
     release?.();
     await vi.waitFor(() =>
       expect(window.document.body.textContent).toContain("Item 1"),
@@ -649,6 +655,12 @@ describe("saved items page", () => {
     expect(missing?.className).toContain("saved-items-page__item--unavailable");
     expect(missing?.querySelector("h2")?.textContent).toBe("No longer available");
     expect(missing?.querySelector("[data-saved-items-page-remove]")).toBeTruthy();
+    (
+      missing?.querySelector("[data-saved-items-page-remove]") as unknown as {
+        click: () => void;
+      }
+    ).click();
+    expect(shown.localStorage.getItem("saved_items_640264ab53e5")).toBe("[]");
 
     const hidden = loadPage(
       pageHtml({
@@ -672,6 +684,47 @@ describe("saved items page", () => {
       '"p":"11"',
     );
 
+    const capacity = [
+      { p: "11", v: "111", t: "2026-12-22T12:00:00.000Z", pr: null },
+      { p: "22", v: "221", t: "2026-12-22T11:00:00.000Z", pr: null },
+      { p: "33", v: "331", t: "2026-12-22T10:00:00.000Z", pr: null },
+    ];
+    const full = loadPage(
+      pageHtml({
+        signedIn: false,
+        unavailable: "hide",
+        items: [],
+      }),
+    );
+    full.localStorage.setItem(
+      "saved_items_640264ab53e5",
+      JSON.stringify(capacity),
+    );
+    mockFetch(full, (call) => {
+      const ids = (JSON.parse(call.body) as { variables: { ids: string[] } })
+        .variables.ids;
+      return {
+        data: {
+          nodes: ids.map((id) =>
+            id.includes("/11")
+              ? null
+              : productFixture({
+                  id: id.split("/").pop() || "",
+                  title: `Item ${id.split("/").pop()}`,
+                }),
+          ),
+        },
+      };
+    });
+    startPage(full);
+    await vi.waitFor(() =>
+      expect(full.document.body.textContent).toContain("Item 22"),
+    );
+    expect(full.document.querySelector("[data-product-id='11']")).toBeNull();
+    expect(
+      JSON.parse(full.localStorage.getItem("saved_items_640264ab53e5") || "[]"),
+    ).toHaveLength(3);
+
     const again = loadPage(
       pageHtml({
         signedIn: false,
@@ -680,15 +733,29 @@ describe("saved items page", () => {
     );
     again.localStorage.setItem(
       "saved_items_640264ab53e5",
-      hidden.localStorage.getItem("saved_items_640264ab53e5") || "[]",
+      full.localStorage.getItem("saved_items_640264ab53e5") || "[]",
     );
-    mockFetch(again, () => ({
-      data: { nodes: [productFixture({ id: "11", title: "Coat" })] },
-    }));
+    mockFetch(again, (call) => {
+      const ids = (JSON.parse(call.body) as { variables: { ids: string[] } })
+        .variables.ids;
+      return {
+        data: {
+          nodes: ids.map((id) =>
+            productFixture({
+              id: id.split("/").pop() || "",
+              title: `Item ${id.split("/").pop()}`,
+            }),
+          ),
+        },
+      };
+    });
     startPage(again);
     await vi.waitFor(() =>
-      expect(again.document.body.textContent).toContain("Coat"),
+      expect(again.document.body.textContent).toContain("Item 11"),
     );
+    expect(
+      JSON.parse(again.localStorage.getItem("saved_items_640264ab53e5") || "[]"),
+    ).toHaveLength(3);
   });
 
   it("AC-10 does not show now cheaper for equal, higher, or null prices", async () => {
@@ -721,5 +788,74 @@ describe("saved items page", () => {
       );
       expect(window.document.body.textContent).not.toContain("Now cheaper");
     }
+  });
+
+  it("preselects a saved variant that is not the first option", async () => {
+    const window = loadPage(pageHtml({ signedIn: false, items: [] }));
+    window.localStorage.setItem(
+      "saved_items_640264ab53e5",
+      JSON.stringify([
+        {
+          p: "15664162177363",
+          v: "69229454131539",
+          t: "2026-12-22T10:00:00.000Z",
+          pr: { amount: "25.00", currency: "GBP" },
+        },
+      ]),
+    );
+    mockFetch(window, () => ({
+      data: {
+        nodes: [
+          {
+            id: "gid://shopify/Product/15664162177363",
+            title: "Gift Card",
+            handle: "gift-card",
+            availableForSale: true,
+            featuredImage: {
+              url: "https://cdn.example/g.jpg",
+              altText: "Gift Card",
+            },
+            options: [
+              {
+                name: "Denominations",
+                optionValues: [{ name: "$10" }, { name: "$25" }],
+              },
+            ],
+            variants: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [
+                {
+                  id: "gid://shopify/ProductVariant/111",
+                  availableForSale: true,
+                  price: { amount: "10.0", currencyCode: "GBP" },
+                  compareAtPrice: null,
+                  selectedOptions: [{ name: "Denominations", value: "$10" }],
+                  image: null,
+                },
+                {
+                  id: "gid://shopify/ProductVariant/69229454131539",
+                  availableForSale: true,
+                  price: { amount: "25.0", currencyCode: "GBP" },
+                  compareAtPrice: null,
+                  selectedOptions: [{ name: "Denominations", value: "$25" }],
+                  image: null,
+                },
+              ],
+            },
+          },
+        ],
+      },
+    }));
+    startPage(window);
+    await vi.waitFor(() =>
+      expect(window.document.querySelector("[data-saved-items-size]")).toBeTruthy(),
+    );
+    const select = window.document.querySelector(
+      "[data-saved-items-size]",
+    ) as unknown as { value: string };
+    expect(select.value).toBe("69229454131539");
+    expect(
+      window.document.querySelector("[data-saved-items-price]")?.textContent,
+    ).toContain("25.0");
   });
 });

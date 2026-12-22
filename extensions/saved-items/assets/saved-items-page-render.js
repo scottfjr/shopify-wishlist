@@ -126,12 +126,12 @@
         if (option.availableForSale === false) {
           label += " (" + strings.oos + ")";
         }
-        if (String(item.v) === String(value)) matched = true;
+        if (catalog.numericId(item.v) === String(value)) matched = true;
         sizeControl +=
           '<option value="' +
           escapeHtml(value) +
           '"' +
-          (String(item.v) === String(value) ? " selected" : "") +
+          (catalog.numericId(item.v) === String(value) ? " selected" : "") +
           ">" +
           escapeHtml(label) +
           "</option>";

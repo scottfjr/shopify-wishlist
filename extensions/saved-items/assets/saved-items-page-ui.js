@@ -40,7 +40,17 @@
   }
 
   function render(page, state, storage) {
-    view.render(page, currentItems(state, storage), pageState.details);
+    var items = currentItems(state, storage);
+    view.render(page, items, pageState.details);
+    var selects = page.querySelectorAll("[data-saved-items-size]");
+    for (var i = 0; i < selects.length; i += 1) {
+      var productId = selects[i].getAttribute("data-product-id");
+      for (var j = 0; j < items.length; j += 1) {
+        if (String(items[j].p) === String(productId) && items[j].v) {
+          selects[i].value = catalog.numericId(items[j].v);
+        }
+      }
+    }
   }
 
   function setStatus(page, message) {
