@@ -53,9 +53,30 @@
   function selectedVariantId(block) {
     var choice = api.productFormChoice(block);
     if (choice.ambiguous || !choice.form) return null;
-    var selector = block.getAttribute("data-variant-input-selector") || '[name="id"]';
-    var input = choice.form.querySelector(selector);
-    return input && input.value ? String(input.value) : null;
+    var nodes;
+    try {
+      nodes = choice.form.querySelectorAll(
+        block.getAttribute("data-variant-input-selector") || '[name="id"]',
+      );
+    } catch (error) {
+      return null;
+    }
+    var found = "";
+    var radios = 0;
+    var checked = "";
+    for (var i = 0; i < nodes.length; i += 1) {
+      var node = nodes[i];
+      var value = node.value ? String(node.value) : "";
+      if (node.type === "radio" || node.type === "checkbox") {
+        radios += 1;
+        if (node.checked && checked && checked !== value) return null;
+        if (node.checked) checked = value;
+      } else if (value) {
+        if (found && found !== value) return null;
+        found = value;
+      }
+    }
+    return (radios ? checked : found) || null;
   }
 
   function setControlState(block, saved, strings) {
@@ -110,9 +131,7 @@
       headers: { "content-type": "application/json" },
       body: JSON.stringify(body),
     }).then(function (response) {
-      if (!response.ok) {
-        throw new Error("proxy_failed");
-      }
+      if (!response.ok) throw new Error("proxy_failed");
       return response.json();
     });
   }
@@ -142,18 +161,10 @@
       for (var i = 0; i < blocks.length; i += 1) {
         var block = blocks[i];
         var form = api.productForm(block);
-        var selector =
-          block.getAttribute("data-variant-input-selector") || '[name="id"]';
-        var input = form ? form.querySelector(selector) : null;
-        if (
-          !form ||
-          !input ||
-          (target !== input && target.form !== form && !form.contains(target))
-        ) {
-          continue;
-        }
-        if (input.value) {
-          block.setAttribute("data-variant-id", String(input.value));
+        if (!form || (target.form !== form && !form.contains(target))) continue;
+        var chosen = selectedVariantId(block);
+        if (chosen) {
+          block.setAttribute("data-variant-id", chosen);
         } else {
           block.removeAttribute("data-variant-id");
         }
@@ -230,16 +241,11 @@
           }
           renderAll(state, storage);
           if (guestResult.removed) {
-            var guestMessage = interpolate(
-              strings.removedOldest,
-              guestResult.removed.p,
-            );
+            var guestMessage = interpolate(strings.removedOldest, guestResult.removed.p);
             showStatus(block, guestMessage);
             announce(guestMessage);
           } else {
-            announce(
-              optimisticSaved ? strings.savedAnnounce : strings.removedAnnounce,
-            );
+            announce(optimisticSaved ? strings.savedAnnounce : strings.removedAnnounce);
           }
         } catch (error) {
           setControlState(block, previousSaved, strings);
@@ -271,21 +277,13 @@
               showStatus(block, message);
               announce(message);
             } else {
-              announce(
-                confirmedSaved
-                  ? strings.savedAnnounce
-                  : strings.removedAnnounce,
-              );
+            announce(confirmedSaved ? strings.savedAnnounce : strings.removedAnnounce);
             }
           }),
         )
         .catch(
           settle(function () {
-            setControlState(
-              block,
-              api.confirmOrRevert(previousSaved, false),
-              strings,
-            );
+            setControlState(block, api.confirmOrRevert(previousSaved, false), strings);
             showStatus(block, strings.failed);
             announce(strings.failed);
           }),

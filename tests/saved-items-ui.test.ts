@@ -646,6 +646,161 @@ describe("saved-items UI control", () => {
     console.log = originalLog;
   });
 
+  it("AC-15 reads the checked control and treats an unconfirmed selection as unknown", async () => {
+    const logs: string[] = [];
+    const originalLog = console.log;
+    console.log = (line?: unknown) => {
+      logs.push(String(line ?? ""));
+    };
+    const control = (inner: string, selector = '[name="id"]') => `
+      ${stateHtml(false)}
+      <div class="shopify-section">
+        ${inner}
+        <div class="shopify-block shopify-app-block">
+          <div
+            data-saved-items-block
+            data-product-id="2"
+            data-variant-id="21"
+            data-variant-input-selector='${selector}'
+            data-surface="pdp"
+          >
+            <button type="button" data-saved-items-toggle aria-pressed="false">
+              <span data-saved-items-label>Save</span>
+            </button>
+            <p data-saved-items-status hidden></p>
+            <script type="application/json" data-saved-items-prices>
+              {"12":{"amount":"8.00","currency":"GBP"},"21":{"amount":"10.00","currency":"GBP"},"22":{"amount":"50.00","currency":"GBP"}}
+            </script>
+            <template data-saved-items-labels>
+              <span data-label-save>Save</span>
+              <span data-label-saved>Saved</span>
+            </template>
+          </div>
+        </div>
+      </div>
+    `;
+    const stored = (window: Window) =>
+      JSON.parse(window.localStorage.getItem("saved_items_640264ab53e5") || "[]") as Array<{
+        p: string;
+        v: string | null;
+        pr: { amount: string } | null;
+      }>;
+
+    const radios = loadPage(
+      control(`
+        <form data-type="add-to-cart-form">
+          <input type="radio" name="id" value="21" />
+          <input type="radio" name="id" value="22" checked />
+          <input type="hidden" name="product-id" value="2" />
+        </form>
+      `),
+    );
+    mockWindowFetch(radios.window, () => {
+      throw new Error("proxy should not be called");
+    });
+    qs(radios.document, "[data-saved-items-toggle]").click();
+    expect(stored(radios.window)[0]).toMatchObject({
+      p: "2",
+      v: "22",
+      pr: { amount: "50.00" },
+    });
+
+    const signed = loadPage(
+      control(`
+        <form data-type="add-to-cart-form">
+          <input type="radio" name="id" value="21" />
+          <input type="radio" name="id" value="22" checked />
+          <input type="hidden" name="product-id" value="2" />
+        </form>
+      `).replace(stateHtml(false), stateHtml(true)),
+    );
+    mockWindowFetch(signed.window, (call) => {
+      expect(call.body).toContain('"variantId":"22"');
+      expect(call.body).toContain("50");
+      return { items: [{ p: "2", v: "22" }], count: 1, removed: null };
+    });
+    qs(signed.document, "[data-saved-items-toggle]").click();
+    await vi.waitFor(() => expect(fetches).toHaveLength(1));
+
+    const conflicts = loadPage(
+      control(`
+        <form data-type="add-to-cart-form">
+          <input type="hidden" name="id" value="21" />
+          <input type="hidden" name="id" value="22" />
+          <input type="hidden" name="product-id" value="2" />
+        </form>
+      `),
+    );
+    mockWindowFetch(conflicts.window, () => {
+      throw new Error("proxy should not be called");
+    });
+    qs(conflicts.document, "[data-saved-items-toggle]").click();
+    expect(stored(conflicts.window)[0]).toMatchObject({ p: "2", v: null, pr: null });
+
+    const foreign = loadPage(`
+      ${stateHtml(false)}
+      <div class="shopify-section">
+        <form data-type="add-to-cart-form">
+          <input type="hidden" name="id" value="12" />
+          <input type="hidden" name="product-id" value="1" />
+          <div class="shopify-block shopify-app-block">
+            <div
+              data-saved-items-block
+              data-product-id="2"
+              data-variant-id="21"
+              data-variant-input-selector='[name="id"]'
+              data-surface="pdp"
+            >
+              <button type="button" data-saved-items-toggle aria-pressed="false">
+                <span data-saved-items-label>Save</span>
+              </button>
+              <p data-saved-items-status hidden></p>
+              <script type="application/json" data-saved-items-prices>
+                {"12":{"amount":"8.00","currency":"GBP"},"22":{"amount":"50.00","currency":"GBP"}}
+              </script>
+              <template data-saved-items-labels>
+                <span data-label-save>Save</span>
+                <span data-label-saved>Saved</span>
+              </template>
+            </div>
+          </div>
+        </form>
+        <form data-type="add-to-cart-form">
+          <input type="hidden" name="id" value="22" />
+          <input type="hidden" name="product-id" value="2" />
+        </form>
+      </div>
+    `);
+    mockWindowFetch(foreign.window, () => {
+      throw new Error("proxy should not be called");
+    });
+    qs(foreign.document, "[data-saved-items-toggle]").click();
+    expect(stored(foreign.window)[0]).toMatchObject({
+      p: "2",
+      v: "22",
+      pr: { amount: "50.00" },
+    });
+
+    const malformed = loadPage(
+      control(
+        `
+        <form data-type="add-to-cart-form">
+          <input type="hidden" name="id" value="22" />
+          <input type="hidden" name="product-id" value="2" />
+        </form>
+      `,
+        "[[[",
+      ),
+    );
+    mockWindowFetch(malformed.window, () => {
+      throw new Error("proxy should not be called");
+    });
+    expect(() => qs(malformed.document, "[data-saved-items-toggle]").click()).not.toThrow();
+    expect(stored(malformed.window)[0]).toMatchObject({ p: "2", v: null, pr: null });
+    expect(logs.filter((line) => line.includes("saved_items_ambiguous_size")).length).toBeGreaterThanOrEqual(2);
+    console.log = originalLog;
+  });
+
   it("refreshes every control for a product after save and remove", async () => {
     const html = (signedIn: boolean) => `
       ${stateHtml(signedIn)}

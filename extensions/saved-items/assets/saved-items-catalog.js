@@ -9,9 +9,6 @@
     "query SavedVariant($id:ID!){node(id:$id){... on ProductVariant{id availableForSale price{amount currencyCode} compareAtPrice{amount currencyCode} selectedOptions{name value} image{url altText} product{id}}}}";
   var MORE_QUERY =
     "query MoreVariants($id:ID!,$cursor:String){node(id:$id){... on Product{variants(first:50,after:$cursor){pageInfo{hasNextPage endCursor} nodes{id availableForSale price{amount currencyCode} compareAtPrice{amount currencyCode} selectedOptions{name value} image{url altText}}}}}}";
-  var COLOUR = "color colour cor couleur farbe colore kleur farg farve vari kolor barva szin culoare";
-  var SIZE = "size tamanho taille groesse grose größe talla taglia maat storlek koko rozmiar velikost meret marime";
-
   function gid(id, kind) {
     return String(id).indexOf("gid://") === 0
       ? String(id)
@@ -21,61 +18,6 @@
   function numericId(gidValue) {
     var parts = String(gidValue || "").split("/");
     return parts[parts.length - 1] || "";
-  }
-
-  function optionValue(options, names) {
-    if (!options) return "";
-    for (var i = 0; i < options.length; i += 1) {
-      var name = String(options[i].name || "").toLowerCase();
-      if (names.indexOf(name) >= 0) return options[i].value || "";
-    }
-    return "";
-  }
-
-  function named(list, name) {
-    return (" " + list + " ").indexOf(" " + String(name || "").toLowerCase() + " ") >= 0;
-  }
-
-  function sizeOptionName(product) {
-    var options = (product && product.options) || [];
-    var i;
-    for (i = 0; i < options.length; i += 1) {
-      if (named(SIZE, options[i].name)) return options[i].name;
-    }
-    var colourNamed = false;
-    for (i = 0; i < options.length; i += 1) {
-      if (named(COLOUR, options[i].name)) colourNamed = true;
-    }
-    if (colourNamed) {
-      for (i = 0; i < options.length; i += 1) {
-        var other = String(options[i].name || "");
-        if (!named(COLOUR, other) && other.toLowerCase() !== "title") return other;
-      }
-    }
-    for (i = 0; i < options.length; i += 1) {
-      var fallback = String(options[i].name || "");
-      if (!named(COLOUR, fallback) && fallback.toLowerCase() !== "title") return fallback;
-    }
-    return "";
-  }
-
-  function colourOf(product, variant) {
-    var fromVariant = optionValue(variant && variant.selectedOptions, COLOUR.split(" "));
-    if (fromVariant) return fromVariant;
-    var sizeName = String(sizeOptionName(product) || "").toLowerCase();
-    var options = (variant && variant.selectedOptions) || [];
-    for (var i = 0; i < options.length; i += 1) {
-      var name = String(options[i].name || "").toLowerCase();
-      if (name && name !== sizeName && name !== "title") return options[i].value || "";
-    }
-    var productOptions = (product && product.options) || [];
-    for (var j = 0; j < productOptions.length; j += 1) {
-      if (named(COLOUR, productOptions[j].name)) {
-        var values = productOptions[j].optionValues || [];
-        if (values.length === 1) return values[0].name || "";
-      }
-    }
-    return "";
   }
 
   function findVariant(product, variantId) {
@@ -109,8 +51,7 @@
   }
 
   function post(config, query, signature, variables) {
-    var core = root.SavedItems;
-    return core.postCatalog(
+    return root.SavedItems.postCatalog(
       config.path,
       {
         query: withContext(query, signature, config.country, config.language),
@@ -125,76 +66,98 @@
     product.variants.nodes = (product.variants.nodes || []).concat(extra || []);
   }
 
+  function retry(task, retried) {
+    return task().catch(function (error) {
+      if (retried) throw error;
+      return retry(task, true);
+    });
+  }
+
   function fillProduct(config, product, variantId) {
     var info = product.variants && product.variants.pageInfo;
     function page(cursor) {
-      return post(config, MORE_QUERY, "query MoreVariants($id:ID!,$cursor:String)", {
-        id: product.id,
-        cursor: cursor,
-      }).then(function (payload) {
-        var variants = payload.data && payload.data.node && payload.data.node.variants;
-        if (!variants) throw new Error("catalog_page");
-        mergeVariants(product, variants.nodes);
-        if (variants.pageInfo && variants.pageInfo.hasNextPage) {
-          return page(variants.pageInfo.endCursor);
-        }
+      return retry(function () {
+        return post(config, MORE_QUERY, "query MoreVariants($id:ID!,$cursor:String)", {
+          id: product.id,
+          cursor: cursor,
+        }).then(function (payload) {
+          var variants =
+            payload.data && payload.data.node && payload.data.node.variants;
+          if (!variants || !Array.isArray(variants.nodes)) throw new Error("catalog_page");
+          mergeVariants(product, variants.nodes);
+          return variants.pageInfo;
+        });
+      }).then(function (pageInfo) {
+        if (pageInfo && pageInfo.hasNextPage) return page(pageInfo.endCursor);
       });
     }
     var chain = info && info.hasNextPage ? page(info.endCursor) : Promise.resolve();
     return chain.then(function () {
       if (!variantId || findVariant(product, variantId)) return product;
-      return post(config, VARIANT_QUERY, "query SavedVariant($id:ID!)", {
-        id: gid(variantId, "ProductVariant"),
-      }).then(function (payload) {
-        var node = payload.data && payload.data.node;
-        if (!node && payload.errors && payload.errors.length) throw new Error("catalog_variant");
-        if (node && node.product && numericId(node.product.id) === numericId(product.id)) {
-          mergeVariants(product, [node]);
-        }
-        return product;
+      return retry(function () {
+        return post(config, VARIANT_QUERY, "query SavedVariant($id:ID!)", {
+          id: gid(variantId, "ProductVariant"),
+        }).then(function (payload) {
+          if (!payload.data || !("node" in payload.data)) throw new Error("catalog_variant");
+          var node = payload.data.node;
+          if (!node && payload.errors && payload.errors.length) {
+            throw new Error("catalog_variant");
+          }
+          if (node && node.product && numericId(node.product.id) === numericId(product.id)) {
+            mergeVariants(product, [node]);
+          }
+          return product;
+        });
       });
     });
   }
 
   function applyPayload(slice, payload) {
-    if (!payload.data && payload.errors && payload.errors.length) {
+    if (!payload || !payload.data || !Array.isArray(payload.data.nodes)) {
       throw new Error("catalog_query");
     }
-    var nodes = (payload.data && payload.data.nodes) || [];
+    var nodes = payload.data.nodes;
     var errors = payload.errors || [];
     return slice.map(function (item, offset) {
-      var product = nodes[offset] || null;
-      var failed = false;
-      for (var i = 0; !product && i < errors.length; i += 1) {
+      var product = offset < nodes.length ? nodes[offset] : undefined;
+      var failed = product === undefined;
+      for (var i = 0; !failed && !product && i < errors.length; i += 1) {
         var path = errors[i].path;
         failed = !path || (path[0] === "nodes" && Number(path[1]) === offset);
-        if (failed) break;
       }
-      return {
-        id: String(item.p),
-        product: product,
-        error: failed,
-        variantId: item.v,
-      };
+      return { id: String(item.p), product: product || null, error: failed, variantId: item.v };
     });
   }
 
-  function loadSlice(config, slice) {
+  function loadSlice(config, slice, retried) {
     return post(config, QUERY, "query SavedProducts($ids:[ID!]!)", {
       ids: slice.map(function (item) {
         return gid(item.p, "Product");
       }),
     })
       .then(function (payload) {
-        return applyPayload(slice, payload);
+        var mapped = applyPayload(slice, payload);
+        var failed = [];
+        for (var i = 0; i < mapped.length; i += 1) {
+          if (mapped[i].error) failed.push(slice[i]);
+        }
+        if (!failed.length || retried) return mapped;
+        return loadSlice(config, failed, true).then(function (again) {
+          var byId = {};
+          for (var j = 0; j < again.length; j += 1) byId[again[j].id] = again[j];
+          return mapped.map(function (entry) {
+            return byId[entry.id] || entry;
+          });
+        });
       })
       .catch(function () {
+        if (!retried) return loadSlice(config, slice, true);
         if (slice.length === 1) {
           return [{ id: String(slice[0].p), product: null, error: true, variantId: slice[0].v }];
         }
         var mid = Math.ceil(slice.length / 2);
-        return loadSlice(config, slice.slice(0, mid)).then(function (left) {
-          return loadSlice(config, slice.slice(mid)).then(function (right) {
+        return loadSlice(config, slice.slice(0, mid), true).then(function (left) {
+          return loadSlice(config, slice.slice(mid), true).then(function (right) {
             return left.concat(right);
           });
         });
@@ -239,10 +202,7 @@
   root.SavedItemsCatalog = {
     loadProducts: loadProducts,
     numericId: numericId,
-    colourOf: colourOf,
-    sizeOptionName: sizeOptionName,
     findVariant: findVariant,
-    optionValue: optionValue,
     languageCode: languageCode,
   };
 

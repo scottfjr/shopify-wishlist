@@ -89,6 +89,7 @@
       country: page.getAttribute("data-country"),
       language: page.getAttribute("data-language"),
       batchSize: 8,
+      timeoutMs: Number(page.getAttribute("data-timeout")) || 10000,
     };
     function loadDetails(list) {
       if (!list.length) return;

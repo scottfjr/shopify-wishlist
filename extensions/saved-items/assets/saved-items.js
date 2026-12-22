@@ -169,14 +169,26 @@
     return Boolean(signedIn);
   }
 
+  function ownerId(form, block) {
+    try {
+      var owner = form.querySelector(
+        block.getAttribute("data-product-id-selector") || '[name="product-id"]',
+      );
+      return owner && owner.value ? String(owner.value) : "";
+    } catch (error) {
+      return "";
+    }
+  }
+
   function productFormChoice(block) {
     if (!block || !block.closest) return { form: null, ambiguous: false };
+    var productId = String(block.getAttribute("data-product-id") || "");
     var nested = block.closest("form");
-    if (nested) return { form: nested, ambiguous: false };
+    if (nested && (!ownerId(nested, block) || ownerId(nested, block) === productId)) {
+      return { form: nested, ambiguous: false };
+    }
     var selector =
       block.getAttribute("data-variant-input-selector") || '[name="id"]';
-    var productId = String(block.getAttribute("data-product-id") || "");
-    // App blocks sit in .shopify-block, which does not contain the product form.
     var scope =
       block.closest("product-info") ||
       block.closest(".shopify-section, .product, [data-section-id]") ||
@@ -189,25 +201,21 @@
     var plainCart = [];
     for (var i = 0; i < forms.length; i += 1) {
       var form = forms[i];
-      if (!form.querySelector(selector)) continue;
-      var marker =
-        block.getAttribute("data-product-id-selector") || '[name="product-id"]';
-      var owner = null;
       try {
-        owner = form.querySelector(marker);
+        if (!form.querySelector(selector)) continue;
       } catch (error) {
-        owner = null;
+        return { form: null, ambiguous: true };
       }
-      var ownerId = owner && owner.value ? String(owner.value) : "";
+      var id = ownerId(form, block);
       var cart = form.getAttribute("data-type") === "add-to-cart-form";
-      if (ownerId) {
-        if (ownerId !== productId) continue;
+      if (id) {
+        if (id !== productId) continue;
         matched.push(form);
         if (cart) matchedCart.push(form);
-        continue;
+      } else {
+        plain.push(form);
+        if (cart) plainCart.push(form);
       }
-      plain.push(form);
-      if (cart) plainCart.push(form);
     }
     if (matched.length === 1) return { form: matched[0], ambiguous: false };
     if (matchedCart.length === 1) return { form: matchedCart[0], ambiguous: false };
@@ -235,35 +243,38 @@
   }
 
   function postCatalog(path, body, timeoutMs) {
-    function once() {
-      var controller =
-        typeof AbortController === "function" ? new AbortController() : null;
-      var timer = controller
-        ? setTimeout(function () {
-            controller.abort();
-          }, timeoutMs || 10000)
-        : null;
-      return root.fetch(path, {
+    var controller =
+      typeof AbortController === "function" ? new AbortController() : null;
+    var timer = controller
+      ? setTimeout(function () {
+          controller.abort();
+        }, timeoutMs || 10000)
+      : null;
+    function done(value, error) {
+      if (timer) clearTimeout(timer);
+      if (error) throw error;
+      return value;
+    }
+    return root
+      .fetch(path, {
         method: "POST",
         credentials: "same-origin",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(body),
         signal: controller ? controller.signal : undefined,
-      }).then(
-        function (response) {
-          if (timer) clearTimeout(timer);
-          if (!response.ok) throw new Error("catalog_http");
-          return response.json();
+      })
+      .then(function (response) {
+        if (!response.ok) throw new Error("catalog_http");
+        return response.json();
+      })
+      .then(
+        function (payload) {
+          return done(payload);
         },
         function (error) {
-          if (timer) clearTimeout(timer);
-          throw error;
+          return done(null, error);
         },
       );
-    }
-    return once().catch(function () {
-      return once();
-    });
   }
 
   function labelRoot(block) {
@@ -300,8 +311,6 @@
 
   if (typeof document === "undefined") return;
 
-  // App blocks can declare only one schema javascript file, and that file
-  // must stay under Shopify's 10,000 B AssetSizeAppBlockJavaScript limit.
   var current = document.currentScript;
   var src = current && current.src;
   if (!src) {

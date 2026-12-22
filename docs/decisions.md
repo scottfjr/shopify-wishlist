@@ -455,7 +455,16 @@ only when the product itself cannot be identified. Each such save
 writes a structured `saved_items_ambiguous_size` log line for later
 monitoring.
 
-A catalogue lookup that errors or times out is retried once. Only an
-empty Shopify result counts as confirmed unavailable. A lookup that
-still fails stays visible in show and hide modes, keeps Remove, offers
-retry, and still counts toward the list.
+A catalogue lookup that errors or times out is retried once. The
+deadline stays in force until the response body is read. Split recovery
+does not grant a fresh retry. Only an explicit, error-free null counts
+as confirmed unavailable. A GraphQL error, an absent field, or a
+truncated array is a failure. A failed slot is retried once while
+successful siblings stay. A lookup that still fails stays visible in
+show and hide modes, keeps Remove, offers retry, and still counts
+toward the list.
+
+A product-page save reads the unique selected control inside the chosen
+form, including a checked radio. Conflicting, absent, or invalid
+selections are unknown. The enclosing form is used only when its owner
+field is absent or matches the block's product.

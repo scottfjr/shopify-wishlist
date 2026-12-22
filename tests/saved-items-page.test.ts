@@ -70,6 +70,7 @@ function pageHtml(options: {
   signedIn: boolean;
   items: Array<Record<string, unknown>>;
   unavailable?: string;
+  timeout?: string;
 }) {
   const state = {
     marketKey: "640264ab53e5",
@@ -90,6 +91,7 @@ function pageHtml(options: {
       data-language="EN"
       data-storefront-path="/api/2026-07/graphql.json"
       data-unavailable-items="${options.unavailable || "show"}"
+      ${options.timeout ? `data-timeout="${options.timeout}"` : ""}
       data-empty-link="/"
     >
       <p data-saved-items-page-status hidden></p>
@@ -796,6 +798,220 @@ describe("saved items page", () => {
           ).count,
         ).toBe(2);
       }
+    }
+  });
+
+  it("AC-16 bounds split recovery, stalled bodies, and GraphQL failures", async () => {
+    const eight = Array.from({ length: 8 }, (_, index) => ({
+      p: String(index + 1),
+      v: `${index + 1}1`,
+      t: `2026-12-22T10:0${index}:00.000Z`,
+      pr: null,
+    }));
+    const outage = loadPage(pageHtml({ signedIn: true, items: eight }));
+    mockFetch(outage, () => {
+      throw new Error("catalogue down");
+    });
+    startPage(outage);
+    await vi.waitFor(() =>
+      expect(outage.document.body.textContent).toContain(
+        "This item could not be loaded.",
+      ),
+    );
+    expect(
+      fetches.filter((call) => call.body.includes("SavedProducts")),
+    ).toHaveLength(16);
+    expect(outage.document.querySelectorAll("[data-saved-items-entry]")).toHaveLength(8);
+
+    const stall = (window: Window, match: string) => {
+      window.fetch = (async (input: unknown, init?: RequestInit) => {
+        const call = {
+          url: String(input),
+          method: init?.method || "GET",
+          body: String(init?.body || ""),
+        };
+        fetches.push(call);
+        if (!call.body.includes(match)) {
+          const ids = (JSON.parse(call.body) as { variables: { ids?: string[] } })
+            .variables.ids;
+          if (ids) {
+            return new Response(
+              JSON.stringify({
+                data: {
+                  nodes: ids.map((id) =>
+                    productFixture({ id: id.split("/").pop() || "", title: "Coat" }),
+                  ),
+                },
+              }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            );
+          }
+        }
+        return {
+          ok: true,
+          json: () =>
+            new Promise((_, reject) => {
+              init?.signal?.addEventListener("abort", () => {
+                reject(new Error("stalled"));
+              });
+            }),
+        } as unknown as Response;
+      }) as unknown as typeof window.fetch;
+    };
+
+    for (const step of ["SavedProducts", "SavedVariant", "MoreVariants"] as const) {
+      fetches.length = 0;
+      const window = loadPage(
+        pageHtml({
+          signedIn: true,
+          timeout: "40",
+          items: [
+            {
+              p: "11",
+              v: step === "SavedVariant" ? "999" : "51",
+              t: "2026-12-22T10:00:00.000Z",
+              pr: null,
+            },
+          ],
+        }),
+      );
+      if (step === "MoreVariants") {
+        window.fetch = (async (input: unknown, init?: RequestInit) => {
+          const call = {
+            url: String(input),
+            method: init?.method || "GET",
+            body: String(init?.body || ""),
+          };
+          fetches.push(call);
+          if (call.body.includes("MoreVariants")) {
+            return {
+              ok: true,
+              json: () =>
+                new Promise((_, reject) => {
+                  init?.signal?.addEventListener("abort", () => {
+                    reject(new Error("stalled"));
+                  });
+                }),
+            } as unknown as Response;
+          }
+          const product = productFixture({ id: "11", title: "Coat" });
+          product.variants.pageInfo = { hasNextPage: true, endCursor: "cursor-1" };
+          return new Response(JSON.stringify({ data: { nodes: [product] } }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }) as unknown as typeof window.fetch;
+      } else {
+        stall(window, step);
+      }
+      startPage(window);
+      await vi.waitFor(() =>
+        expect(window.document.body.textContent).toContain(
+          "This item could not be loaded.",
+        ),
+      );
+      expect(
+        window.document.querySelector("[data-saved-items-page-retry]"),
+      ).toBeTruthy();
+      expect(
+        fetches.filter((call) => call.body.includes(step)).length,
+      ).toBe(2);
+    }
+
+    const slot = loadPage(
+      pageHtml({
+        signedIn: true,
+        items: [
+          { p: "11", v: "111", t: "2026-12-22T11:00:00.000Z", pr: null },
+          { p: "22", v: "221", t: "2026-12-22T10:00:00.000Z", pr: null },
+        ],
+      }),
+    );
+    let slotCalls = 0;
+    mockFetch(slot, (call) => {
+      const ids = (JSON.parse(call.body) as { variables: { ids: string[] } }).variables
+        .ids;
+      slotCalls += 1;
+      if (slotCalls === 1) {
+        return {
+          data: {
+            nodes: [
+              null,
+              productFixture({ id: "22", title: "Boots" }),
+            ],
+          },
+          errors: [{ message: "slot failed", path: ["nodes", 0] }],
+        };
+      }
+      return {
+        data: {
+          nodes: ids.map((id) =>
+            productFixture({ id: id.split("/").pop() || "", title: "Coat" }),
+          ),
+        },
+      };
+    });
+    startPage(slot);
+    await vi.waitFor(() => expect(slot.document.body.textContent).toContain("Coat"));
+    expect(slot.document.body.textContent).toContain("Boots");
+    expect(slotCalls).toBe(2);
+
+    const missing = loadPage(
+      pageHtml({
+        signedIn: true,
+        unavailable: "hide",
+        items: [{ p: "11", v: "111", t: "2026-12-22T10:00:00.000Z", pr: null }],
+      }),
+    );
+    let missingCalls = 0;
+    mockFetch(missing, () => {
+      missingCalls += 1;
+      return {};
+    });
+    startPage(missing);
+    await vi.waitFor(() =>
+      expect(missing.document.body.textContent).toContain(
+        "This item could not be loaded.",
+      ),
+    );
+    expect(missingCalls).toBe(2);
+    expect(missing.document.querySelector("[data-saved-items-entry]")).toBeTruthy();
+    expect(missing.document.body.textContent).not.toContain("No longer available");
+
+    for (const kind of ["SavedVariant", "MoreVariants"] as const) {
+      fetches.length = 0;
+      const window = loadPage(
+        pageHtml({
+          signedIn: true,
+          items: [
+            {
+              p: "11",
+              v: kind === "SavedVariant" ? "999" : "51",
+              t: "2026-12-22T10:00:00.000Z",
+              pr: null,
+            },
+          ],
+        }),
+      );
+      let calls = 0;
+      mockFetch(window, (call) => {
+        if (call.body.includes(kind)) {
+          calls += 1;
+          return { data: { node: null }, errors: [{ message: "failed" }] };
+        }
+        const product = productFixture({ id: "11", title: "Coat" });
+        if (kind === "MoreVariants") {
+          product.variants.pageInfo = { hasNextPage: true, endCursor: "cursor-1" };
+        }
+        return { data: { nodes: [product] } };
+      });
+      startPage(window);
+      await vi.waitFor(() =>
+        expect(window.document.body.textContent).toContain(
+          "This item could not be loaded.",
+        ),
+      );
+      expect(calls).toBe(2);
     }
   });
 
