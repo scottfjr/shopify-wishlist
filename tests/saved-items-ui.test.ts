@@ -55,11 +55,58 @@ function loadPage(html: string) {
   };
 }
 
+async function renderedPriceScript() {
+  const locales = JSON.parse(
+    readFileSync(
+      join(root, "extensions/saved-items/locales/en.default.json"),
+      "utf8",
+    ),
+  ) as Record<string, string>;
+  const engine = new Liquid({ strictFilters: true, strictVariables: false });
+  engine.registerFilter("t", (key: string) => locales[key] ?? key);
+  const source = readFileSync(
+    join(root, "extensions/saved-items/blocks/save-item.liquid"),
+    "utf8",
+  ).replace(/\{%\s*schema\s*%\}[\s\S]*?\{%\s*endschema\s*%\}/g, "");
+  const html = await engine.parseAndRender(source, {
+    product: {
+      id: 11,
+      selected_variant: { id: 22 },
+      selected_or_first_available_variant: { id: 22, price: 1999 },
+      variants: [
+        { id: 22, price: 1999 },
+        { id: 33, price: 1550 },
+      ],
+    },
+    cart: { currency: { iso_code: "GBP" } },
+    routes: { root_url: "/" },
+    request: { locale: { iso_code: "en" } },
+    customer: null,
+    shop: { metafields: { $app: { settings: { value: {} } } } },
+    localization: {
+      country: { iso_code: "GB" },
+      language: { iso_code: "en" },
+      market: {
+        metafields: { $app: { saved_items_key: { value: "640264ab53e5" } } },
+      },
+    },
+    block: { settings: { proxy_path: "/apps/saved-items" } },
+  });
+  const prices = html.match(
+    /<script type="application\/json" data-saved-items-prices>[\s\S]*?<\/script>/,
+  )?.[0];
+  expect(prices).toBeTruthy();
+  expect(prices).toContain('"22":');
+  expect(prices).toContain('"33":');
+  return prices!;
+}
+
 function productPage(options: {
   signedIn: boolean;
   items: Array<{ p: string; v: string | null }>;
   labels?: { save: string; saved: string };
   extraFormVariant?: string;
+  prices?: string;
 }) {
   const labels = options.labels ?? { save: "Save", saved: "Saved" };
   const state = {
@@ -101,9 +148,12 @@ function productPage(options: {
           <span data-saved-items-label>${labels.save}</span>
         </button>
         <p data-saved-items-status hidden></p>
-        <script type="application/json" data-saved-items-prices>
+        ${
+          options.prices ??
+          `<script type="application/json" data-saved-items-prices>
           {"22":{"amount":"19.99","currency":"GBP"},"33":{"amount":"21.50","currency":"GBP"}}
-        </script>
+        </script>`
+        }
         <template data-saved-items-labels>
           <span data-label-save>${labels.save}</span>
           <span data-label-saved>${labels.saved}</span>
@@ -165,6 +215,7 @@ describe("saved-items UI control", () => {
       productPage({
         signedIn: true,
         items: [{ p: "11", v: "22" }],
+        prices: await renderedPriceScript(),
       }),
     );
     mockWindowFetch(window, () => ({
@@ -181,7 +232,7 @@ describe("saved-items UI control", () => {
     expect(JSON.parse(fetches[0].body)).toMatchObject({
       productId: "11",
       variantId: "33",
-      priceWhenSaved: { amount: "21.50", currency: "GBP" },
+      priceWhenSaved: { amount: "15.5", currency: "GBP" },
     });
   });
 
@@ -253,52 +304,10 @@ describe("saved-items UI control", () => {
   });
 
   it("AC-11 stores Shopify-rendered prices from actual Liquid for guest and proxy saves", async () => {
-    const locales = JSON.parse(
-      readFileSync(
-        join(root, "extensions/saved-items/locales/en.default.json"),
-        "utf8",
-      ),
-    ) as Record<string, string>;
-    const engine = new Liquid({ strictFilters: true, strictVariables: false });
-    engine.registerFilter("t", (key: string) => locales[key] ?? key);
-    const source = readFileSync(
-      join(root, "extensions/saved-items/blocks/save-item.liquid"),
-      "utf8",
-    ).replace(/\{%\s*schema\s*%\}[\s\S]*?\{%\s*endschema\s*%\}/g, "");
-    const blockHtml = await engine.parseAndRender(source, {
-      product: {
-        id: 11,
-        selected_variant: { id: 22 },
-        selected_or_first_available_variant: { id: 22, price: 1999 },
-        variants: [
-          { id: 22, price: 1999 },
-          { id: 33, price: 1550 },
-        ],
-      },
-      cart: { currency: { iso_code: "GBP" } },
-      routes: { root_url: "/" },
-      request: { locale: { iso_code: "en" } },
-      customer: null,
-      shop: { metafields: { $app: { settings: { value: {} } } } },
-      localization: {
-        country: { iso_code: "GB" },
-        language: { iso_code: "en" },
-        market: {
-          metafields: { $app: { saved_items_key: { value: "640264ab53e5" } } },
-        },
-      },
-      block: { settings: { proxy_path: "/apps/saved-items" } },
-    });
-    const prices = blockHtml.match(
-      /<script type="application\/json" data-saved-items-prices>[\s\S]*?<\/script>/,
-    )?.[0];
-    expect(prices).toBeTruthy();
+    const prices = await renderedPriceScript();
 
     const guest = loadPage(
-      productPage({ signedIn: false, items: [] }).replace(
-        /<script type="application\/json" data-saved-items-prices>[\s\S]*?<\/script>/,
-        prices!,
-      ),
+      productPage({ signedIn: false, items: [], prices }),
     );
     mockWindowFetch(guest.window, () => {
       throw new Error("proxy should not be called");
@@ -310,10 +319,7 @@ describe("saved-items UI control", () => {
     );
 
     const signedIn = loadPage(
-      productPage({ signedIn: true, items: [] }).replace(
-        /<script type="application\/json" data-saved-items-prices>[\s\S]*?<\/script>/,
-        prices!,
-      ),
+      productPage({ signedIn: true, items: [], prices }),
     );
     mockWindowFetch(signedIn.window, () => ({
       items: [{ p: "11", v: "33" }],
@@ -333,11 +339,12 @@ describe("saved-items UI control", () => {
     });
   });
 
-  it("guest path updates the selected variant without calling the proxy", () => {
+  it("guest path stores the rendered variant price and does not call the proxy", async () => {
     const { window, document } = loadPage(
       productPage({
         signedIn: false,
         items: [],
+        prices: await renderedPriceScript(),
       }),
     );
     mockWindowFetch(window, () => {
@@ -347,9 +354,10 @@ describe("saved-items UI control", () => {
     const button = qs(document, "[data-saved-items-toggle]");
     button.click();
     expect(fetches).toHaveLength(0);
-    expect(window.localStorage.getItem("saved_items_640264ab53e5")).toContain(
-      '"v":"33"',
-    );
+    const stored = window.localStorage.getItem("saved_items_640264ab53e5");
+    expect(stored).toContain('"v":"33"');
+    expect(stored).toContain('"amount":"15.5"');
+    expect(stored).toContain('"currency":"GBP"');
     expect(button.getAttribute("aria-pressed")).toBe("true");
   });
 });

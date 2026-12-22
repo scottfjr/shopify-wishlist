@@ -51,8 +51,7 @@
         {%- assign chunk_offset = offset_s | plus: 0 -%}
         {%- for variant in product.variants offset: chunk_offset limit: 50 -%}
           {%- if price_comma -%},{%- endif -%}
-          {%- assign variant_key = variant.id | append: "" -%}
-          {{ variant_key | json }}: {"amount":{{ variant.price | times: 1.0 | divided_by: 100.0 | json }},"currency":{{ currency_code | json }}}
+          "{{ variant.id }}": {"amount":{{ variant.price | times: 1.0 | divided_by: 100.0 | json }},"currency":{{ currency_code | json }}}
           {%- assign price_comma = true -%}
         {%- endfor -%}
       {%- endfor -%}
