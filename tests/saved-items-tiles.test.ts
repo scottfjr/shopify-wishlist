@@ -301,7 +301,7 @@ describe("tile controls", () => {
       <div class="shopify-section">
         <form id="sibling-form" data-type="add-to-cart-form">
           <input type="hidden" name="id" value="55" />
-          <input type="hidden" name="product-id" value="33" />
+          <input type="hidden" name="product-id" value="44" />
         </form>
         <quick-add-modal data-product-id="44">
           <h2>Modal product</h2>
@@ -1029,6 +1029,11 @@ describe("fix round 2", () => {
         .querySelector("quick-add-modal [data-saved-items-block]")
         ?.getAttribute("data-product-id"),
     ).toBe("22");
+    const settled = tiles.scanCount;
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    expect(tiles.scanCount).toBe(settled);
+    document.body.insertAdjacentHTML("beforeend", "<p>later</p>");
+    await vi.waitFor(() => expect(tiles.scanCount).toBeGreaterThan(settled));
   });
 
   it("updates accessible names when the source changes or the tile is the link", async () => {
@@ -1121,6 +1126,167 @@ describe("fix round 2", () => {
       window as unknown as { SavedItemsPage: { state: { items: Array<{ p: string }> } } }
     ).SavedItemsPage;
     expect(page.state.items.map((item) => item.p)).toEqual(["12"]);
+  });
+});
+
+describe("fix round 3", () => {
+  it("gives a cloned tile its own control, product, and price", async () => {
+    const { document, window, tiles } = await loadTiles(`
+      ${stateBlock({ signedIn: false, items: [] })}
+      <article id="original" data-saved-items-product="11" data-saved-items-name="One">
+        <a href="/products/11">One</a>
+        <span data-saved-items-price="11.00" data-saved-items-currency="GBP"></span>
+      </article>
+    `);
+    const original = document.querySelector("#original")!;
+    const clone = original.cloneNode(true) as typeof original;
+    clone.id = "clone";
+    clone.setAttribute("data-saved-items-product", "22");
+    clone.setAttribute("data-saved-items-name", "Two");
+    clone.querySelector("a")!.textContent = "Two";
+    clone.querySelector("[data-saved-items-price]")!.setAttribute("data-saved-items-price", "22.00");
+    document.body.appendChild(clone);
+    await vi.waitFor(() =>
+      expect(
+        document.querySelector("#clone [data-saved-items-block]")?.getAttribute("data-product-id"),
+      ).toBe("22"),
+    );
+    expect(document.querySelectorAll("[data-saved-items-tile-control]")).toHaveLength(2);
+    expect(original.getAttribute("data-saved-items-owner")).not.toBe(
+      document.querySelector("#clone")!.getAttribute("data-saved-items-owner"),
+    );
+    expect(original.querySelectorAll("[data-saved-items-tile-control]")).toHaveLength(1);
+    expect(
+      document.querySelector("#clone")!.querySelectorAll("[data-saved-items-tile-control]"),
+    ).toHaveLength(1);
+    (
+      original.querySelector("[data-saved-items-toggle]") as unknown as { click: () => void }
+    ).click();
+    (
+      document.querySelector("#clone [data-saved-items-toggle]") as unknown as { click: () => void }
+    ).click();
+    const stored = JSON.parse(
+      window.localStorage.getItem("saved_items_640264ab53e5") || "[]",
+    ) as Array<{ p: string; pr: unknown }>;
+    expect(stored.find((item) => item.p === "11")?.pr).toEqual({
+      amount: "11.00",
+      currency: "GBP",
+    });
+    expect(stored.find((item) => item.p === "22")?.pr).toEqual({
+      amount: "22.00",
+      currency: "GBP",
+    });
+    expect(tiles.diagnostics.controlsAttached).toBe(2);
+  });
+
+  it("keeps an omitted page field and replaces an explicit null", async () => {
+    const fetchImpl = (async () =>
+      new Response(JSON.stringify({ data: { nodes: [] } }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      })) as unknown as typeof fetch;
+    const loaded = await loadTiles(
+      `
+      ${stateBlock({
+        signedIn: true,
+        items: [
+          {
+            p: "11",
+            v: "123",
+            t: "2026-12-22T10:00:00.000Z",
+            pr: { amount: "19.99", currency: "GBP" },
+          } as unknown as { p: string; v: string | null },
+        ],
+      })}
+      <section
+        data-saved-items-page
+        data-country="GB"
+        data-language="EN"
+        data-storefront-path="/api/2026-07/graphql.json"
+        data-unavailable-items="show"
+      >
+        <div data-saved-items-page-list></div>
+        <div data-saved-items-page-empty hidden></div>
+        <template data-saved-items-page-labels></template>
+      </section>
+    `,
+      "https://shop.example/pages/saved",
+    );
+    loaded.window.fetch = fetchImpl as unknown as typeof loaded.window.fetch;
+    loaded.window.eval(readAsset("saved-items-catalog.js"));
+    loaded.window.eval(readAsset("saved-items-page-options.js"));
+    loaded.window.eval(readAsset("saved-items-page-render.js"));
+    loaded.window.eval(readAsset("saved-items-page-ui.js"));
+    const page = (
+      loaded.window as unknown as {
+        SavedItemsPage: {
+          applyConfirmedList: (items: Array<Record<string, unknown>>) => void;
+          applyMergedItems: (items: Array<Record<string, unknown>>) => void;
+          state: { items: Array<{ p: string; v: string | null; t?: string; pr: unknown }> };
+        };
+      }
+    ).SavedItemsPage;
+    page.applyConfirmedList([{ p: "11", v: "123" }]);
+    expect(page.state.items[0]).toMatchObject({
+      p: "11",
+      v: "123",
+      t: "2026-12-22T10:00:00.000Z",
+      pr: { amount: "19.99", currency: "GBP" },
+    });
+    page.applyMergedItems([
+      { p: "11", v: null, t: "2026-12-22T12:00:00.000Z", pr: null },
+    ]);
+    expect(page.state.items[0]).toMatchObject({
+      p: "11",
+      v: null,
+      t: "2026-12-22T12:00:00.000Z",
+      pr: null,
+    });
+  });
+
+  it("prefers a descendant name marker and clears a missing quick-view name", async () => {
+    const { document, tiles } = await loadTiles(`
+      ${stateBlock({ signedIn: false, items: [] })}
+      <article data-saved-items-product="11" data-saved-items-name="own">
+        <a href="/products/11">Link</a>
+        <span data-saved-items-name="marker">marker</span>
+      </article>
+      <quick-add-modal data-product-id="22" data-saved-items-name="Old">
+        <h2>Quick view</h2>
+      </quick-add-modal>
+    `);
+    expect(
+      document
+        .querySelector("[data-saved-items-product='11'] [data-saved-items-toggle]")
+        ?.getAttribute("aria-label"),
+    ).toBe("Save marker");
+    const modal = document.querySelector("quick-add-modal")!;
+    expect(modal.querySelector("[data-saved-items-toggle]")?.getAttribute("aria-label")).toBe(
+      "Save Old",
+    );
+    (
+      modal.querySelector("[data-saved-items-toggle]") as unknown as { click: () => void }
+    ).click();
+    modal.removeAttribute("data-saved-items-name");
+    tiles.scan();
+    expect(modal.querySelector("[data-saved-items-toggle]")?.getAttribute("aria-label")).toBeNull();
+  });
+
+  it("matches a configured surface selector whose attribute value contains a comma", async () => {
+    const { document, window } = await loadTiles(`
+      ${stateBlock({ signedIn: false, items: [] })}
+      <script type="application/json" data-saved-items-config>${JSON.stringify({
+        surfaceRules: [{ value: "rail", selector: '[data-name="rail,1"]' }],
+      })}</script>
+      <div data-name="rail,1">${dawnTile("11", "Rail")}</div>
+    `);
+    (
+      document.querySelector("[data-saved-items-toggle]") as unknown as { click: () => void }
+    ).click();
+    const stored = JSON.parse(
+      window.localStorage.getItem("saved_items_640264ab53e5") || "[]",
+    ) as Array<{ w: string }>;
+    expect(stored[0]?.w).toBe("rail");
   });
 });
 

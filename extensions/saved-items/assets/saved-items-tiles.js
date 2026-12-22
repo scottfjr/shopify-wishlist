@@ -9,6 +9,7 @@
   var scanCount = 0;
   var placing = false;
   var ownerSeq = 0;
+  var owners = typeof WeakMap === "function" ? new WeakMap() : null;
   var diagnostics = {
     tilesProcessed: 0,
     controlsAttached: 0,
@@ -35,7 +36,8 @@
       (node.hasAttribute("data-saved-items-live") ||
         node.hasAttribute("data-saved-items-diagnostics") ||
         node.hasAttribute("data-saved-items-tile-control") ||
-        node.hasAttribute("data-saved-items-quickview-control"))
+        node.hasAttribute("data-saved-items-quickview-control") ||
+        node.hasAttribute("data-saved-items-quickview-bound"))
     );
   }
 
@@ -58,6 +60,7 @@
           record.attributeName === "data-saved-items-skip" ||
           record.attributeName === "data-saved-items-quickview-root" ||
           record.attributeName === "data-saved-items-owner" ||
+          record.attributeName === "data-saved-items-quickview-bound" ||
           record.attributeName === "style"
         ) {
           continue;
@@ -84,38 +87,67 @@
   }
 
   function ownerId(tile) {
-    var id = tile.getAttribute("data-saved-items-owner");
+    var id = owners ? owners.get(tile) : tile.getAttribute("data-saved-items-owner");
     if (id) return id;
     ownerSeq += 1;
     id = String(ownerSeq);
+    if (owners) owners.set(tile, id);
     tile.setAttribute("data-saved-items-owner", id);
     return id;
   }
 
-  function tileControl(tile) {
-    var id = tile.getAttribute("data-saved-items-owner");
-    if (!id) return null;
-    return document.querySelector(
-      '[data-saved-items-tile-control][data-saved-items-for="' + id + '"]',
+  function enclosingTile(control) {
+    var node = control.parentElement;
+    while (node) {
+      if (node.getAttribute && node.getAttribute("data-saved-items-tile") === "true") return node;
+      try {
+        if (node.matches(config.tileContainerSelector)) return node;
+      } catch (error) {
+        return null;
+      }
+      node = node.parentElement;
+    }
+    return null;
+  }
+
+  function hostedBy(control, tile) {
+    var host = enclosingTile(control);
+    if (host) return host === tile;
+    var previous = control.previousElementSibling;
+    if (previous === tile) return true;
+    return Boolean(
+      previous &&
+        (previous === tile || tile.contains(previous)) &&
+        previous.matches &&
+        previous.matches("a"),
     );
   }
 
+  function tileControl(tile) {
+    var found = document.querySelectorAll("[data-saved-items-tile-control]");
+    for (var i = 0; i < found.length; i += 1) {
+      if (hostedBy(found[i], tile)) return found[i];
+    }
+    return null;
+  }
+
   function retireOrphans(tiles) {
-    var live = {};
+    var claimed = [];
     for (var i = 0; i < tiles.length; i += 1) {
-      var id = tiles[i].getAttribute("data-saved-items-owner");
-      if (id) live[id] = true;
+      var control = tileControl(tiles[i]);
+      if (control) claimed.push(control);
     }
     var controls = document.querySelectorAll("[data-saved-items-tile-control]");
     for (var c = 0; c < controls.length; c += 1) {
-      var owner = controls[c].getAttribute("data-saved-items-for");
-      if (!owner || !live[owner]) controls[c].parentNode.removeChild(controls[c]);
+      if (claimed.indexOf(controls[c]) < 0) controls[c].parentNode.removeChild(controls[c]);
     }
   }
 
   function retire(tile) {
-    var control = tileControl(tile);
-    if (control) control.parentNode.removeChild(control);
+    var controls = document.querySelectorAll("[data-saved-items-tile-control]");
+    for (var i = 0; i < controls.length; i += 1) {
+      if (hostedBy(controls[i], tile)) controls[i].parentNode.removeChild(controls[i]);
+    }
     tile.removeAttribute("data-saved-items-tile");
     tile.removeAttribute("data-saved-items-skip");
   }
@@ -149,6 +181,7 @@
     var strings = (state && state.strings) || {};
     if (existing && existing.getAttribute("data-product-id") === identity.id) {
       existing.setAttribute("data-surface", surface);
+      existing.setAttribute("data-saved-items-for", ownerId(tile));
       if (name) existing.setAttribute("data-product-name", name);
       else existing.removeAttribute("data-product-name");
       tile.setAttribute("data-saved-items-tile", "true");

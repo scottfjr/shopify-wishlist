@@ -140,18 +140,26 @@ a tile: its control follows the variant selected in that form alone.
 configured name that fails that syntax when it reads configuration, so a
 guest save never records it. The embed records the matching rule with
 the highest CSS specificity. Specificity is scored only on the
-comma-separated branches that match the tile. If two matching rules
-have the same specificity, the later rule in `surfaceRules` wins. If
-none match, it records `tile`. It never guesses a named carousel from
-a heading. An invalid selector disables only that rule.
+comma-separated branches that match the tile. Selector lists are split
+only at commas that are not inside brackets, quotes, or parentheses,
+so a value such as `[data-name="rail,1"]` stays one branch. Supported
+selector forms are type, class, ID, attribute, combinators, and those
+lists. Specificity counts IDs, then classes, attributes and
+pseudo-classes, then types, on each matching branch. Functional
+pseudo-classes such as `:where()` are not given full CSS specificity.
+If two matching rules have the same specificity, the later rule in
+`surfaceRules` wins. If none match, it records `tile`. It never
+guesses a named carousel from a heading. An invalid selector disables
+only that rule.
 
 The accessible name is resolved in this order: the documented
-`data-saved-items-name` marker, the tile's own `data-saved-items-name`
-attribute, then the tile's product link text, including when the tile
-element is itself that link. The search stays inside the tile. If the
-name source later disappears, the label falls back on the next scan.
-If none of those yields a name, the control keeps the generic Save /
-Saved label and the tile is counted in
+`data-saved-items-name` marker on a descendant, the tile's own
+`data-saved-items-name` attribute, then the tile's product link text,
+including when the tile element is itself that link. The same order
+is used for tiles and quick views. The search stays inside the tile
+or modal. If the name source later disappears, the label falls back
+on the next scan. If none of those yields a name, the control keeps
+the generic Save / Saved label and the tile is counted in
 `SavedItemsDiagnostics.unnamed`.
 
 ## Product page form markers

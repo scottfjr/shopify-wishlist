@@ -252,11 +252,18 @@
     pageState.items = sortItems(
       source.map(function (item) {
         var held = heldItem(item.p);
+        var has = Object.prototype.hasOwnProperty;
         return {
           p: String(item.p),
-          v: api.variantKey(item.v),
-          t: item.t || (held && held.t) || new Date().toISOString(),
-          pr: item.pr != null ? api.parsePrice(item.pr) : held ? held.pr : null,
+          v: has.call(item, "v") ? api.variantKey(item.v) : held ? held.v : null,
+          t: has.call(item, "t")
+            ? item.t
+            : (held && held.t) || new Date().toISOString(),
+          pr: has.call(item, "pr")
+            ? api.parsePrice(item.pr)
+            : held
+              ? held.pr
+              : null,
         };
       }),
     );

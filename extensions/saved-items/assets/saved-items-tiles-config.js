@@ -80,8 +80,39 @@
     );
   }
 
+  function splitSelectors(selector) {
+    var parts = [];
+    var current = "";
+    var depth = 0;
+    var quote = "";
+    var text = String(selector);
+    for (var i = 0; i < text.length; i += 1) {
+      var ch = text.charAt(i);
+      if (quote) {
+        current += ch;
+        if (ch === quote) quote = "";
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        quote = ch;
+        current += ch;
+        continue;
+      }
+      if (ch === "[" || ch === "(") depth += 1;
+      if (ch === "]" || ch === ")") depth -= 1;
+      if (ch === "," && depth === 0) {
+        parts.push(current);
+        current = "";
+        continue;
+      }
+      current += ch;
+    }
+    parts.push(current);
+    return parts;
+  }
+
   function matchingSpecificity(tile, selector) {
-    var parts = String(selector).split(",");
+    var parts = splitSelectors(selector);
     var best = -1;
     for (var i = 0; i < parts.length; i += 1) {
       var part = parts[i].trim();
@@ -100,6 +131,14 @@
   function ownMatch(tile, selector, config) {
     try {
       if (tile.matches(selector)) return tile;
+      return descendantMatch(tile, selector, config);
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function descendantMatch(tile, selector, config) {
+    try {
       var found = tile.querySelectorAll(selector);
       for (var i = 0; i < found.length; i += 1) {
         if (!nestedTile(found[i], tile, config)) return found[i];
@@ -170,17 +209,14 @@
   }
 
   function tileHost(block) {
-    var owner = block.getAttribute("data-saved-items-for");
-    if (owner) {
-      var owned = block.ownerDocument.querySelector(
-        '[data-saved-items-owner="' + owner + '"]',
-      );
-      if (owned) return owned;
-    }
     var tile = block.closest("[data-saved-items-tile]");
     if (tile) return tile;
     var previous = block.previousElementSibling;
     if (previous && previous.getAttribute("data-saved-items-tile") === "true") return previous;
+    if (previous && previous.closest) {
+      var linked = previous.closest("[data-saved-items-tile]");
+      if (linked) return linked;
+    }
     return block.parentElement;
   }
 
@@ -233,7 +269,7 @@
 
   function productName(tile, config) {
     try {
-      var marked = ownMatch(tile, "[data-saved-items-name]", config);
+      var marked = descendantMatch(tile, "[data-saved-items-name]", config);
       if (marked) {
         var fromMarker = cleanName(
           marked.getAttribute("data-saved-items-name") || marked.textContent,
@@ -268,5 +304,6 @@
     classifySurface: classifySurface,
     productName: productName,
     ownMatch: ownMatch,
+    splitSelectors: splitSelectors,
   };
 })(typeof window !== "undefined" ? window : global);

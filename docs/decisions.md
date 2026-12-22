@@ -766,7 +766,8 @@ dropped at configuration read when they fail that syntax. Dawn defaults
 include `recommendations` and `featured-collection`. Among matching
 rules, the highest CSS specificity wins; equal specificity keeps the
 later rule. Specificity is scored only on selector branches that match
-the tile. An unmatched tile records `tile`. The save and
+the tile. Selector lists split only at top-level commas. An unmatched
+tile records `tile`. The save and
 merge routes accept those values. An omitted surface on the existing
 product-page path still records `pdp`. An unknown non-empty surface is
 refused rather than rewritten to `pdp`. A settings read failure on

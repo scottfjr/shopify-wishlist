@@ -101,14 +101,19 @@
     }
     if (identity.kind !== "ok") {
       if (generated) generated.parentNode.removeChild(generated);
-      if (existing) existing.setAttribute("data-surface", "quickview");
+      if (existing) {
+        existing.setAttribute("data-surface", "quickview");
+        existing.setAttribute("data-saved-items-quickview-bound", "");
+      }
       return false;
     }
     var name = cfgApi.productName(modal, config);
     if (existing) {
       if (generated) generated.parentNode.removeChild(generated);
       bindQuickViewBlock(existing, identity, config);
+      existing.setAttribute("data-saved-items-quickview-bound", "");
       if (name) existing.setAttribute("data-product-name", name);
+      else existing.removeAttribute("data-product-name");
       if (core && state) core.renderBlock(existing, state, storage);
       return false;
     }
@@ -116,6 +121,7 @@
       bindQuickViewBlock(generated, identity, config);
       generated.setAttribute("data-saved-items-quickview-control", "");
       if (name) generated.setAttribute("data-product-name", name);
+      else generated.removeAttribute("data-product-name");
       if (core && state) core.renderBlock(generated, state, storage);
       return false;
     }
