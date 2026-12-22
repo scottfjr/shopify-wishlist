@@ -140,8 +140,10 @@ function storefrontItem(
   };
 }
 
-function surfaceFrom(body: WriteBody): "pdp" | "saved-page" {
-  return body.surface === "saved-page" ? "saved-page" : "pdp";
+function surfaceFrom(body: WriteBody): "pdp" | "saved-page" | "bag" {
+  if (body.surface === "saved-page") return "saved-page";
+  if (body.surface === "bag") return "bag";
+  return "pdp";
 }
 
 export async function handleSaveRequest(
