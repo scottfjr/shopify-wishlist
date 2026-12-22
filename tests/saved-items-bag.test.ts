@@ -1617,7 +1617,11 @@ describe("bag moves", () => {
     });
     click(late, "#CartItem-1 [data-saved-items-cart-move]");
     await vi.waitFor(() =>
-      expect(fetches.some((call) => call.url.includes("cart.js"))).toBe(true),
+      expect(
+        late.document.querySelector(
+          "#CartItem-1 [data-saved-items-cart-status]",
+        )?.textContent,
+      ).toBe("Could not move this item to saved items. Please try again."),
     );
     expect(storedGuest(late)).toEqual([]);
     expect(fetches.every((call) => !call.url.includes("/save"))).toBe(true);
