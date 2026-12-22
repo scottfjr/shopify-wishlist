@@ -359,9 +359,13 @@ guests is product-ID lookup only; the guest list itself is not sent to
 the app (NFR-SEC-04). If a later store setup blocks tokenless access,
 a public Storefront token would be a Scott decision.
 
-Availability uses `availableForSale`, the same sellable test the
-product page uses. A Storefront `nodes` miss is "no longer available".
-A returned product with `availableForSale: false` is out of stock.
+Availability uses the saved variant's `availableForSale`, the same
+sellable test the product page uses for that variant. Sizes that are
+not sellable stay in the selector and are labelled out of stock. A
+Storefront `nodes` miss, or a saved variant that cannot be resolved,
+is "no longer available". A returned product whose saved variant is
+out of stock is out of stock, even when another size can still be
+sold. Language context keeps a regional code such as `PT_BR`.
 
 ## D-016 — Size change keeps saved date and price-when-saved
 

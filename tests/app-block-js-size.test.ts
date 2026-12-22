@@ -15,7 +15,7 @@ describe("app block JavaScript size", () => {
     const files = readdirSync(assets).filter((name) => name.endsWith(".js"));
     expect(files.length).toBeGreaterThan(0);
     for (const file of files) {
-      expect(statSync(join(assets, file)).size).toBeLessThanOrEqual(LIMIT);
+      expect(statSync(join(assets, file)).size).toBeLessThan(LIMIT);
     }
   });
 });
