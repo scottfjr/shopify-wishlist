@@ -1118,6 +1118,20 @@ describe("bag moves", () => {
       return {};
     });
     startSavedPage(window);
+    const refreshApi = (
+      window as unknown as {
+        SavedItemsPageBagRefresh: {
+          refresh: (page: unknown, added: unknown) => Promise<unknown>;
+        };
+      }
+    ).SavedItemsPageBagRefresh;
+    const originalRefresh = refreshApi.refresh.bind(refreshApi);
+    let firstRefresh: Promise<unknown> | undefined;
+    refreshApi.refresh = (page, added) => {
+      const pending = originalRefresh(page, added);
+      if (!firstRefresh) firstRefresh = pending;
+      return pending;
+    };
     await vi.waitFor(() =>
       expect(window.document.querySelectorAll("[data-saved-items-page-bag]")).toHaveLength(2),
     );
@@ -1128,11 +1142,8 @@ describe("bag moves", () => {
       expect(window.document.querySelector("#cart-icon-bubble")?.textContent).toBe("2"),
     );
     releaseFirst?.({});
-    await vi.waitFor(() =>
-      expect(fetches.filter((call) => call.url.includes("sections="))).toHaveLength(2),
-    );
-    await Promise.resolve();
-    await Promise.resolve();
+    expect(firstRefresh).toBeTruthy();
+    await firstRefresh;
     expect(window.document.querySelector("#cart-icon-bubble")?.textContent).toBe("2");
     expect(window.document.querySelector("#CartDrawer")?.textContent).toContain("count 2");
     expect(fetches.filter((call) => call.url.includes("cart/add.js"))).toHaveLength(2);
@@ -1167,8 +1178,15 @@ describe("bag moves", () => {
     };
     const window = prepareSavedPage(
       `${pageHtml({ signedIn: true, items: [item] })}
-       <cart-drawer>
+       <style>
+         cart-drawer.is-empty .drawer__header { display: none; }
+       </style>
+       <cart-drawer class="is-empty">
          <div id="CartDrawer-Overlay"></div>
+         <div class="drawer__inner-empty">Your bag is empty</div>
+         <div class="drawer__header">
+           <button type="button" class="drawer__close">Close</button>
+         </div>
          <div id="CartDrawer">empty drawer</div>
        </cart-drawer>
        <a id="cart-icon-bubble">0</a>`,
@@ -1181,12 +1199,20 @@ describe("bag moves", () => {
       }) => void;
       close: () => void;
       open: () => void;
+      classList: { contains: (name: string) => boolean };
     };
     const drawerRenders: Array<{ id?: number; key?: string }> = [];
     drawer.close = () => {
       window.document.querySelector("cart-drawer")?.setAttribute("data-closed", "1");
     };
-    drawer.open = () => {};
+    drawer.open = () => {
+      const host = window.document.querySelector("cart-drawer");
+      const focusRoot = host?.classList.contains("is-empty")
+        ? host.querySelector(".drawer__inner-empty")
+        : window.document.getElementById("CartDrawer");
+      focusRoot!.querySelectorAll("button");
+      host?.setAttribute("data-opened", "1");
+    };
     drawer.renderContents = (state) => {
       drawerRenders.push({ id: state.id, key: state.key });
       const next = new window.DOMParser()
@@ -1194,9 +1220,13 @@ describe("bag moves", () => {
         .querySelector("#CartDrawer");
       const host = window.document.querySelector("#CartDrawer");
       if (host && next) host.innerHTML = next.innerHTML;
-      window.document
-        .querySelector("#CartDrawer-Overlay")
-        ?.addEventListener("click", () => drawer.close());
+      window.document.querySelector(".drawer__inner-empty")?.remove();
+      setTimeout(() => {
+        window.document
+          .querySelector("#CartDrawer-Overlay")
+          ?.addEventListener("click", () => drawer.close());
+        drawer.open();
+      });
     };
     mockFetch(window, (call) => {
       if (call.url.includes("cart/add.js")) {
@@ -1205,7 +1235,7 @@ describe("bag moves", () => {
       if (call.url.includes("sections=")) {
         return {
           "cart-drawer":
-            '<div class="shopify-section"><div id="CartDrawer">drawer holds M</div></div>',
+            '<div class="shopify-section"><div id="CartDrawer"><button type="button">Qty</button>drawer holds M</div></div>',
           "cart-icon-bubble":
             '<div class="shopify-section"><a id="cart-icon-bubble">1</a></div>',
         };
@@ -1221,6 +1251,18 @@ describe("bag moves", () => {
       ),
     );
     expect(drawerRenders).toEqual([{ id: 111, key: "111:aaa" }]);
+    expect(
+      window.document.querySelector("cart-drawer")?.classList.contains("is-empty"),
+    ).toBe(false);
+    const header = window.document.querySelector(".drawer__header");
+    expect(header).toBeTruthy();
+    expect(window.getComputedStyle(header!).display).not.toBe("none");
+    await vi.waitFor(() =>
+      expect(
+        window.document.querySelector("cart-drawer")?.getAttribute("data-opened"),
+      ).toBe("1"),
+    );
+    expect(() => drawer.open()).not.toThrow();
     (window.document.querySelector("#CartDrawer-Overlay") as unknown as { click: () => void }).click();
     expect(window.document.querySelector("cart-drawer")?.getAttribute("data-closed")).toBe(
       "1",
@@ -1292,7 +1334,7 @@ describe("bag moves", () => {
     };
     const window = prepareSavedPage(
       `${pageHtml({ signedIn: true, items: [item] })}
-       <cart-drawer>
+       <cart-drawer class="is-empty">
          <div id="CartDrawer-Overlay"></div>
          <div id="CartDrawer">empty drawer</div>
        </cart-drawer>
@@ -1328,6 +1370,9 @@ describe("bag moves", () => {
         "drawer holds M",
       ),
     );
+    expect(
+      window.document.querySelector("cart-drawer")?.classList.contains("is-empty"),
+    ).toBe(false);
     (window.document.querySelector("#CartDrawer-Overlay") as unknown as { click: () => void }).click();
     expect(window.document.querySelector("cart-drawer")?.getAttribute("data-closed")).toBe(
       "1",
@@ -1502,6 +1547,82 @@ describe("bag moves", () => {
     await attempt(
       "[data-quantity-line-key], a[href*='/cart/change']",
       "/cart/change?id=111:aaa&id=222:bbb&quantity=0",
+    );
+  });
+
+  it("reads quantity and remove-link keys independently on one element", async () => {
+    const lines = [
+      {
+        key: "111:aaa",
+        variantId: 111,
+        productId: 11,
+        price: { amount: 20, currency: "GBP" },
+      },
+      {
+        key: "222:bbb",
+        variantId: 222,
+        productId: 22,
+        price: { amount: 15, currency: "GBP" },
+      },
+    ];
+    function dualHtml(href: string) {
+      return cartHtml({
+        signedIn: false,
+        keySelector: "[data-quantity-line-key], a[href*='/cart/change']",
+        lines,
+        containers: `
+          <div id="main-cart-items">
+            <table>
+              <tr class="cart-item" id="CartItem-1">
+                <td class="cart-item__quantity">
+                  <a data-quantity-line-key="111:aaa" href="${href}">Remove</a>
+                </td>
+              </tr>
+            </table>
+          </div>
+        `,
+      });
+    }
+
+    const conflict = loadCart(
+      dualHtml("/en/cart/change?id=222%3Abbb&quantity=0"),
+    );
+    mockFetch(conflict, () => {
+      throw new Error("cart should not be called");
+    });
+    expect(
+      conflict.document.querySelector("[data-saved-items-cart-move]"),
+    ).toBeNull();
+    expect(fetches).toHaveLength(0);
+
+    const agreed = loadCart(dualHtml("/en/cart/change?id=111%3Aaaa&quantity=0"));
+    expect(
+      agreed.document.querySelector("#CartItem-1 [data-saved-items-cart-move]"),
+    ).toBeTruthy();
+
+    const late = loadCart(dualHtml("/en/cart/change?id=111%3Aaaa&quantity=0"));
+    mockFetch(late, (call) => {
+      if (call.url.includes("cart.js")) {
+        late.document
+          .querySelector("#CartItem-1 a")
+          ?.setAttribute("href", "/en/cart/change?id=222%3Abbb&quantity=0");
+        return {
+          items: [
+            { key: "111:aaa", variant_id: 111, product_id: 11, final_price: 2000 },
+            { key: "222:bbb", variant_id: 222, product_id: 22, final_price: 1500 },
+          ],
+        };
+      }
+      throw new Error("unexpected " + call.url);
+    });
+    click(late, "#CartItem-1 [data-saved-items-cart-move]");
+    await vi.waitFor(() =>
+      expect(fetches.some((call) => call.url.includes("cart.js"))).toBe(true),
+    );
+    expect(storedGuest(late)).toEqual([]);
+    expect(fetches.every((call) => !call.url.includes("/save"))).toBe(true);
+    expect(fetches.every((call) => !call.url.includes("cart/change.js"))).toBe(
+      true,
     );
   });
 
