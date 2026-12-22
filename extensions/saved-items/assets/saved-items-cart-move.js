@@ -86,8 +86,7 @@
       var item = cart.items[i];
       if (
         !item ||
-        typeof item.key !== "string" ||
-        item.key === "" ||
+        !api.cartKey(item.key) ||
         !api.scalarId(item.variant_id) ||
         !api.scalarId(item.product_id)
       ) {
@@ -98,7 +97,7 @@
   }
 
   function cartHoldsKey(cart, key) {
-    if (!validCart(cart) || typeof key !== "string" || key === "") return null;
+    if (!validCart(cart) || !api.cartKey(key)) return null;
     for (var i = 0; i < cart.items.length; i += 1) {
       if (cart.items[i].key === key) return true;
     }

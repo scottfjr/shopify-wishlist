@@ -209,12 +209,19 @@
           var namedPresent = Boolean(
             payload && Object.prototype.hasOwnProperty.call(payload, "variant_id"),
           );
+          var productPresent = Boolean(
+            payload && Object.prototype.hasOwnProperty.call(payload, "product_id"),
+          );
           var id = idPresent ? api.scalarId(payload.id) : null;
           var namedId = namedPresent ? api.scalarId(payload.variant_id) : null;
+          var productId = productPresent ? api.scalarId(payload.product_id) : null;
+          var wantedProduct = api.scalarId(item.p);
           var consistent =
             Boolean(wanted) &&
+            Boolean(wantedProduct) &&
             (!idPresent || id === wanted) &&
             (!namedPresent || namedId === wanted) &&
+            (!productPresent || productId === wantedProduct) &&
             (id === wanted || namedId === wanted);
           if (result.status === 200 && result.answered && consistent) {
             setPageStatus(page, strings.moved);

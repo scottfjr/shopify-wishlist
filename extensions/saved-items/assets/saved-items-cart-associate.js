@@ -1,5 +1,6 @@
 (function (root) {
-  if (typeof document === "undefined") return;
+  var api = root.SavedItems;
+  if (!api || typeof document === "undefined") return;
 
   function readJson(selector) {
     var node = document.querySelector(selector);
@@ -13,8 +14,8 @@
 
   function keyFromNode(node, selector) {
     var attr = String(selector || "").match(/\[([^\]=\s]+)/);
-    if (attr) return String(node.getAttribute(attr[1]) || "");
-    return String(node.getAttribute("data-quantity-line-key") || "");
+    if (attr) return api.cartKey(node.getAttribute(attr[1])) || "";
+    return api.cartKey(node.getAttribute("data-quantity-line-key")) || "";
   }
 
   function uniqueKey(container, selector) {
@@ -48,8 +49,8 @@
     var lineCount = {};
     var byKey = {};
     for (var i = 0; i < lines.length; i += 1) {
-      if (!lines[i] || !lines[i].key) continue;
-      var lineKey = String(lines[i].key);
+      var lineKey = api.cartKey(lines[i] && lines[i].key);
+      if (!lineKey) continue;
       lineCount[lineKey] = (lineCount[lineKey] || 0) + 1;
       byKey[lineKey] = lines[i];
     }

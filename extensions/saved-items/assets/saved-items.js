@@ -47,6 +47,11 @@
     return null;
   }
 
+  function cartKey(value) {
+    if (typeof value !== "string" || !/\S/.test(value)) return null;
+    return value;
+  }
+
   function parsePrice(value) {
     if (!value || typeof value !== "object") return null;
     var amount =
@@ -232,6 +237,7 @@
     isSaved: isSaved,
     variantKey: variantKey,
     scalarId: scalarId,
+    cartKey: cartKey,
     confirmOrRevert: confirmOrRevert,
     shouldContactProxy: shouldContactProxy,
     postCatalog: postCatalog,
