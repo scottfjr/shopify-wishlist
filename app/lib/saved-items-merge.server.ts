@@ -2,16 +2,9 @@ import { SYSTEM_MAX } from "./settings.server";
 import { isShopifyResourceId } from "./saved-items-ids";
 import type { SavedItem, SavedItemPrice } from "./saved-items.server";
 
+import { isAllowedSurface } from "./saved-items-surfaces";
+
 const SOURCES = new Set(["storefront", "import"]);
-const SURFACES = new Set([
-  "pdp",
-  "plp",
-  "search",
-  "quickview",
-  "carousel",
-  "bag",
-  "saved-page",
-]);
 const PRICE_AMOUNT = /^\d+(\.\d+)?$/;
 const CURRENCY = /^[A-Z]{3}$/;
 
@@ -94,7 +87,10 @@ function identify(raw: unknown): { p: string | null; v: string | null } {
   return { p, v: resourceId(record.v) };
 }
 
-export function parseGuestMergeItem(raw: unknown): SavedItem | null {
+export function parseGuestMergeItem(
+  raw: unknown,
+  extraSurfaces: readonly string[] = [],
+): SavedItem | null {
   if (!raw || typeof raw !== "object") return null;
   const record = raw as Record<string, unknown>;
   const p = resourceId(record.p);
@@ -116,7 +112,7 @@ export function parseGuestMergeItem(raw: unknown): SavedItem | null {
   }
 
   if (typeof record.s !== "string" || !SOURCES.has(record.s)) return null;
-  if (typeof record.w !== "string" || !SURFACES.has(record.w)) return null;
+  if (!isAllowedSurface(record.w, extraSurfaces)) return null;
 
   if (!("pr" in record)) return null;
   const pr = parsePrice(record.pr);
@@ -214,14 +210,17 @@ export function computeMerge(
   };
 }
 
-export function partitionGuestItems(rawItems: unknown[]): {
+export function partitionGuestItems(
+  rawItems: unknown[],
+  extraSurfaces: readonly string[] = [],
+): {
   valid: SavedItem[];
   invalid: NotKeptEntry[];
 } {
   const valid: SavedItem[] = [];
   const invalid: NotKeptEntry[] = [];
   for (const raw of rawItems) {
-    const parsed = parseGuestMergeItem(raw);
+    const parsed = parseGuestMergeItem(raw, extraSurfaces);
     if (parsed) {
       valid.push(parsed);
     } else {

@@ -62,9 +62,14 @@
         "failed": {{ "save_item_failed" | t | json }},
         "merged": {{ "save_item_merged" | t | json }},
         "mergeNotKept": {{ "save_item_merge_not_kept" | t | json }},
-        "mergeInvalid": {{ "save_item_merge_invalid" | t | json }}
+        "mergeInvalid": {{ "save_item_merge_invalid" | t | json }},
+        "saveNamed": {{ "save_item_save_named" | t | json }},
+        "removeNamed": {{ "save_item_remove_named" | t | json }}
       }
     }
+  </script>
+  <script type="application/json" data-saved-items-config>
+    {{ settings_value | json }}
   </script>
 </div>
 

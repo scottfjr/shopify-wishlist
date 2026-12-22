@@ -53,3 +53,20 @@
 .saved-items-cart-move__status {
   margin: 0.35rem 0 0;
 }
+
+.saved-items-block--tile .saved-items-block__button {
+  padding: 0.35rem 0.5rem;
+}
+
+.saved-items-block--overlay {
+  position: absolute;
+  top: 0.5rem;
+  right: 0.5rem;
+  z-index: 1;
+}
+
+[data-saved-items-heart] {
+  display: inline-flex;
+  min-width: 2.25rem;
+  min-height: 2.25rem;
+}

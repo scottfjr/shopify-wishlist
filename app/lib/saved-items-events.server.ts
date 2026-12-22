@@ -5,7 +5,7 @@ export type SavedItemEvent = {
   productId: string;
   variantId: string | null;
   marketKey: string;
-  surface: "pdp" | "saved-page" | "bag";
+  surface: string;
   priceWhenSaved: { amount: string; currency: string } | null;
 };
 
