@@ -12,57 +12,89 @@
     }
   }
 
-  function keyFromHref(href) {
-    if (!href) return "";
+  function marker(kind, key) {
+    return { kind: kind, key: key || "" };
+  }
+
+  function hrefMarker(href) {
+    if (!href) return marker("absent");
     var parsed;
     try {
       parsed = new URL(href, "https://shop.example");
     } catch (error) {
-      return "";
+      return marker("absent");
     }
-    if (parsed.pathname.indexOf("/cart/change") < 0) return "";
-    return api.cartKey(parsed.searchParams.get("id")) || "";
+    if (parsed.pathname.indexOf("/cart/change") < 0) return marker("absent");
+    var values = parsed.searchParams.getAll("id");
+    var found = "";
+    for (var i = 0; i < values.length; i += 1) {
+      var key = api.cartKey(values[i]);
+      if (!key) return marker("conflict");
+      if (found && found !== key) return marker("conflict");
+      found = key;
+    }
+    return found ? marker("ok", found) : marker("absent");
   }
 
-  function keyFromNode(node, selector) {
-    var hrefKey = keyFromHref(node.getAttribute && node.getAttribute("href"));
-    if (hrefKey) return hrefKey;
+  function nodeMarker(node, selector) {
+    var href = node.getAttribute && node.getAttribute("href");
+    if (href) {
+      var fromHref = hrefMarker(href);
+      if (fromHref.kind !== "absent") return fromHref;
+    }
     var attr = String(selector || "").match(/\[([^[\]=\s*]+)/);
     if (attr && attr[1] !== "href") {
       var named = api.cartKey(node.getAttribute(attr[1]));
-      if (named) return named;
+      if (named) return marker("ok", named);
+      if (node.hasAttribute(attr[1])) return marker("conflict");
     }
-    return api.cartKey(node.getAttribute("data-quantity-line-key")) || "";
+    var lineKey = node.getAttribute("data-quantity-line-key");
+    if (lineKey != null) {
+      var namedKey = api.cartKey(lineKey);
+      return namedKey ? marker("ok", namedKey) : marker("conflict");
+    }
+    return marker("absent");
   }
 
-  function uniqueFrom(nodes, selector) {
+  function combineMarkers(nodes, selector) {
     var found = "";
     for (var i = 0; i < nodes.length; i += 1) {
-      var value = keyFromNode(nodes[i], selector);
-      if (!value) continue;
-      if (found && found !== value) return "";
-      found = value;
+      var value = nodeMarker(nodes[i], selector);
+      if (value.kind === "conflict") return marker("conflict");
+      if (value.kind !== "ok") continue;
+      if (found && found !== value.key) return marker("conflict");
+      found = value.key;
     }
-    return found;
+    return found ? marker("ok", found) : marker("absent");
+  }
+
+  function markersIn(container, selector) {
+    try {
+      return combineMarkers(container.querySelectorAll(selector), selector);
+    } catch (error) {
+      return marker("conflict");
+    }
   }
 
   function uniqueKey(container, selector) {
-    var nodes;
-    try {
-      nodes = container.querySelectorAll(selector);
-    } catch (error) {
+    var configured = markersIn(container, selector);
+    var attrs = markersIn(container, "[data-quantity-line-key]");
+    var links = markersIn(container, 'a[href*="/cart/change"]');
+    if (
+      configured.kind === "conflict" ||
+      attrs.kind === "conflict" ||
+      links.kind === "conflict"
+    ) {
       return "";
     }
-    var found = uniqueFrom(nodes, selector);
-    if (found) return found;
-    try {
-      return uniqueFrom(
-        container.querySelectorAll('a[href*="/cart/change"]'),
-        'a[href*="/cart/change"]',
-      );
-    } catch (error) {
-      return "";
+    var found = "";
+    var parts = [configured, attrs, links];
+    for (var i = 0; i < parts.length; i += 1) {
+      if (parts[i].kind !== "ok") continue;
+      if (found && found !== parts[i].key) return "";
+      found = parts[i].key;
     }
+    return found;
   }
 
   function associate(block, lines) {
