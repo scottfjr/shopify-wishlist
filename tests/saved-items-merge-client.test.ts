@@ -282,6 +282,88 @@ describe("merge confirmation and in-flight saves", () => {
     ).toBe("false");
   });
 
+  it("does not apply a count-matched malformed 200 that would change the heart", async () => {
+    const window = new Window({ url: "https://shop.example/products/demo" });
+    const document = window.document;
+    document.body.innerHTML = pageHtml({ signedIn: true });
+    (globalThis as unknown as { window: Window }).window = window;
+    (globalThis as unknown as { document: typeof document }).document = document;
+    const original = JSON.stringify([guestItem("111", "222")]);
+    window.localStorage.setItem("saved_items_640264ab53e5", original);
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ items: [{ p: "111" }], count: 1, notKept: [] }),
+    }));
+    (window as unknown as { fetch: typeof fetchMock }).fetch = fetchMock;
+    (globalThis as unknown as { fetch: typeof fetchMock }).fetch = fetchMock;
+    delete require.cache[require.resolve("../extensions/saved-items/assets/saved-items.js")];
+    require("../extensions/saved-items/assets/saved-items.js");
+    window.eval(
+      readFileSync(join(root, "extensions/saved-items/assets/saved-items-ui.js"), "utf8"),
+    );
+    window.eval(
+      readFileSync(join(root, "extensions/saved-items/assets/saved-items-merge.js"), "utf8"),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(window.localStorage.getItem("saved_items_640264ab53e5")).toBe(original);
+    expect(
+      document.querySelector("[data-saved-items-toggle]")?.getAttribute("aria-pressed"),
+    ).toBe("false");
+    const state = JSON.parse(
+      document.querySelector("[data-saved-items-state]")?.textContent || "{}",
+    );
+    expect(state.items).toEqual([]);
+    expect(state.count).toBe(0);
+  });
+
+  it("does not apply a 200 whose kept or not-kept entries have the wrong field types", async () => {
+    const cases = [
+      {
+        items: [{ p: "111", v: "222", t: [], pr: null }],
+        count: 1,
+        notKept: [],
+      },
+      {
+        items: [{ p: "111", v: "222", t: "2026-12-22T12:00:00.000Z", pr: false }],
+        count: 1,
+        notKept: [],
+      },
+      {
+        items: [{ p: "111", v: "222", t: "2026-12-22T12:00:00.000Z", pr: null }],
+        count: 1,
+        notKept: [null],
+      },
+    ];
+    for (const body of cases) {
+      const window = new Window({ url: "https://shop.example/products/demo" });
+      const document = window.document;
+      document.body.innerHTML = pageHtml({ signedIn: true });
+      (globalThis as unknown as { window: Window }).window = window;
+      (globalThis as unknown as { document: typeof document }).document = document;
+      const original = JSON.stringify([guestItem("111", "222")]);
+      window.localStorage.setItem("saved_items_640264ab53e5", original);
+      const fetchMock = vi.fn(async () => ({
+        ok: true,
+        json: async () => body,
+      }));
+      (window as unknown as { fetch: typeof fetchMock }).fetch = fetchMock;
+      (globalThis as unknown as { fetch: typeof fetchMock }).fetch = fetchMock;
+      delete require.cache[require.resolve("../extensions/saved-items/assets/saved-items.js")];
+      require("../extensions/saved-items/assets/saved-items.js");
+      window.eval(
+        readFileSync(join(root, "extensions/saved-items/assets/saved-items-ui.js"), "utf8"),
+      );
+      window.eval(
+        readFileSync(join(root, "extensions/saved-items/assets/saved-items-merge.js"), "utf8"),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(window.localStorage.getItem("saved_items_640264ab53e5")).toBe(original);
+      expect(
+        document.querySelector("[data-saved-items-toggle]")?.getAttribute("aria-pressed"),
+      ).toBe("false");
+    }
+  });
+
   it("keeps a save added while the merge response is pending", async () => {
     const window = new Window({ url: "https://shop.example/products/demo" });
     const document = window.document;
@@ -326,6 +408,108 @@ describe("merge confirmation and in-flight saves", () => {
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(JSON.parse(window.localStorage.getItem("saved_items_640264ab53e5") || "[]")).toEqual([
       guestItem("333", "444"),
+    ]);
+  });
+
+  it("does not clear a save that landed between the payload read and the snapshot read", async () => {
+    const window = new Window({ url: "https://shop.example/products/demo" });
+    const document = window.document;
+    document.body.innerHTML = pageHtml({ signedIn: true });
+    (globalThis as unknown as { window: Window }).window = window;
+    (globalThis as unknown as { document: typeof document }).document = document;
+    window.localStorage.setItem(
+      "saved_items_640264ab53e5",
+      JSON.stringify([guestItem("111", "222")]),
+    );
+    const storage = window.localStorage;
+    const originalGet = storage.getItem.bind(storage);
+    let reads = 0;
+    Object.defineProperty(storage, "getItem", {
+      configurable: true,
+      value: (key: string) => {
+        const value = originalGet(key);
+        if (key === "saved_items_640264ab53e5") {
+          reads += 1;
+          if (reads === 1) {
+            storage.setItem(
+              "saved_items_640264ab53e5",
+              JSON.stringify([guestItem("111", "222"), guestItem("333", "444")]),
+            );
+          }
+        }
+        return value;
+      },
+    });
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        items: [{ p: "111", v: "222", t: "2026-12-22T12:00:00.000Z", pr: null }],
+        count: 1,
+        notKept: [],
+      }),
+    }));
+    (window as unknown as { fetch: typeof fetchMock }).fetch = fetchMock;
+    (globalThis as unknown as { fetch: typeof fetchMock }).fetch = fetchMock;
+    delete require.cache[require.resolve("../extensions/saved-items/assets/saved-items.js")];
+    require("../extensions/saved-items/assets/saved-items.js");
+    window.eval(
+      readFileSync(join(root, "extensions/saved-items/assets/saved-items-ui.js"), "utf8"),
+    );
+    window.eval(
+      readFileSync(join(root, "extensions/saved-items/assets/saved-items-merge.js"), "utf8"),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(JSON.parse(originalGet("saved_items_640264ab53e5") || "[]")).toEqual([
+      guestItem("333", "444"),
+    ]);
+  });
+
+  it("keeps an entry whose price was corrected while the merge was pending", async () => {
+    const window = new Window({ url: "https://shop.example/products/demo" });
+    const document = window.document;
+    document.body.innerHTML = pageHtml({ signedIn: true });
+    (globalThis as unknown as { window: Window }).window = window;
+    (globalThis as unknown as { document: typeof document }).document = document;
+    const submitted = { ...guestItem("111", "222"), pr: "" };
+    window.localStorage.setItem(
+      "saved_items_640264ab53e5",
+      JSON.stringify([submitted]),
+    );
+    let release: (value: unknown) => void = () => undefined;
+    const pending = new Promise((resolve) => {
+      release = resolve;
+    });
+    const fetchMock = vi.fn(async () => {
+      await pending;
+      return {
+        ok: true,
+        json: async () => ({
+          items: [],
+          count: 0,
+          notKept: [{ p: "111", v: "222", reason: "invalid" }],
+        }),
+      };
+    });
+    (window as unknown as { fetch: typeof fetchMock }).fetch = fetchMock;
+    (globalThis as unknown as { fetch: typeof fetchMock }).fetch = fetchMock;
+    delete require.cache[require.resolve("../extensions/saved-items/assets/saved-items.js")];
+    require("../extensions/saved-items/assets/saved-items.js");
+    window.eval(
+      readFileSync(join(root, "extensions/saved-items/assets/saved-items-ui.js"), "utf8"),
+    );
+    window.eval(
+      readFileSync(join(root, "extensions/saved-items/assets/saved-items-merge.js"), "utf8"),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const corrected = guestItem("111", "222");
+    window.localStorage.setItem(
+      "saved_items_640264ab53e5",
+      JSON.stringify([corrected]),
+    );
+    release(null);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(JSON.parse(window.localStorage.getItem("saved_items_640264ab53e5") || "[]")).toEqual([
+      corrected,
     ]);
   });
 

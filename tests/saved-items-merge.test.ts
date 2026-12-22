@@ -199,15 +199,23 @@ describe("merge payload validation", () => {
     ).toMatchObject({ t: "2026-12-21T12:00:00.000Z" });
     expect(parseGuestMergeItem({ ...valid, pr: "" })).toBeNull();
     expect(parseGuestMergeItem({ ...valid, pr: null })).toMatchObject({ pr: null });
+    expect(parseGuestMergeItem({ ...valid, i: "" })).toBeNull();
+    expect(parseGuestMergeItem({ ...valid, i: null })).toMatchObject({ i: null });
 
     const partitioned = partitionGuestItems([
       valid,
       { ...valid, p: 1e21 },
       { ...valid, p: "333", t: "2026-02-30T12:00:00Z" },
       { ...valid, p: "444", pr: "" },
+      { ...valid, p: "555", i: "" },
     ]);
     expect(partitioned.valid).toHaveLength(1);
-    expect(partitioned.invalid).toHaveLength(3);
+    expect(partitioned.invalid).toHaveLength(4);
+    expect(partitioned.invalid).toContainEqual({
+      p: "555",
+      v: "222",
+      reason: "invalid",
+    });
   });
 });
 

@@ -667,7 +667,9 @@ An omitted `pr` is also invalid. `pr: null` is the only accepted empty
 price. Numeric product and variant IDs are accepted only when they are
 safe integers whose decimal representation is a Shopify resource ID.
 Timestamps must be real ISO-8601 instants, including a valid offset;
-calendar rollover values such as 30 February are refused.
+calendar rollover values such as 30 February are refused. A supplied
+import timestamp `i` uses the same rule: an explicit empty string is
+invalid and is not rewritten to null.
 
 A merge write is confirmed only when a read-back of the customer field
 matches the value just written. An empty mutation payload with no
@@ -690,13 +692,16 @@ no header-count control in this piece; `state.count` is updated from
 the merge response. Brief #7 owns tile and header chrome.
 
 Clear-on-success removes the submitted snapshot from the current
-market's `localStorage` key, including not-kept entries. If the stored
-list changed while the request was in flight, only the submitted
-entries are removed and anything added afterwards stays for a later
-merge. A 200 whose `count` does not match `items`, or whose entries are
-the wrong shape, confirms nothing: the client applies no state and
-deletes nothing. Other markets' keys are not read for merge, not sent,
-and not cleared.
+market's `localStorage` key, including not-kept entries. The raw string
+and the parsed list come from one read, so the snapshot cleared against
+is the snapshot that was sent. If the stored list changed while the
+request was in flight, only unchanged submitted entries are removed.
+Comparison uses the complete entry without coercing fields, so a
+correction to any field stays for a later merge. A 200 whose `count`
+does not match `items`, whose kept entries lack the `{ p, v, t, pr }`
+shape, or whose not-kept entries lack a reason and nullable IDs,
+confirms nothing: the client applies no state and deletes nothing.
+Other markets' keys are not read for merge, not sent, and not cleared.
 
 Exact timestamp ties keep the account entry, as Brief #6 recorded.
 

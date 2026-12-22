@@ -110,7 +110,7 @@ export function parseGuestMergeItem(raw: unknown): SavedItem | null {
   if (!t) return null;
 
   let i: string | null = null;
-  if (record.i != null && record.i !== "") {
+  if (record.i != null) {
     i = parseInstant(record.i);
     if (!i) return null;
   }

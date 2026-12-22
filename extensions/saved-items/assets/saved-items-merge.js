@@ -21,16 +21,18 @@
 
   function guestPayload(marketKey, storage) {
     var raw = storage.getItem(api.storageKey(marketKey));
-    if (raw == null || raw === "") return { empty: true, items: [] };
+    if (raw == null || raw === "") return { empty: true, items: [], raw: raw };
     var parsed;
     try {
       parsed = JSON.parse(raw);
     } catch (error) {
-      return { empty: false, unreadable: true, items: [] };
+      return { empty: false, unreadable: true, items: [], raw: raw };
     }
-    if (!Array.isArray(parsed)) return { empty: false, unreadable: true, items: [] };
-    if (!parsed.length) return { empty: true, items: [] };
-    return { empty: false, items: parsed };
+    if (!Array.isArray(parsed)) {
+      return { empty: false, unreadable: true, items: [], raw: raw };
+    }
+    if (!parsed.length) return { empty: true, items: [], raw: raw };
+    return { empty: false, items: parsed, raw: raw };
   }
 
   function productList(entries) {
@@ -84,11 +86,7 @@
   }
 
   function itemToken(item) {
-    return JSON.stringify({
-      p: item && item.p != null ? String(item.p) : null,
-      v: item && item.v != null && item.v !== "" ? String(item.v) : null,
-      t: item && item.t != null ? String(item.t) : null,
-    });
+    return JSON.stringify(item);
   }
 
   function clearSubmitted(marketKey, storage, submittedRaw, submittedItems) {
@@ -130,12 +128,29 @@
     }
   }
 
+  function resourceId(value) {
+    return typeof value === "string" && /^[0-9]+$/.test(value);
+  }
+
+  function confirmedPrice(value) {
+    if (value === null) return true;
+    if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+    return typeof value.amount === "string" && typeof value.currency === "string";
+  }
+
   function confirmedItem(item) {
-    if (!item || typeof item !== "object") return false;
-    if (typeof item.p !== "string" || !/^[0-9]+$/.test(item.p)) return false;
-    if (item.v != null && (typeof item.v !== "string" || !/^[0-9]+$/.test(item.v))) {
-      return false;
-    }
+    if (!item || typeof item !== "object" || Array.isArray(item)) return false;
+    if (!resourceId(item.p)) return false;
+    if (item.v !== null && !resourceId(item.v)) return false;
+    if (typeof item.t !== "string" || item.t === "") return false;
+    return confirmedPrice(item.pr);
+  }
+
+  function confirmedNotKept(entry) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return false;
+    if (entry.reason !== "invalid" && entry.reason !== "limit") return false;
+    if (entry.p !== null && !resourceId(entry.p)) return false;
+    if (entry.v !== null && !resourceId(entry.v)) return false;
     return true;
   }
 
@@ -148,6 +163,9 @@
     }
     for (var i = 0; i < result.items.length; i += 1) {
       if (!confirmedItem(result.items[i])) return false;
+    }
+    for (var j = 0; j < result.notKept.length; j += 1) {
+      if (!confirmedNotKept(result.notKept[j])) return false;
     }
     return true;
   }
@@ -162,7 +180,7 @@
     var guest = guestPayload(state.marketKey, storage);
     if (guest.empty || guest.unreadable) return;
     started = true;
-    var submittedRaw = storage.getItem(api.storageKey(state.marketKey));
+    var submittedRaw = guest.raw;
     var submittedItems = guest.items;
 
     var base = state.proxyPath || "/apps/saved-items";
