@@ -207,36 +207,41 @@ describe("expiry boundary, incomplete reads, preview and retries", () => {
       settings: { retentionDays: 30, expiryEnabled: true },
       lists: [],
     });
-    expect(consumeExpiryPreview("shop.myshopify.com", "42", "settings")).toBe(
-      false,
-    );
-    await dryRunExpiry(admin, {
+    expect(
+      consumeExpiryPreview("missing", "shop.myshopify.com", "42", "settings"),
+    ).toBe(false);
+    const first = await dryRunExpiry(admin, {
       shop: "shop.myshopify.com",
       actor: "42",
       nowMs: NOW,
       download: async () => "",
     });
-    expect(consumeExpiryPreview("shop.myshopify.com", "42", "changed")).toBe(
-      false,
-    );
-    await dryRunExpiry(admin, {
+    expect(
+      consumeExpiryPreview(
+        first.previewId!,
+        "shop.myshopify.com",
+        "42",
+        "changed",
+      ),
+    ).toBe(false);
+    const second = await dryRunExpiry(admin, {
       shop: "shop.myshopify.com",
       actor: "42",
       nowMs: NOW,
       download: async () => "",
     });
-    expect(consumeExpiryPreview("shop.myshopify.com", "99", "settings")).toBe(
-      false,
-    );
-    await dryRunExpiry(admin, {
+    expect(
+      consumeExpiryPreview(second.previewId!, "shop.myshopify.com", "99", "settings"),
+    ).toBe(false);
+    const third = await dryRunExpiry(admin, {
       shop: "shop.myshopify.com",
       actor: "42",
       nowMs: NOW,
       download: async () => "",
     });
-    expect(consumeExpiryPreview("shop.myshopify.com", "42", "settings")).toBe(
-      true,
-    );
+    expect(
+      consumeExpiryPreview(third.previewId!, "shop.myshopify.com", "42", "settings"),
+    ).toBe(true);
   });
 
   it("backs off on the first settings read before starting bulk work", async () => {

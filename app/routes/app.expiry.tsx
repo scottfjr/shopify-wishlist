@@ -6,12 +6,7 @@ import type {
 import { Form, useActionData, useLoaderData } from "react-router";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import { authenticate } from "../shopify.server";
-import {
-  consumeExpiryPreview,
-  dryRunExpiry,
-  runExpiry,
-} from "../lib/expiry.server";
-import { readStoredSettings } from "../lib/settings.server";
+import { dryRunExpiry, runExpiry } from "../lib/expiry.server";
 import { staffIdentity } from "../lib/staff.server";
 import { logError } from "../lib/log.server";
 
@@ -41,22 +36,23 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       return { ok: true as const, preview };
     }
     if (intent === "run") {
-      const stored = await readStoredSettings(admin);
-      if (!consumeExpiryPreview(session.shop, actor, stored.compareDigest)) {
-        return {
-          ok: false as const,
-          error: "Run expiry now and confirm the preview before starting a run.",
-        };
-      }
       const result = await runExpiry({
         shop: session.shop,
         admin,
         actor,
+        previewId: String(form.get("previewId") ?? ""),
+        requirePreview: true,
       });
       if ("alreadyRunning" in result) {
         return {
           ok: false as const,
           error: "An expiry run is already in progress.",
+        };
+      }
+      if ("previewMismatch" in result) {
+        return {
+          ok: false as const,
+          error: "Run expiry now and confirm the preview before starting a run.",
         };
       }
       if ("incomplete" in result) {
@@ -122,6 +118,7 @@ export default function ExpiryPage() {
           </s-paragraph>
           <Form method="post">
             <input type="hidden" name="intent" value="run" />
+            <input type="hidden" name="previewId" value={preview.previewId ?? ""} />
             <s-button type="submit">Confirm run</s-button>
           </Form>
           <Form method="get">

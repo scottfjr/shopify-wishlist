@@ -329,6 +329,8 @@ type PendingChange = {
   market: string | null;
   oldValue: unknown;
   newValue: unknown;
+  oldPresent?: boolean;
+  newPresent?: boolean;
 };
 
 function collectChanges(
@@ -349,24 +351,51 @@ function collectChanges(
     }
   }
 
+  const rawMarketsValue = parsed.raw.markets;
   const rawMarkets =
-    parsed.raw.markets &&
-    typeof parsed.raw.markets === "object" &&
-    !Array.isArray(parsed.raw.markets)
-      ? (parsed.raw.markets as Record<string, unknown>)
-      : {};
+    rawMarketsValue &&
+    typeof rawMarketsValue === "object" &&
+    !Array.isArray(rawMarketsValue)
+      ? (rawMarketsValue as Record<string, unknown>)
+      : null;
+  if ("markets" in parsed.raw && rawMarketsValue !== undefined && !rawMarkets) {
+    changes.push({
+      setting: "markets",
+      market: null,
+      oldValue: rawMarketsValue,
+      newValue: Object.keys(next.markets).length ? next.markets : null,
+      oldPresent: true,
+      newPresent: Object.keys(next.markets).length > 0,
+    });
+  }
   const marketKeys = new Set([
-    ...Object.keys(rawMarkets),
+    ...Object.keys(rawMarkets ?? {}),
     ...Object.keys(parsed.markets),
     ...Object.keys(next.markets),
   ]);
   for (const marketKey of marketKeys) {
-    const rawEntry =
-      rawMarkets[marketKey] &&
-      typeof rawMarkets[marketKey] === "object" &&
-      !Array.isArray(rawMarkets[marketKey])
-        ? (rawMarkets[marketKey] as Record<string, unknown>)
-        : {};
+    const storedEntry = rawMarkets ? rawMarkets[marketKey] : undefined;
+    const entryPresent = Boolean(rawMarkets && marketKey in rawMarkets);
+    const entryIsObject = Boolean(
+      storedEntry &&
+        typeof storedEntry === "object" &&
+        !Array.isArray(storedEntry),
+    );
+    if (entryPresent && !entryIsObject) {
+      const nextEntry = next.markets[marketKey];
+      changes.push({
+        setting: "markets",
+        market: marketKey,
+        oldValue: storedEntry ?? null,
+        newValue: nextEntry ?? null,
+        oldPresent: true,
+        newPresent: nextEntry !== undefined,
+      });
+      continue;
+    }
+    const rawEntry = entryIsObject
+      ? (storedEntry as Record<string, unknown>)
+      : {};
     const after = next.markets[marketKey] ?? {};
     for (const field of [
       "enabled",
@@ -374,14 +403,18 @@ function collectChanges(
       "retentionDays",
       "expiryEnabled",
     ] as const) {
-      const oldValue = field in rawEntry ? rawEntry[field] : null;
-      const newValue = after[field] ?? null;
-      if (!sameValue(oldValue, newValue)) {
+      const oldPresent = field in rawEntry;
+      const newPresent = field in after;
+      const oldValue = oldPresent ? rawEntry[field] : null;
+      const newValue = newPresent ? after[field] : null;
+      if (oldPresent !== newPresent || !sameValue(oldValue, newValue)) {
         changes.push({
           setting: field,
           market: marketKey,
           oldValue,
           newValue,
+          oldPresent,
+          newPresent,
         });
       }
     }
@@ -478,6 +511,8 @@ export async function saveSettings(input: {
         market: change.market,
         oldValue: change.oldValue,
         newValue: change.newValue,
+        oldPresent: change.oldPresent,
+        newPresent: change.newPresent,
         status: "recorded",
       },
     });
@@ -504,6 +539,8 @@ export async function saveSettings(input: {
           market: change.market,
           oldValue: change.oldValue,
           newValue: change.newValue,
+          oldPresent: change.oldPresent,
+          newPresent: change.newPresent,
           status: "not_applied",
         },
       });

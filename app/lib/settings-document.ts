@@ -178,19 +178,25 @@ function parseComplexSelector(selector: string): boolean {
   if (!selector) return false;
   let i = 0;
   let needCompound = true;
+  let sawSpace = false;
   while (i < selector.length) {
+    const before = i;
     while (selector[i] === " ") i += 1;
+    if (i > before) sawSpace = true;
     if (i >= selector.length) break;
     if (selector[i] === ">" || selector[i] === "+" || selector[i] === "~") {
       if (needCompound) return false;
       i += 1;
       needCompound = true;
+      sawSpace = false;
       continue;
     }
+    if (!needCompound && !sawSpace) return false;
     const next = parseCompoundSelector(selector, i);
     if (next == null) return false;
     i = next;
     needCompound = false;
+    sawSpace = false;
   }
   return !needCompound;
 }
@@ -285,10 +291,50 @@ function parsePseudoSelector(selector: string, start: number): number | null {
   if (depth !== 0) return null;
   const inner = selector.slice(innerStart, i - 1).trim();
   if (!inner) return null;
-  if (name[0] === "not" || name[0] === "is" || name[0] === "where") {
+  const pseudo = name[0].toLowerCase();
+  if (pseudo === "not" || pseudo === "is" || pseudo === "where") {
     return isValidSelector(inner) ? i : null;
   }
-  return i;
+  if (pseudo === "has") {
+    return parseRelativeSelectorList(inner) ? i : null;
+  }
+  if (
+    pseudo === "nth-child" ||
+    pseudo === "nth-last-child" ||
+    pseudo === "nth-of-type" ||
+    pseudo === "nth-last-of-type"
+  ) {
+    return parseNthArgument(inner, pseudo.startsWith("nth-of") || pseudo.startsWith("nth-last-of") ? false : true)
+      ? i
+      : null;
+  }
+  if (pseudo === "lang" || pseudo === "dir") {
+    return /^[A-Za-z0-9-]+$/.test(inner) ? i : null;
+  }
+  return null;
+}
+
+function parseNthArgument(inner: string, allowOf: boolean): boolean {
+  const ofSplit = inner.split(/\s+of\s+/i);
+  if (ofSplit.length > 2) return false;
+  if (ofSplit.length === 2 && !allowOf) return false;
+  const nth = ofSplit[0]!.trim().toLowerCase().replace(/\s+/g, "");
+  if (!/^(odd|even|[+-]?\d*n([+-]\d+)?|[+-]?\d+)$/.test(nth)) return false;
+  if (ofSplit.length === 2) return isValidSelector(ofSplit[1]!);
+  return true;
+}
+
+function parseRelativeSelectorList(selector: string): boolean {
+  const parts = splitSelectorList(selector);
+  return (
+    parts.length > 0 &&
+    parts.every((part) => {
+      const text = part.trim();
+      if (!text) return false;
+      const relative = /^[>+~]/.test(text) ? text.slice(1).trim() : text;
+      return parseComplexSelector(relative);
+    })
+  );
 }
 
 function splitSelectorList(selector: string): string[] {

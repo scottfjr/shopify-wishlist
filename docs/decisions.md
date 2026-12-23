@@ -1008,3 +1008,17 @@ definition; structured old/new values live in `details`. The expiry
 single-run lock is in process, keyed by shop. A durable lock waits on
 the hosting decision (OQ-1).
 
+## D-047 — Expiry confirmation, presence logging, and per-list retries
+
+Date: 23 Dec 2026
+Status: implemented for Brief #8 fix round 2
+
+An admin expiry confirmation carries a single-use preview ID. The run
+takes one cost-aware settings snapshot under the shop lock, checks that
+preview's shop, actor and digest against that snapshot, and plans from
+the same snapshot. A mismatch is refused before bulk work. Change-log
+details record `oldPresent` and `newPresent` so removing a stored null
+override is distinct from an absent field. A batch `STALE_OBJECT` is
+charged only to the `elementIndex` values the mutation names. A present
+non-object market entry is damage in the resolver and in Liquid.
+

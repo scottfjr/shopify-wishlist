@@ -10,9 +10,14 @@
       assign unavailable_items = "show"
     endif
   endif
+  assign markets_json = settings_value.markets | json
+  assign market_token = '"' | append: market_key | append: '":'
   assign market_entry = settings_value.markets[market_key]
   assign market_json = market_entry | json
-  if market_json contains '"unavailableItems":'
+  assign market_prefix = market_json | slice: 0, 1
+  if market_key != blank and markets_json contains market_token and market_prefix != "{"
+    assign unavailable_items = "show"
+  elsif market_json contains '"unavailableItems":'
     if market_entry.unavailableItems == "hide"
       assign unavailable_items = "hide"
     else
@@ -20,10 +25,14 @@
     endif
   endif
   assign market_enabled = true
-  if market_key != blank and market_json contains '"enabled":'
-    unless market_entry.enabled == true
+  if market_key != blank and markets_json contains market_token
+    if market_prefix != "{"
       assign market_enabled = false
-    endunless
+    elsif market_json contains '"enabled":'
+      unless market_entry.enabled == true
+        assign market_enabled = false
+      endunless
+    endif
   endif
   assign empty_link = block.settings.empty_link
   if empty_link == blank

@@ -1,13 +1,20 @@
 {%- liquid
   assign market_key = localization.market.metafields["$app"].saved_items_key.value
   assign settings_value = shop.metafields["$app"].settings.value
+  assign markets_json = settings_value.markets | json
+  assign market_token = '"' | append: market_key | append: '":'
   assign market_entry = settings_value.markets[market_key]
   assign market_json = market_entry | json
   assign market_enabled = true
-  if market_key != blank and market_json contains '"enabled":'
-    unless market_entry.enabled == true
+  if market_key != blank and markets_json contains market_token
+    assign market_prefix = market_json | slice: 0, 1
+    if market_prefix != "{"
       assign market_enabled = false
-    endunless
+    elsif market_json contains '"enabled":'
+      unless market_entry.enabled == true
+        assign market_enabled = false
+      endunless
+    endif
   endif
   assign line_selector = block.settings.line_selector | default: "#main-cart-items .cart-item"
   assign line_key_selector = block.settings.line_key_selector | default: "[data-quantity-line-key], a[href*='/cart/change']"

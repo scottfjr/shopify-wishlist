@@ -328,6 +328,57 @@ describe("Liquid state block", () => {
     }
   });
 
+  it("treats a present non-object market entry as off", async () => {
+    const engine = createEngine();
+    const context = {
+      ...storefrontContext("acb9f40e6001"),
+      shop: {
+        metafields: {
+          $app: {
+            settings: {
+              value: {
+                unavailableItems: "hide",
+                markets: { acb9f40e6001: null },
+              },
+            },
+          },
+        },
+      },
+      block: { settings: {} },
+    };
+    const embed = await engine.parseAndRender(
+      stripSchema(
+        readFileSync(
+          join(root, "extensions/saved-items/blocks/saved-items-embed.liquid"),
+          "utf8",
+        ),
+      ),
+      context,
+    );
+    const pdp = await engine.parseAndRender(
+      stripSchema(
+        readFileSync(
+          join(root, "extensions/saved-items/blocks/save-item.liquid"),
+          "utf8",
+        ),
+      ),
+      context,
+    );
+    const page = await engine.parseAndRender(
+      stripSchema(
+        readFileSync(
+          join(root, "extensions/saved-items/blocks/saved-items-page.liquid"),
+          "utf8",
+        ),
+      ),
+      context,
+    );
+    expect(readState(embed).marketEnabled).toBe(false);
+    expect(pdp).not.toContain("data-saved-items-toggle");
+    expect(page).toContain('data-unavailable-items="show"');
+    expect(page).toContain("data-saved-items-market-off");
+  });
+
   it.each([51, 250, 500])(
     "renders all %s IDs past Liquid's 50-iteration limit, including the last",
     async (count) => {

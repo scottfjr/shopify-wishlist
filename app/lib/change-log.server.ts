@@ -8,6 +8,8 @@ export type ChangeLogDetails = {
   market?: string | null;
   oldValue: unknown;
   newValue: unknown;
+  oldPresent?: boolean;
+  newPresent?: boolean;
   status: "recorded" | "not_applied" | "expiry_run" | "expiry_incomplete";
   report?: {
     customersScanned: number;
