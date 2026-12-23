@@ -7,9 +7,10 @@ embedded = true
 
 [access_scopes]
 # Confirmed against shopify.dev access-scope docs on 21 Dec 2026.
-# See docs/decisions.md D-002 and D-006. write_customers covers customer
-# metafield reads and writes for the storage layer.
-scopes = "write_app_proxy,read_markets,read_market_metafields,write_market_metafields,write_metaobjects,write_metaobject_definitions,write_customers"
+# See docs/decisions.md D-002, D-006 and D-043. write_customers covers
+# point reads and writes of customer metafields. Bulk customer reads
+# declare read_customers.
+scopes = "write_app_proxy,read_markets,read_market_metafields,write_market_metafields,write_metaobjects,write_metaobject_definitions,read_customers,write_customers"
 
 # Storefront /apps/saved-items/* is proxied to this app at /apps/saved-items/*.
 # url is absolute so a linked file keeps a full proxy target. config link

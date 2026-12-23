@@ -102,6 +102,11 @@ writes local credentials into `.env`.
 After the app is installed:
 
 1. Open the embedded admin home and click **Sync markets**.
+   Settings, the change log, and expiry live on the app's Settings,
+   Change log, and Expiry pages. After adding `read_customers`, accept
+   the permissions update on the development store. Enable bulk
+   queries in the Dev Dashboard: Apps → the app → Settings → Access
+   requests → Bulk queries → Enable bulk queries.
 2. In the theme editor, add the **Save item** app block to the
    product template and switch on the **Saved items embed**.
    Create a storefront page for saved items and add the
@@ -160,6 +165,11 @@ Use a dedicated test customer whose market list is empty, or holds only
 this test's own product IDs, and a saved-items limit of at least 2. The
 load test aborts before writing if the list holds any other product. It
 removes only its own test product IDs afterwards.
+
+The scheduler expiry route is `POST /scheduler/expiry`. Set
+`SAVED_ITEMS_SCHEDULER_SECRET` in the environment and send it as
+`Authorization: Bearer <secret>` with JSON `{ "shop": "<shop>.myshopify.com" }`.
+An unset secret disables the route.
 
 The load test reads the offline Admin API token from `prisma/dev.sqlite`,
 Session id `offline_sfjr-wishlist-dev.myshopify.com`, written by

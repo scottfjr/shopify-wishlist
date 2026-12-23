@@ -932,3 +932,79 @@ removal updates that same shared list, takes remaining metadata from
 the response, and sets the header count from it. Copying a live item
 into held does not give an expired confirmation a new timestamp.
 
+## D-041 — Settings document shape for Brief #8
+
+Date: 23 Dec 2026
+Status: decided (Muse, orchestrator)
+
+The shop settings document stays one JSON object with flat globals,
+plus one `markets` object keyed by the app-owned market key. Globals
+are `savedItemsLimit`, `unavailableItems`, `retentionDays` (default
+365) and `expiryEnabled` (default true). A market entry carries only
+the fields it overrides: `enabled`, `unavailableItems`, `retentionDays`,
+`expiryEnabled`. A missing field inherits the global value. Clearing an
+override removes the field, and the market object once it is empty.
+Types are strict. A present value of the wrong type is damage, never
+coerced. Unknown keys, including Brief #7 marker configuration, are
+preserved on write.
+
+## D-042 — Scheduler expiry route contract
+
+Date: 23 Dec 2026
+Status: decided (Muse, orchestrator)
+
+`POST /scheduler/expiry` authenticates with
+`Authorization: Bearer <SAVED_ITEMS_SCHEDULER_SECRET>`. The secret is
+dedicated to this route. Comparison is constant time. If the variable
+is unset or empty, every call is refused. The JSON body names one shop.
+The route loads that shop's offline session and never defaults to every
+installed shop. Responses: 401 missing/wrong/unconfigured credential,
+400 missing shop, 404 unknown shop, 409 run already in progress, 200
+with the counts-only report.
+
+## D-043 — Bulk customer reads declare read_customers
+
+Date: 23 Dec 2026
+Status: decided (Muse, orchestrator); supplements D-006
+
+Point reads of a known customer's metafields remain covered by
+`write_customers`, as D-006 recorded. Bulk reads of customers require
+`read_customers`, declared from Brief #8. `write_customers` stays for
+the run's write-backs. Dev Dashboard apps must also enable bulk
+queries: Settings → Access requests → Bulk queries → Enable bulk
+queries. That dashboard enablement is an owner action.
+
+## D-044 — Market-off refuses every stored-list write
+
+Date: 23 Dec 2026
+Status: decided (Muse, orchestrator)
+
+While a market is off, every operation that would write the stored
+list is refused, including size changes and cart Move to saved items.
+The cart block renders no Move to saved items control. Guest device
+lists stay untouched. Move to bag writes nothing to the stored list
+and needs no refusal; the saved page shows the neutral not-available
+message, so that control has no surface.
+
+## D-045 — Cart configuration stays in the theme editor
+
+Date: 23 Dec 2026
+Status: decided (Muse, orchestrator)
+
+Bag section identifiers and cart line association stay in the cart
+block and saved-items page theme-editor settings, where Brief #5 put
+them. Brief #8 admin screens edit the shop settings document only.
+
+## D-046 — Compare-and-swap version is the settings metafield digest
+
+Date: 23 Dec 2026
+Status: implemented for Brief #8
+
+The settings form carries the shop settings metafield `compareDigest`
+as its version. A mismatch is refused with "settings changed since you
+opened this page". Staff identity is the authenticated admin session
+token `sub`. The change log uses the existing `$app:settings_change`
+definition; structured old/new values live in `details`. The expiry
+single-run lock is in process, keyed by shop. A durable lock waits on
+the hosting decision (OQ-1).
+
