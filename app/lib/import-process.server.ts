@@ -548,6 +548,18 @@ export async function recoverImportBatch(
   }
 }
 
+export async function resolveVersionlessImportBatches(
+  admin: AdminGraphqlClient,
+): Promise<void> {
+  const records = await listImportBatches(admin, callAdmin);
+  for (const listed of records) {
+    const record = await readImportBatch(admin, listed.handle, callAdmin);
+    if (!record || record.hasVersion || record.status !== "processing") continue;
+    if (running.has(record.handle)) continue;
+    await recoverImportBatch(admin, record.handle);
+  }
+}
+
 export async function sweepExpiredImportBatches(
   admin: AdminGraphqlClient,
   nowMs: number = Date.now(),

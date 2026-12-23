@@ -1278,7 +1278,7 @@ already refused as a non-boolean.
 ## D-067 — Batch progress writes use metafield compare-and-swap
 
 Date: 23 Dec 2026
-Status: implemented for Brief #9 fix round 3
+Status: superseded by D-068
 
 The Admin API this app calls (`2026-07`) supports compare-and-swap on
 metafields, not on metaobjects. Each import batch therefore keeps a
@@ -1288,5 +1288,25 @@ with the `compareDigest` from the read the decision used, then updates
 the metaobject only if the digest still matches. If the record has
 advanced, the write does not land and the poll returns the record as
 it now stands. A recovery write never overwrites a batch record that
-has advanced past the state it was computed from.
+has advanced past the state it was computed from. Guarding only a
+version token left the following metaobject update unconditional, so
+D-068 moves the visible state itself onto the metafields.
+
+## D-068 — Visible batch state is one metafield compare-and-swap
+
+Date: 23 Dec 2026
+Status: implemented for Brief #9 fix round 4
+
+Status, progress and results are stored in shop metafields keyed from
+the batch handle, chunked at the same 100KB boundary as the metaobject
+fields. One `metafieldsSet` writes all of those fields, each with the
+`compareDigest` from the read the write was computed from. GET reads
+that metafield state. The metaobject keeps the immutable submission
+and is not updated for progress. A writer whose digests are stale
+changes nothing. If creating those metafields fails after the
+metaobject exists, the submission deletes the metaobject so a retry
+does not strand a `processing` record; a later submission also
+recovers any version-less `processing` record it can still enumerate.
+Retention deletes the metafields first and the metaobject last, and
+counts the batch gone only when both parts are confirmed deleted.
 

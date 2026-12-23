@@ -51,8 +51,8 @@ export type ImportBatchRecord = {
   results: ImportItemResult[];
   progress: { completedGroups: string[]; writingGroup: string | null };
   shopId: string;
-  compareDigest: string | null;
-  generation: number;
+  hasVersion: boolean;
+  compareDigests: Record<string, string | null>;
 };
 
 const DEFINITION_QUERY = `#graphql
@@ -117,26 +117,59 @@ const CREATE_MUTATION = `#graphql
   }
 `;
 
-const UPDATE_MUTATION = `#graphql
-  mutation UpdateImportBatch($id: ID!, $metaobject: MetaobjectUpdateInput!) {
-    metaobjectUpdate(id: $id, metaobject: $metaobject) {
-      metaobject {
-        id
-      }
-      userErrors {
-        field
-        message
-        code
-      }
-    }
-  }
-`;
-
 const BY_HANDLE_QUERY = `#graphql
-  query ImportBatchByHandle($handle: MetaobjectHandleInput!, $versionKey: String!) {
+  query ImportBatchByHandle(
+    $handle: MetaobjectHandleInput!
+    $statusKey: String!
+    $progressKey: String!
+    $resultKey1: String!
+    $resultKey2: String!
+    $resultKey3: String!
+    $resultKey4: String!
+    $resultKey5: String!
+    $resultKey6: String!
+    $resultKey7: String!
+    $resultKey8: String!
+  ) {
     shop {
       id
-      metafield(namespace: "$app", key: $versionKey) {
+      status: metafield(namespace: "$app", key: $statusKey) {
+        value
+        compareDigest
+      }
+      progress: metafield(namespace: "$app", key: $progressKey) {
+        value
+        compareDigest
+      }
+      result1: metafield(namespace: "$app", key: $resultKey1) {
+        value
+        compareDigest
+      }
+      result2: metafield(namespace: "$app", key: $resultKey2) {
+        value
+        compareDigest
+      }
+      result3: metafield(namespace: "$app", key: $resultKey3) {
+        value
+        compareDigest
+      }
+      result4: metafield(namespace: "$app", key: $resultKey4) {
+        value
+        compareDigest
+      }
+      result5: metafield(namespace: "$app", key: $resultKey5) {
+        value
+        compareDigest
+      }
+      result6: metafield(namespace: "$app", key: $resultKey6) {
+        value
+        compareDigest
+      }
+      result7: metafield(namespace: "$app", key: $resultKey7) {
+        value
+        compareDigest
+      }
+      result8: metafield(namespace: "$app", key: $resultKey8) {
         value
         compareDigest
       }
@@ -253,6 +286,80 @@ export function chunkKeys(prefix: "results" | "operations"): string[] {
   return Array.from({ length: IMPORT_JSON_CHUNK_FIELDS }, (_, index) =>
     index === 0 ? prefix : `${prefix}_${index + 1}`,
   );
+}
+
+export function versionFieldKeys(handle: string): string[] {
+  return [
+    `${handle}_s`,
+    `${handle}_p`,
+    ...Array.from({ length: IMPORT_JSON_CHUNK_FIELDS }, (_, index) =>
+      index === 0 ? `${handle}_r` : `${handle}_r${index + 1}`,
+    ),
+  ];
+}
+
+function versionReadVariables(handle: string): Record<string, string> {
+  const keys = versionFieldKeys(handle);
+  return {
+    statusKey: keys[0]!,
+    progressKey: keys[1]!,
+    resultKey1: keys[2]!,
+    resultKey2: keys[3]!,
+    resultKey3: keys[4]!,
+    resultKey4: keys[5]!,
+    resultKey5: keys[6]!,
+    resultKey6: keys[7]!,
+    resultKey7: keys[8]!,
+    resultKey8: keys[9]!,
+  };
+}
+
+type VersionField = { value: string; compareDigest: string } | null;
+
+type VersionRead = {
+  id: string;
+  status: VersionField;
+  progress: VersionField;
+  result1: VersionField;
+  result2: VersionField;
+  result3: VersionField;
+  result4: VersionField;
+  result5: VersionField;
+  result6: VersionField;
+  result7: VersionField;
+  result8: VersionField;
+};
+
+function versionSnapshot(shop: VersionRead): {
+  hasVersion: boolean;
+  compareDigests: Record<string, string | null>;
+  fields: Record<string, string>;
+} {
+  const aliases = [
+    shop.status,
+    shop.progress,
+    shop.result1,
+    shop.result2,
+    shop.result3,
+    shop.result4,
+    shop.result5,
+    shop.result6,
+    shop.result7,
+    shop.result8,
+  ];
+  const keys = ["status", "progress", ...chunkKeys("results")];
+  const compareDigests: Record<string, string | null> = {};
+  const fields: Record<string, string> = {};
+  aliases.forEach((field, index) => {
+    const key = keys[index]!;
+    compareDigests[key] = field?.compareDigest ?? null;
+    if (field?.value != null) fields[key] = field.value;
+  });
+  return {
+    hasVersion: shop.status != null,
+    compareDigests,
+    fields,
+  };
 }
 
 function fieldMap(
@@ -375,21 +482,27 @@ export async function ensureImportBatchDefinition(
   }
 }
 
-function parseVersion(value: string | null | undefined): {
-  generation: number;
+function parseProgress(raw: string | undefined): {
+  completedGroups: string[];
+  writingGroup: string | null;
 } {
-  if (!value) return { generation: 0 };
-  try {
-    const parsed = JSON.parse(value) as { generation?: unknown };
-    return {
-      generation:
-        typeof parsed.generation === "number" && parsed.generation >= 0
-          ? parsed.generation
-          : 0,
-    };
-  } catch {
-    return { generation: 0 };
-  }
+  const empty = {
+    completedGroups: [] as string[],
+    writingGroup: null as string | null,
+  };
+  if (!raw) return empty;
+  const parsed = JSON.parse(raw) as {
+    completedGroups?: unknown;
+    writingGroup?: unknown;
+  };
+  if (!Array.isArray(parsed.completedGroups)) return empty;
+  return {
+    completedGroups: parsed.completedGroups.filter(
+      (entry): entry is string => typeof entry === "string",
+    ),
+    writingGroup:
+      typeof parsed.writingGroup === "string" ? parsed.writingGroup : null,
+  };
 }
 
 function parseRecord(
@@ -400,62 +513,44 @@ function parseRecord(
   },
   version: {
     shopId: string;
-    compareDigest: string | null;
-    value: string | null;
+    hasVersion: boolean;
+    compareDigests: Record<string, string | null>;
+    fields: Record<string, string>;
   },
 ): ImportBatchRecord {
-  const fields = fieldMap(node.fields);
-  const operations = readChunks(fields, chunkKeys("operations")) as ImportOperation[];
-  const results = readChunks(fields, chunkKeys("results")) as ImportItemResult[];
-  let progress = {
-    completedGroups: [] as string[],
-    writingGroup: null as string | null,
-  };
-  if (fields.progress) {
-    const parsed = JSON.parse(fields.progress) as {
-      completedGroups?: unknown;
-      writingGroup?: unknown;
-    };
-    if (Array.isArray(parsed.completedGroups)) {
-      progress = {
-        completedGroups: parsed.completedGroups.filter(
-          (entry): entry is string => typeof entry === "string",
-        ),
-        writingGroup:
-          typeof parsed.writingGroup === "string" ? parsed.writingGroup : null,
-      };
-    }
-  }
+  const stored = fieldMap(node.fields);
+  const visible = version.hasVersion ? version.fields : stored;
+  const operations = readChunks(stored, chunkKeys("operations")) as ImportOperation[];
+  const results = readChunks(visible, chunkKeys("results")) as ImportItemResult[];
   const status =
-    fields.status === "complete" || fields.status === "failed"
-      ? fields.status
+    visible.status === "complete" || visible.status === "failed"
+      ? visible.status
       : "processing";
   return {
     id: node.handle,
     handle: node.handle,
     metaobjectId: node.id,
     status,
-    createdAt: fields.created_at ?? "",
-    caller: fields.caller ?? "",
-    shop: fields.shop ?? "",
-    validateOnly: fields.validate_only === "true",
-    itemCount: Number(fields.item_count ?? operations.length),
+    createdAt: stored.created_at ?? "",
+    caller: stored.caller ?? "",
+    shop: stored.shop ?? "",
+    validateOnly: stored.validate_only === "true",
+    itemCount: Number(stored.item_count ?? operations.length),
     operations,
     results,
-    progress,
+    progress: parseProgress(visible.progress),
     shopId: version.shopId,
-    compareDigest: version.compareDigest,
-    generation: parseVersion(version.value).generation,
+    hasVersion: version.hasVersion,
+    compareDigests: version.compareDigests,
   };
 }
 
-function versionValue(record: ImportBatchRecord, generation: number): string {
-  return JSON.stringify({
-    status: record.status,
-    progress: record.progress,
-    resultCount: record.results.length,
-    generation,
-  });
+function emptyDigests(): Record<string, string | null> {
+  const digests: Record<string, string | null> = {};
+  for (const key of ["status", "progress", ...chunkKeys("results")]) {
+    digests[key] = null;
+  }
+  return digests;
 }
 
 async function readShopId(
@@ -466,34 +561,64 @@ async function readShopId(
   return data.shop.id;
 }
 
+function visibleMetafields(record: ImportBatchRecord): Array<{
+  ownerId: string;
+  namespace: string;
+  key: string;
+  type: string;
+  value: string;
+  compareDigest: string | null;
+}> {
+  const keys = versionFieldKeys(record.handle);
+  const resultChunks = chunkJson(record.results);
+  const values = [
+    { key: keys[0]!, type: "single_line_text_field", value: record.status, digestKey: "status" },
+    {
+      key: keys[1]!,
+      type: "json",
+      value: JSON.stringify(record.progress),
+      digestKey: "progress",
+    },
+    ...chunkKeys("results").map((digestKey, index) => ({
+      key: keys[index + 2]!,
+      type: "json",
+      value: resultChunks[index] ?? "[]",
+      digestKey,
+    })),
+  ];
+  return values.map((field) => ({
+    ownerId: record.shopId,
+    namespace: IMPORT_BATCH_VERSION_NAMESPACE,
+    key: field.key,
+    type: field.type,
+    value: field.value,
+    compareDigest: record.compareDigests[field.digestKey] ?? null,
+  }));
+}
+
 async function writeBatchVersion(
   admin: AdminGraphqlClient,
   record: ImportBatchRecord,
-  compareDigest: string | null,
   request: AdminRequest,
 ): Promise<"written" | "stale"> {
-  const generation = record.generation + 1;
+  const metafields = visibleMetafields(record);
   const result = await request<{
     metafieldsSet: {
-      metafields: Array<{ compareDigest: string } | null> | null;
+      metafields: Array<{ key: string; compareDigest: string } | null> | null;
       userErrors: Array<{ code?: string | null; message: string }>;
     };
-  }>(admin, SET_VERSION_MUTATION, {
-    metafields: [
-      {
-        ownerId: record.shopId,
-        namespace: IMPORT_BATCH_VERSION_NAMESPACE,
-        key: record.handle,
-        type: "json",
-        value: versionValue(record, generation),
-        compareDigest,
-      },
-    ],
-  });
+  }>(admin, SET_VERSION_MUTATION, { metafields });
   if (!result.metafieldsSet.userErrors.length) {
-    record.generation = generation;
-    record.compareDigest =
-      result.metafieldsSet.metafields?.[0]?.compareDigest ?? record.compareDigest;
+    const keys = versionFieldKeys(record.handle);
+    const digestKeys = ["status", "progress", ...chunkKeys("results")];
+    for (const field of result.metafieldsSet.metafields ?? []) {
+      if (!field) continue;
+      const index = keys.indexOf(field.key);
+      if (index >= 0) {
+        record.compareDigests[digestKeys[index]!] = field.compareDigest;
+      }
+    }
+    record.hasVersion = true;
     return "written";
   }
   if (
@@ -565,12 +690,17 @@ export async function createImportBatch(
     results: [],
     progress: { completedGroups: [], writingGroup: null },
     shopId,
-    compareDigest: null,
-    generation: 0,
+    hasVersion: false,
+    compareDigests: emptyDigests(),
   };
-  const created = await writeBatchVersion(admin, record, null, request);
-  if (created === "stale") {
-    throw new Error("import batch version was not created");
+  try {
+    const created = await writeBatchVersion(admin, record, request);
+    if (created === "stale") {
+      throw new Error("import batch version was not created");
+    }
+  } catch (error) {
+    await deleteImportBatch(admin, record, request);
+    throw error;
   }
   return record;
 }
@@ -582,10 +712,7 @@ export async function readImportBatch(
 ): Promise<ImportBatchRecord | null> {
   await ensureImportBatchDefinition(admin, request);
   const data = await request<{
-    shop: {
-      id: string;
-      metafield: { value: string; compareDigest: string } | null;
-    };
+    shop: VersionRead;
     metaobjectByHandle: {
       id: string;
       handle: string;
@@ -593,13 +720,13 @@ export async function readImportBatch(
     } | null;
   }>(admin, BY_HANDLE_QUERY, {
     handle: { type: IMPORT_BATCH_TYPE, handle },
-    versionKey: handle,
+    ...versionReadVariables(handle),
   });
   if (!data.metaobjectByHandle) return null;
+  const version = versionSnapshot(data.shop);
   return parseRecord(data.metaobjectByHandle, {
     shopId: data.shop.id,
-    compareDigest: data.shop.metafield?.compareDigest ?? null,
-    value: data.shop.metafield?.value ?? null,
+    ...version,
   });
 }
 
@@ -608,37 +735,10 @@ export async function writeImportBatchProgress(
   record: ImportBatchRecord,
   request: AdminRequest = adminJson,
 ): Promise<"written" | "stale"> {
-  // The 2026-07 Admin API has compare-and-swap on metafields, not on
-  // metaobjects. The version metafield is the lock: this write lands only
-  // if the batch is still in the state the caller read.
-  const locked = await writeBatchVersion(
-    admin,
-    record,
-    record.compareDigest,
-    request,
-  );
-  if (locked === "stale") return "stale";
-
-  const result = await request<{
-    metaobjectUpdate: {
-      userErrors: Array<{ message: string }>;
-    };
-  }>(admin, UPDATE_MUTATION, {
-    id: record.metaobjectId,
-    metaobject: {
-      fields: [
-        { key: "status", value: record.status },
-        { key: "progress", value: JSON.stringify(record.progress) },
-        ...chunkFields("results", chunkJson(record.results)),
-      ],
-    },
-  });
-  if (result.metaobjectUpdate.userErrors.length) {
-    throw new Error(
-      result.metaobjectUpdate.userErrors.map((error) => error.message).join("; "),
-    );
-  }
-  return "written";
+  // Visible state lives only in the shop metafields. One metafieldsSet
+  // updates status, progress and results together, and only if every
+  // digest still matches the read this write was computed from.
+  return writeBatchVersion(admin, record, request);
 }
 
 export async function listImportBatches(
@@ -668,8 +768,9 @@ export async function listImportBatches(
       records.push(
         parseRecord(node, {
           shopId: data.shop.id,
-          compareDigest: null,
-          value: null,
+          hasVersion: false,
+          compareDigests: emptyDigests(),
+          fields: {},
         }),
       );
     }
@@ -684,6 +785,24 @@ export async function deleteImportBatch(
   record: Pick<ImportBatchRecord, "metaobjectId" | "handle" | "shopId">,
   request: AdminRequest = adminJson,
 ): Promise<void> {
+  // The sweep enumerates metaobjects, so those are deleted last. A failed
+  // metafield delete leaves the record in place for the next sweep.
+  const deleted = await request<{
+    metafieldsDelete: {
+      userErrors: Array<{ message: string }>;
+    };
+  }>(admin, DELETE_VERSION_MUTATION, {
+    metafields: versionFieldKeys(record.handle).map((key) => ({
+      ownerId: record.shopId,
+      namespace: IMPORT_BATCH_VERSION_NAMESPACE,
+      key,
+    })),
+  });
+  if (deleted.metafieldsDelete.userErrors.length) {
+    throw new Error(
+      deleted.metafieldsDelete.userErrors.map((error) => error.message).join("; "),
+    );
+  }
   const result = await request<{
     metaobjectDelete: {
       userErrors: Array<{ message: string }>;
@@ -692,24 +811,6 @@ export async function deleteImportBatch(
   if (result.metaobjectDelete.userErrors.length) {
     throw new Error(
       result.metaobjectDelete.userErrors.map((error) => error.message).join("; "),
-    );
-  }
-  const deleted = await request<{
-    metafieldsDelete: {
-      userErrors: Array<{ message: string }>;
-    };
-  }>(admin, DELETE_VERSION_MUTATION, {
-    metafields: [
-      {
-        ownerId: record.shopId,
-        namespace: IMPORT_BATCH_VERSION_NAMESPACE,
-        key: record.handle,
-      },
-    ],
-  });
-  if (deleted.metafieldsDelete.userErrors.length) {
-    throw new Error(
-      deleted.metafieldsDelete.userErrors.map((error) => error.message).join("; "),
     );
   }
 }

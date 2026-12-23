@@ -74,6 +74,11 @@ function mockImportAdmin(options?: {
   delayBatchRead?: Promise<void>;
   onBatchReadCaptured?: () => void;
   lowReserveOnBatchRead?: number;
+  throwVersionOnce?: boolean;
+  throwVersionDeleteOnce?: boolean;
+  pauseVersionWrite?: Promise<void>;
+  onVersionWritePaused?: () => void;
+  pauseVersionWhen?: (fields: Array<{ key: string; value: string }>) => boolean;
 }) {
   const customers = new Set(options?.customers ?? ["11", "22"]);
   const lists = new Map<string, { items: SavedItem[]; digest: string }>();
@@ -140,7 +145,10 @@ function mockImportAdmin(options?: {
   let batchReads = 0;
   let throwMarketsOnce = false;
   let threwMarkets = false;
+  let threwVersion = false;
+  let threwVersionDelete = false;
   let versionSeq = 1;
+  let versionWritePaused = false;
 
   const cost = options?.throttle
     ? {
@@ -273,7 +281,6 @@ function mockImportAdmin(options?: {
       if (query.includes("ImportBatchByHandle")) {
         const handle = (variables.handle as { handle: string }).handle;
         const record = batches.get(handle);
-        const version = versions.get(handle);
         const snapshot = record
           ? {
               id: record.id,
@@ -289,13 +296,26 @@ function mockImportAdmin(options?: {
           options.onBatchReadCaptured?.();
           await options.delayBatchRead;
         }
+        const readField = (key: string) => {
+          const stored = versions.get(key);
+          return stored
+            ? { value: stored.value, compareDigest: stored.digest }
+            : null;
+        };
         return Response.json({
           data: {
             shop: {
               id: gid("Shop", "1"),
-              metafield: version
-                ? { value: version.value, compareDigest: version.digest }
-                : null,
+              status: readField(String(variables.statusKey)),
+              progress: readField(String(variables.progressKey)),
+              result1: readField(String(variables.resultKey1)),
+              result2: readField(String(variables.resultKey2)),
+              result3: readField(String(variables.resultKey3)),
+              result4: readField(String(variables.resultKey4)),
+              result5: readField(String(variables.resultKey5)),
+              result6: readField(String(variables.resultKey6)),
+              result7: readField(String(variables.resultKey7)),
+              result8: readField(String(variables.resultKey8)),
             },
             metaobjectByHandle: snapshot,
           },
@@ -328,17 +348,20 @@ function mockImportAdmin(options?: {
         });
       }
       if (query.includes("SetImportBatchVersion")) {
-        const field = (
-          (variables.metafields ?? []) as Array<{
-            key: string;
-            value: string;
-            compareDigest?: string | null;
-          }>
-        )[0]!;
-        const current = versions.get(field.key);
-        const expected = field.compareDigest ?? null;
-        const actual = current?.digest ?? null;
-        if (expected !== actual) {
+        if (options?.throwVersionOnce && !threwVersion) {
+          threwVersion = true;
+          throw new Error("version write timed out");
+        }
+        const fields = (variables.metafields ?? []) as Array<{
+          key: string;
+          value: string;
+          compareDigest?: string | null;
+        }>;
+        const stale = fields.some((field) => {
+          const current = versions.get(field.key);
+          return (field.compareDigest ?? null) !== (current?.digest ?? null);
+        });
+        if (stale) {
           return Response.json({
             data: {
               metafieldsSet: {
@@ -349,12 +372,24 @@ function mockImportAdmin(options?: {
             extensions: { cost: callCost },
           });
         }
-        const digest = `v-${versionSeq++}`;
-        versions.set(field.key, { value: field.value, digest });
+        const written = fields.map((field) => {
+          const digest = `v-${versionSeq++}`;
+          versions.set(field.key, { value: field.value, digest });
+          return { key: field.key, value: field.value, compareDigest: digest };
+        });
+        if (
+          options?.pauseVersionWrite &&
+          !versionWritePaused &&
+          (!options.pauseVersionWhen || options.pauseVersionWhen(fields))
+        ) {
+          versionWritePaused = true;
+          options.onVersionWritePaused?.();
+          await options.pauseVersionWrite;
+        }
         return Response.json({
           data: {
             metafieldsSet: {
-              metafields: [{ key: field.key, value: field.value, compareDigest: digest }],
+              metafields: written,
               userErrors: [],
             },
           },
@@ -362,14 +397,16 @@ function mockImportAdmin(options?: {
         });
       }
       if (query.includes("DeleteImportBatchVersion")) {
-        const field = (
-          (variables.metafields ?? []) as Array<{ key: string }>
-        )[0];
-        if (field) versions.delete(field.key);
+        if (options?.throwVersionDeleteOnce && !threwVersionDelete) {
+          threwVersionDelete = true;
+          throw new Error("version delete timed out");
+        }
+        const fields = (variables.metafields ?? []) as Array<{ key: string }>;
+        for (const field of fields) versions.delete(field.key);
         return Response.json({
           data: {
             metafieldsDelete: {
-              deletedMetafields: field ? [{ key: field.key }] : [],
+              deletedMetafields: fields.map((field) => ({ key: field.key })),
               userErrors: [],
             },
           },
@@ -594,6 +631,22 @@ function mockImportAdmin(options?: {
       throwMarketsOnce = true;
     },
   };
+}
+
+function visibleStatus(
+  mock: ReturnType<typeof mockImportAdmin>,
+  id: string,
+) {
+  return mock.versions.get(`${id}_s`)?.value;
+}
+
+function visibleResults(
+  mock: ReturnType<typeof mockImportAdmin>,
+  id: string,
+) {
+  return JSON.parse(mock.versions.get(`${id}_r`)?.value ?? "[]") as Array<{
+    outcome: string;
+  }>;
 }
 
 async function waitUntil(predicate: () => boolean): Promise<void> {
@@ -1256,6 +1309,7 @@ describe("validate-only, audit, restart, retention and interplay", () => {
       mock.deps,
     );
     expect(mock.batches.has(id)).toBe(false);
+    expect(mock.versions.has(`${id}_s`)).toBe(false);
   });
 
   it("AC-23 backs off under throttle and still lets a shopper save", async () => {
@@ -1632,8 +1686,7 @@ describe("import fix round 1", () => {
     const firstBatch = (await polled.json()) as { status: string };
     expect(firstBatch.status).toBe("complete");
     expect(stored(mock, "22")).toHaveLength(0);
-    const other = mock.batches.get(secondId)!;
-    expect(other.fields.status).toBe("processing");
+    expect(visibleStatus(mock, secondId)).toBe("processing");
 
     setImportInterruptAfterGroupsForTests(0);
     const started = Date.now();
@@ -1644,7 +1697,7 @@ describe("import fix round 1", () => {
     expect(posted.status).toBe(200);
     expect(((await posted.json()) as { id?: string }).id).toBeTruthy();
     expect(Date.now() - started).toBeLessThan(1000);
-    expect(mock.batches.get(secondId)!.fields.status).toBe("processing");
+    expect(visibleStatus(mock, secondId)).toBe("processing");
   });
 
   it("does not fail a batch that completed while a poll read was delayed", async () => {
@@ -1680,7 +1733,7 @@ describe("import fix round 1", () => {
     await waitUntil(() => readCaptured);
     releaseWrite();
     await waitForImportIdle();
-    expect(mock.batches.get(id)?.fields.status).toBe("complete");
+    expect(visibleStatus(mock, id)).toBe("complete");
     releaseRead();
     const read = await polling;
     const batch = (await read.json()) as {
@@ -1689,10 +1742,8 @@ describe("import fix round 1", () => {
     };
     expect(batch.status).toBe("complete");
     expect(batch.results[0]?.outcome).toBe("added");
-    expect(mock.batches.get(id)?.fields.status).toBe("complete");
-    expect(JSON.parse(mock.batches.get(id)!.fields.results!)[0].outcome).toBe(
-      "added",
-    );
+    expect(visibleStatus(mock, id)).toBe("complete");
+    expect(visibleResults(mock, id)[0]?.outcome).toBe("added");
     expect(stored(mock)).toHaveLength(1);
   });
 
@@ -1706,7 +1757,7 @@ describe("import fix round 1", () => {
     const { id } = (await submitted.json()) as { id: string };
     await waitForImportIdle();
     setImportInterruptAfterGroupsForTests(null);
-    expect(mock.batches.get(id)?.fields.status).toBe("processing");
+    expect(visibleStatus(mock, id)).toBe("processing");
     expect(stored(mock)).toHaveLength(0);
     const other = await handleImportRead(
       readRequest(id, { token: "other-secret" }),
@@ -1714,7 +1765,7 @@ describe("import fix round 1", () => {
       mock.deps,
     );
     expect(other.status).toBe(404);
-    expect(mock.batches.get(id)?.fields.status).toBe("processing");
+    expect(visibleStatus(mock, id)).toBe("processing");
     expect(stored(mock)).toHaveLength(0);
   });
 
@@ -1765,7 +1816,7 @@ describe("import fix round 1", () => {
     const { id } = (await submitted.json()) as { id: string };
     await waitForImportIdle();
     setImportInterruptAfterGroupsForTests(null);
-    expect(mock.batches.get(id)?.fields.status).toBe("processing");
+    expect(visibleStatus(mock, id)).toBe("processing");
     expect(stored(mock)).toHaveLength(0);
     mock.resetBatchReadCount();
     mock.armMarketsThrow();
@@ -1786,10 +1837,8 @@ describe("import fix round 1", () => {
     };
     expect(completed.status).toBe("complete");
     expect(completed.results[0]?.outcome).toBe("added");
-    expect(mock.batches.get(id)?.fields.status).toBe("complete");
-    expect(JSON.parse(mock.batches.get(id)!.fields.results!)[0].outcome).toBe(
-      "added",
-    );
+    expect(visibleStatus(mock, id)).toBe("complete");
+    expect(visibleResults(mock, id)[0]?.outcome).toBe("added");
     expect(stored(mock)).toHaveLength(1);
 
     releasePause();
@@ -1800,11 +1849,206 @@ describe("import fix round 1", () => {
     };
     expect(batch.status).toBe("complete");
     expect(batch.results[0]?.outcome).toBe("added");
-    expect(mock.batches.get(id)?.fields.status).toBe("complete");
-    expect(JSON.parse(mock.batches.get(id)!.fields.results!)[0].outcome).toBe(
-      "added",
-    );
+    expect(visibleStatus(mock, id)).toBe("complete");
+    expect(visibleResults(mock, id)[0]?.outcome).toBe("added");
     expect(stored(mock)).toHaveLength(1);
+  });
+
+  it("does not let a paused fail write rewind a batch another poll completed", async () => {
+    let releasePause: () => void = () => undefined;
+    let paused = false;
+    const mock = mockImportAdmin({
+      pauseVersionWrite: new Promise<void>((resolve) => {
+        releasePause = resolve;
+      }),
+      onVersionWritePaused: () => {
+        paused = true;
+      },
+      pauseVersionWhen: (fields) =>
+        fields.some((field) => field.key.endsWith("_s") && field.value === "failed"),
+    });
+    setImportInterruptAfterGroupsForTests(0);
+    const submitted = await handleImportSubmit(
+      submitRequest({ shop: SHOP, operations: [addOp()] }),
+      { ...mock.deps, processInline: false },
+    );
+    const { id } = (await submitted.json()) as { id: string };
+    await waitForImportIdle();
+    setImportInterruptAfterGroupsForTests(null);
+    mock.armMarketsThrow();
+
+    const polling = handleImportRead(readRequest(id), id, {
+      ...mock.deps,
+      processInline: false,
+    });
+    await waitUntil(() => paused);
+    expect(visibleStatus(mock, id)).toBe("failed");
+
+    const second = await handleImportRead(readRequest(id), id, {
+      ...mock.deps,
+      processInline: false,
+    });
+    const seen = (await second.json()) as { status: string };
+    expect(seen.status).toBe("failed");
+
+    releasePause();
+    const first = await polling;
+    const batch = (await first.json()) as {
+      status: string;
+      results: Array<{ outcome: string }>;
+    };
+    expect(batch.status).toBe("failed");
+    expect(visibleStatus(mock, id)).toBe("failed");
+    expect(batch.results[0]?.outcome).toBe("not processed");
+  });
+
+  it("does not rewind a completed batch after a pause on the marker, checkpoint or completion write", async () => {
+    for (const stage of ["marker", "checkpoint", "complete"] as const) {
+      resetImportWorkersForTests();
+      let releasePause: () => void = () => undefined;
+      let paused = false;
+      const mock = mockImportAdmin({
+        pauseVersionWrite: new Promise<void>((resolve) => {
+          releasePause = resolve;
+        }),
+        onVersionWritePaused: () => {
+          paused = true;
+        },
+        pauseVersionWhen: (fields) => {
+          const status = fields.find((field) => field.key.endsWith("_s"))?.value;
+          const progress = JSON.parse(
+            fields.find((field) => field.key.endsWith("_p"))?.value ?? "{}",
+          ) as { writingGroup?: string | null; completedGroups?: string[] };
+          const results = JSON.parse(
+            fields.find((field) => field.key.endsWith("_r"))?.value ?? "[]",
+          ) as unknown[];
+          if (stage === "marker") return Boolean(progress.writingGroup);
+          if (stage === "checkpoint") {
+            return (
+              status === "processing" &&
+              !progress.writingGroup &&
+              (progress.completedGroups?.length ?? 0) > 0 &&
+              results.length > 0
+            );
+          }
+          return status === "complete";
+        },
+      });
+      const submitted = await handleImportSubmit(
+        submitRequest({ shop: SHOP, operations: [addOp()] }),
+        { ...mock.deps, processInline: false },
+      );
+      const { id } = (await submitted.json()) as { id: string };
+      await waitUntil(() => paused);
+
+      // A second worker instance does not share this process's running set.
+      resetImportWorkersForTests();
+      if (stage === "complete") mock.armMarketsThrow();
+      const second = await handleImportRead(readRequest(id), id, mock.deps);
+      const during = (await second.json()) as {
+        status: string;
+        results: Array<{ outcome: string }>;
+      };
+      const persistedDuring = visibleStatus(mock, id);
+      releasePause();
+      await waitForImportIdle();
+      const after = await handleImportRead(readRequest(id), id, mock.deps);
+      const batch = (await after.json()) as {
+        status: string;
+        results: Array<{ outcome: string }>;
+      };
+      expect(batch.status).toBe(during.status);
+      expect(visibleStatus(mock, id)).toBe(persistedDuring);
+      if (stage === "marker") {
+        expect(during.status).toBe("failed");
+        expect(batch.results[0]?.outcome).toBe("not processed");
+      } else {
+        expect(during.status).toBe("complete");
+        expect(batch.results[0]?.outcome).toBe("added");
+        expect(visibleResults(mock, id)[0]?.outcome).toBe("added");
+      }
+    }
+  });
+
+  it("does not strand a processing batch when the first version write fails", async () => {
+    const mock = mockImportAdmin({ throwVersionOnce: true });
+    await expect(
+      handleImportSubmit(
+        submitRequest({ shop: SHOP, operations: [addOp()] }),
+        mock.deps,
+      ),
+    ).rejects.toThrow(/version write timed out/);
+    const retry = await handleImportSubmit(
+      submitRequest({ shop: SHOP, operations: [addOp()] }),
+      mock.deps,
+    );
+    expect(retry.status).toBe(200);
+    await waitForImportIdle();
+    const leftover = [...mock.batches.values()].filter((record) => {
+      const status = visibleStatus(mock, record.handle) ?? record.fields.status;
+      return status === "processing";
+    });
+    expect(leftover).toHaveLength(0);
+    expect(mock.batches.size).toBe(1);
+  });
+
+  it("recovers a version-less processing batch on the next submission", async () => {
+    const mock = mockImportAdmin({
+      throwVersionOnce: true,
+      throwVersionDeleteOnce: true,
+    });
+    await expect(
+      handleImportSubmit(
+        submitRequest({ shop: SHOP, operations: [addOp()] }),
+        mock.deps,
+      ),
+    ).rejects.toThrow(/version delete timed out/);
+    expect(mock.batches.size).toBe(1);
+    const orphan = [...mock.batches.values()][0]!;
+    expect(mock.versions.has(`${orphan.handle}_s`)).toBe(false);
+
+    const retry = await handleImportSubmit(
+      submitRequest({ shop: SHOP, operations: [addOp()] }),
+      mock.deps,
+    );
+    expect(retry.status).toBe(200);
+    await waitForImportIdle();
+    const leftover = [...mock.batches.values()].filter((record) => {
+      const status = visibleStatus(mock, record.handle) ?? record.fields.status;
+      return status === "processing";
+    });
+    expect(leftover).toHaveLength(0);
+    expect(visibleStatus(mock, orphan.handle)).toBe("complete");
+  });
+
+  it("retries retention deletion until the version metafields are gone", async () => {
+    const mock = mockImportAdmin({
+      throwVersionDeleteOnce: true,
+      settings: {
+        savedItemsLimit: 250,
+        importBatchRetentionDays: 90,
+      },
+    });
+    const first = await handleImportSubmit(
+      submitRequest({ shop: SHOP, operations: [addOp()] }),
+      mock.deps,
+    );
+    const { id } = (await first.json()) as { id: string };
+    mock.batches.get(id)!.fields.created_at = "2020-01-01T00:00:00.000Z";
+    await expect(
+      handleImportSubmit(
+        submitRequest({ shop: SHOP, operations: [] }),
+        mock.deps,
+      ),
+    ).rejects.toThrow(/version delete timed out/);
+    expect(mock.versions.has(`${id}_s`)).toBe(true);
+    await handleImportSubmit(
+      submitRequest({ shop: SHOP, operations: [] }),
+      mock.deps,
+    );
+    expect(mock.batches.has(id)).toBe(false);
+    expect(mock.versions.has(`${id}_s`)).toBe(false);
+    expect(mock.versions.has(`${id}_p`)).toBe(false);
   });
 
   it("AC-3 refuses a storefront request to the import routes", async () => {

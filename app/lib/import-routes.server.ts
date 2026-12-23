@@ -9,6 +9,7 @@ import {
   processImportBatch,
   recordImportBatch,
   recoverImportBatch,
+  resolveVersionlessImportBatches,
   resultsForGet,
   startImportBatch,
   sweepExpiredImportBatches,
@@ -90,6 +91,7 @@ export async function handleImportSubmit(
   }
 
   await sweepExpiredImportBatches(admin);
+  await resolveVersionlessImportBatches(admin);
   const record = await recordImportBatch(admin, {
     caller: caller.name,
     shop: validated.submission.shop,
