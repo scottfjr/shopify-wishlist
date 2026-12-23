@@ -919,3 +919,16 @@ metadata never creates or restamps a confirmation. A fresh saved-page
 load fetches the catalogue once; the ordinary `pageshow` that finishes
 that load is not a restore.
 
+## D-040 — Held entries never join membership
+
+Date: 23 Dec 2026
+Status: implemented for Brief #7 fix round 11
+
+Membership is the rendered IDs plus live pending additions. Held
+entries paint datetime and price onto those products and never join
+the overlay, including when the render is empty. An empty render is
+lagging only for a product that still has a live addition. A saved-page
+removal updates that same shared list, takes remaining metadata from
+the response, and sets the header count from it. Copying a live item
+into held does not give an expired confirmation a new timestamp.
+

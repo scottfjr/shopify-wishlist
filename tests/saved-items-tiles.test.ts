@@ -2359,7 +2359,7 @@ describe("fix round 10", () => {
     await waitPending(listing, ["11"]);
 
     const lagging = await loadListing(listingHtml([]), listing);
-    expect(shown(lagging)).toEqual({ eleven: "true", twentyTwo: "true", count: "2" });
+    expect(shown(lagging)).toEqual({ eleven: "true", twentyTwo: "false", count: "1" });
 
     const newer = await loadListing(listingHtml([{ p: "11", v: null }]), lagging);
     expect(shown(newer)).toEqual({ eleven: "true", twentyTwo: "false", count: "1" });
@@ -2395,6 +2395,93 @@ describe("fix round 10", () => {
     await waitPending(start, ["11"]);
     const afterResave = await loadListing(listingHtml([{ p: "11", v: null }]), start);
     expect(shown(afterResave)).toEqual({ eleven: "true", twentyTwo: "false", count: "1" });
+  });
+
+  it("shows lagging-empty additions with held metadata and ignores a held-only product", async () => {
+    const listing = await loadListing(listingHtml([]));
+    listing.fetch = (async (_input: unknown, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body || "{}")) as { productId?: string };
+      const items =
+        body.productId === "22"
+          ? [
+              { p: "11", v: null, t: "2026-12-22T12:00:00.000Z", pr: { amount: "19.99", currency: "GBP" } },
+              { p: "22", v: null, t: "2026-01-01T00:00:00.000Z", pr: { amount: "29.00", currency: "GBP" } },
+            ]
+          : [{ p: "11", v: null, t: "2026-12-22T12:00:00.000Z", pr: { amount: "19.99", currency: "GBP" } }];
+      return new Response(JSON.stringify({ items, count: items.length, removed: null }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as unknown as typeof listing.fetch;
+    clickTile(listing, "11");
+    await waitPending(listing, ["11"]);
+    clickTile(listing, "22");
+    await waitPending(listing, ["11", "22"]);
+    const lagging = await loadListing(listingHtml([]), listing);
+    expect(shown(lagging)).toEqual({ eleven: "true", twentyTwo: "true", count: "2" });
+    const pending = JSON.parse(
+      lagging.sessionStorage.getItem(`saved_items_confirmed_101_${market}`) || "{}",
+    ) as { additions?: Array<{ p: string; t?: string; pr?: { amount: string } }> };
+    expect(pending.additions?.find((item) => item.p === "11")?.pr?.amount).toBe("19.99");
+    expect(pending.additions?.find((item) => item.p === "22")?.t).toBe("2026-01-01T00:00:00.000Z");
+
+    const heldOnly = await loadListing(listingHtml([{ p: "22", v: null }]));
+    heldOnly.fetch = (async (_input: unknown) => {
+      const path = String(_input);
+      if (path.includes("/remove")) {
+        return new Response(JSON.stringify({ items: [], count: 0, removed: null }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          items: [
+            { p: "22", v: null },
+            { p: "11", v: null },
+          ],
+          count: 2,
+          removed: null,
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }) as unknown as typeof heldOnly.fetch;
+    clickTile(heldOnly, "11");
+    await waitPending(heldOnly, ["11"]);
+    clickTile(heldOnly, "11");
+    await vi.waitFor(() =>
+      expect(shown(heldOnly)).toEqual({ eleven: "false", twentyTwo: "true", count: "1" }),
+    );
+    const empty = await loadListing(listingHtml([]), heldOnly);
+    expect(shown(empty)).toEqual({ eleven: "false", twentyTwo: "false", count: "0" });
+  });
+
+  it("does not renew an expired confirmation when a later save copies metadata", async () => {
+    let now = 1_000_000;
+    const clock = () => now;
+    const listing = await loadListing(listingHtml([]), undefined, { now: clock });
+    listing.fetch = (async (_input: unknown, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body || "{}")) as { productId?: string };
+      const items =
+        body.productId === "22"
+          ? [
+              { p: "11", v: null },
+              { p: "22", v: null },
+            ]
+          : [{ p: "11", v: null }];
+      return new Response(JSON.stringify({ items, count: items.length, removed: null }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as unknown as typeof listing.fetch;
+    clickTile(listing, "11");
+    await waitPending(listing, ["11"]);
+    now += 130_000;
+    clickTile(listing, "22");
+    await waitPending(listing, ["22"]);
+    now += 1_000;
+    const empty = await loadListing(listingHtml([]), listing, { now: clock });
+    expect(shown(empty)).toEqual({ eleven: "false", twentyTwo: "true", count: "1" });
   });
 
   it("records only merge-added guest products beside an account-won overlap", async () => {

@@ -1835,21 +1835,19 @@ describe("fix round 8 saved page", () => {
         marketKey: "640264ab53e5",
         signedIn: true,
         customerId: "101",
-        items: [
-          {
-            p: "22",
-            v: null,
-            t: "2026-01-01T00:00:00.000Z",
-            pr: { amount: "29.00", currency: "GBP" },
-          },
-        ],
-        count: 1,
+        items: [],
+        count: 0,
         limit: 250,
         savingAvailable: true,
         resolutionFailed: false,
         proxyPath: "/apps/saved-items",
         strings: { save: "Save", saved: "Saved", saveNamed: "Save {product}", removeNamed: "Remove {product}" },
       })}</script>
+      <article data-saved-items-product="22">
+        <span data-saved-items-name>Boots</span>
+        <span data-saved-items-heart></span>
+        <span data-saved-items-price="29.00" data-saved-items-currency="GBP">£29.00</span>
+      </article>
       <article data-saved-items-product="11">
         <span data-saved-items-name>Coat</span>
         <span data-saved-items-heart></span>
@@ -1871,20 +1869,40 @@ describe("fix round 8 saved page", () => {
     listing.eval(readAsset("saved-items-tiles-dom.js"));
     listing.eval(readAsset("saved-items-tiles.js"));
     await new Promise((resolve) => setTimeout(resolve, 40));
-    listing.fetch = (async () =>
-      new Response(
-        JSON.stringify({
-          items: [
-            { p: "22", v: null },
-            { p: "11", v: null },
-          ],
-          count: 2,
-          removed: null,
-        }),
+    listing.fetch = (async (_input: unknown, init?: RequestInit) => {
+      const productId = JSON.parse(String(init?.body || "{}")).productId;
+      const items =
+        productId === "11"
+          ? [
+              {
+                p: "22",
+                v: null,
+                t: "2026-01-01T00:00:00.000Z",
+                pr: { amount: "29.00", currency: "GBP" },
+              },
+              {
+                p: "11",
+                v: null,
+                t: "2026-12-22T12:00:00.000Z",
+                pr: { amount: "19.99", currency: "GBP" },
+              },
+            ]
+          : [
+              {
+                p: "22",
+                v: null,
+                t: "2026-01-01T00:00:00.000Z",
+                pr: { amount: "29.00", currency: "GBP" },
+              },
+            ];
+      return new Response(
+        JSON.stringify({ items, count: items.length, removed: null }),
         { status: 200, headers: { "content-type": "application/json" } },
-      )) as unknown as typeof listing.fetch;
+      );
+    }) as unknown as typeof listing.fetch;
     (
-      listing.document.querySelector("[data-saved-items-toggle]") as unknown as {
+      listing.document
+        .querySelector("[data-saved-items-product='22'] [data-saved-items-toggle]") as unknown as {
         click: () => void;
       }
     ).click();
@@ -1893,6 +1911,18 @@ describe("fix round 8 saved page", () => {
         listing.sessionStorage.getItem("saved_items_confirmed_101_640264ab53e5"),
       ).toBeTruthy(),
     );
+    (
+      listing.document
+        .querySelector("[data-saved-items-product='11'] [data-saved-items-toggle]") as unknown as {
+        click: () => void;
+      }
+    ).click();
+    await vi.waitFor(() => {
+      const pending = JSON.parse(
+        listing.sessionStorage.getItem("saved_items_confirmed_101_640264ab53e5") || "{}",
+      ) as { additions?: Array<{ p: string }> };
+      expect(pending.additions?.map((item) => item.p)).toEqual(["22", "11"]);
+    });
 
     const pageWindow = loadPage(signedPage([]));
     for (let i = 0; i < listing.sessionStorage.length; i += 1) {
@@ -2075,5 +2105,96 @@ describe("fix round 10 saved page", () => {
     Object.defineProperty(persisted, "persisted", { value: true });
     window.dispatchEvent(persisted);
     await vi.waitFor(() => expect(catalogCalls()).toBe(2));
+  });
+});
+
+describe("fix round 11 saved page", () => {
+  afterEach(() => {
+    delete (globalThis as { window?: unknown }).window;
+    delete (globalThis as { document?: unknown }).document;
+    vi.restoreAllMocks();
+    delete require.cache[
+      require.resolve("../extensions/saved-items/assets/saved-items.js")
+    ];
+  });
+
+  it("keeps page remove, tile, and header count on the shared membership", async () => {
+    const window = loadPage(`
+      <div data-saved-items-embed hidden></div>
+      ${pageHtml({
+        signedIn: true,
+        items: [{ p: "11", v: "111", t: "2026-12-22T10:00:00.000Z", pr: null }],
+      }).replace('"signedIn":true', '"signedIn":true,"customerId":"101"')}
+      <span data-saved-items-count></span>
+      <div class="product-card-wrapper">
+        <a id="CardLink-template--1__grid-11" href="/products/11">One</a>
+        <h3 class="card__heading"><a href="/products/11">One</a></h3>
+      </div>
+      <div class="product-card-wrapper">
+        <a id="CardLink-template--1__grid-22" href="/products/22">Twenty-two</a>
+        <h3 class="card__heading"><a href="/products/22">Twenty-two</a></h3>
+      </div>
+    `);
+    window.eval(readAsset("saved-items-form.js"));
+    window.eval(readAsset("saved-items-confirm.js"));
+    window.eval(readAsset("saved-items-ui-core.js"));
+    window.eval(readAsset("saved-items-ui.js"));
+    window.eval(readAsset("saved-items-tiles-config.js"));
+    window.eval(readAsset("saved-items-tiles-dom.js"));
+    window.eval(readAsset("saved-items-tiles.js"));
+    window.fetch = (async (input: unknown) => {
+      if (String(input).includes("/remove")) {
+        return new Response(
+          JSON.stringify({
+            items: [{ p: "22", v: null }],
+            count: 1,
+            removed: null,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          data: { nodes: [productFixture({ id: "11", title: "Coat" })] },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }) as unknown as typeof window.fetch;
+    startPage(window);
+    await vi.waitFor(() =>
+      expect(window.document.body.textContent).toContain("Coat"),
+    );
+    await vi.waitFor(() =>
+      expect(
+        window.document
+          .querySelector("#CardLink-template--1__grid-11")
+          ?.closest(".product-card-wrapper")
+          ?.querySelector("[data-saved-items-toggle]"),
+      ).toBeTruthy(),
+    );
+    (
+      window.document.querySelector(
+        "[data-saved-items-page-remove]",
+      ) as unknown as { click: () => void }
+    ).click();
+    await vi.waitFor(() =>
+      expect(
+        (
+          window.document.querySelector(
+            "[data-saved-items-page-empty]",
+          ) as unknown as { hidden: boolean }
+        ).hidden,
+      ).toBe(false),
+    );
+    expect(
+      window.document
+        .querySelector("#CardLink-template--1__grid-22")
+        ?.closest(".product-card-wrapper")
+        ?.querySelector("[data-saved-items-toggle]")
+        ?.getAttribute("aria-pressed"),
+    ).toBe("false");
+    expect(window.document.querySelector("[data-saved-items-count]")?.textContent).toBe(
+      "0",
+    );
   });
 });

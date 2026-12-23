@@ -193,11 +193,13 @@
           pageState.items = pageState.items.filter(function (item) {
             return item.p !== String(productId);
           });
-          var nextItems = result && result.items ? result.items : pageState.items;
+          var nextItems = pageState.items;
           var core = root.SavedItemsUICore;
-          if (core && core.carryItems) nextItems = core.carryItems(pageState.items, nextItems);
-          var nextCount = result && typeof result.count === "number" ? result.count : pageState.items.length;
-          syncEmbed(nextItems, nextCount);
+          if (core && core.paintHeld && result && result.items) {
+            nextItems = core.paintHeld(pageState.items, result.items);
+          }
+          pageState.items = nextItems;
+          syncEmbed(nextItems, nextItems.length);
           if (core && core.noteRemoval) core.noteRemoval(state, productId);
         } else {
           syncEmbed(null, api.readGuestList(state.marketKey, storage).length);

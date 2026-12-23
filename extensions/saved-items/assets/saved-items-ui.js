@@ -211,7 +211,10 @@
             else {
               var confirmed = null;
               for (var n = 0; n < state.items.length; n += 1) {
-                if (String(state.items[n].p) === String(productId)) confirmed = state.items[n];
+                if (String(state.items[n].p) === String(productId)) {
+                  confirmed = state.items[n];
+                  confirmed.at = Date.now();
+                }
               }
               core.noteAddition(
                 state,

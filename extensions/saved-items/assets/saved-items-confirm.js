@@ -179,27 +179,22 @@
     var rendered = state.items || [];
     var named = idsOf(rendered);
     var additions = retireNamed(pending.additions, named);
-    // A nonempty render owns membership. Held copies then exist only to
-    // paint metadata onto that render, and must not survive into a later
-    // empty page. Empty Liquid is still treated as lagging.
-    var held = rendered.length ? [] : pending.held.slice();
+    var held = rendered.length ? [] : pending.held;
     var i;
     if (additions.length !== pending.additions.length || held.length !== pending.held.length) {
       writePending(customerId, state.marketKey, additions, held);
     }
     var meta = {};
-    for (i = 0; i < pending.held.length; i += 1) meta[String(pending.held[i].p)] = pending.held[i];
+    for (i = 0; i < held.length; i += 1) meta[String(held[i].p)] = held[i];
     var items = [];
     for (i = 0; i < rendered.length; i += 1) {
       items.push(paintOne(rendered[i], meta[String(rendered[i].p)]));
     }
     var present = idsOf(items);
-    var overlay = additions.slice();
-    if (!rendered.length) overlay = overlay.concat(held);
-    for (i = 0; i < overlay.length; i += 1) {
-      if (!present[String(overlay[i].p)]) {
-        items.push(paintOne(overlay[i], meta[String(overlay[i].p)]));
-        present[String(overlay[i].p)] = true;
+    for (i = 0; i < additions.length; i += 1) {
+      if (!present[String(additions[i].p)]) {
+        items.push(paintOne(additions[i], meta[String(additions[i].p)]));
+        present[String(additions[i].p)] = true;
       }
     }
     state.items = items;
@@ -218,7 +213,7 @@
     previous = previous || [];
     for (var i = 0; i < previous.length; i += 1) {
       var id = String(previous[i].p);
-      if (!seen[id] && id !== String(item.p) && !pendingIds[id]) {
+      if (!seen[id] && id !== String(item.p) && !pendingIds[id] && !previous[i].at) {
         held.push(stamp(previous[i], previous[i].at));
         seen[id] = true;
       }
