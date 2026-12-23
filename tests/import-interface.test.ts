@@ -85,8 +85,10 @@ function mockImportAdmin(options?: {
   pauseVersionDelete?: Promise<void>;
   onVersionDeletePaused?: () => void;
   throwMarkerDeleteOnce?: boolean;
+  throwMarkerDeleteTimes?: number;
   pauseClaim?: Promise<void>;
   onClaimPaused?: () => void;
+  lowReserveOnImportBatches?: number;
 }) {
   const customers = new Set(options?.customers ?? ["11", "22"]);
   const lists = new Map<string, { items: SavedItem[]; digest: string }>();
@@ -162,8 +164,13 @@ function mockImportAdmin(options?: {
   let versionWritePaused = false;
   let createPaused = false;
   let versionDeletePaused = false;
-  let threwMarkerDelete = false;
+  let markerDeleteThrows = 0;
+  const markerDeleteThrowLimit =
+    options?.throwMarkerDeleteTimes ?? (options?.throwMarkerDeleteOnce ? 1 : 0);
   let claimPaused = false;
+  let importBatchLists = 0;
+  let markerDeletes = 0;
+  let lowReserveOnImportBatches = options?.lowReserveOnImportBatches ?? 0;
 
   const cost = options?.throttle
     ? {
@@ -199,6 +206,11 @@ function mockImportAdmin(options?: {
           options?.lowReserveOnBatchRead &&
             query.includes("ImportBatchByHandle") &&
             batchReads === options.lowReserveOnBatchRead,
+        ) ||
+        Boolean(
+          lowReserveOnImportBatches &&
+            query.includes("ImportBatches") &&
+            importBatchLists === lowReserveOnImportBatches,
         );
       const callCost = low
         ? {
@@ -350,6 +362,7 @@ function mockImportAdmin(options?: {
         });
       }
       if (query.includes("ImportBatches")) {
+        importBatchLists += 1;
         return Response.json({
           data: {
             shop: { id: gid("Shop", "1") },
@@ -428,8 +441,9 @@ function mockImportAdmin(options?: {
         });
       }
       if (query.includes("DeleteImportBatchMarker")) {
-        if (options?.throwMarkerDeleteOnce && !threwMarkerDelete) {
-          threwMarkerDelete = true;
+        markerDeletes += 1;
+        if (markerDeleteThrows < markerDeleteThrowLimit) {
+          markerDeleteThrows += 1;
           throw new Error("creating marker delete timed out");
         }
         const fields = (variables.metafields ?? []) as Array<{ key: string }>;
@@ -863,6 +877,12 @@ function mockImportAdmin(options?: {
     },
     armLowReserveOnBatchReads() {
       lowReserveOnBatchReads = true;
+    },
+    armLowReserveOnImportBatches(count: number) {
+      lowReserveOnImportBatches = count;
+    },
+    markerDeleteCount() {
+      return markerDeletes;
     },
   };
 }
@@ -2563,7 +2583,7 @@ describe("import fix round 1", () => {
   });
 
   it("returns the batch id when creating-marker deletion times out", async () => {
-    const mock = mockImportAdmin({ throwMarkerDeleteOnce: true });
+    const mock = mockImportAdmin({ throwMarkerDeleteTimes: 5 });
     const submitted = await handleImportSubmit(
       submitRequest({ shop: SHOP, operations: [addOp()] }),
       mock.deps,
@@ -2573,12 +2593,27 @@ describe("import fix round 1", () => {
     await waitForImportIdle();
     expect(visibleStatus(mock, id)).toBe("complete");
     expect(stored(mock)).toHaveLength(1);
+    expect(mock.versions.has(`${id}_n`)).toBe(true);
+    const readsBefore = mock.batchReadHandles().filter((handle) => handle === id)
+      .length;
+    for (let index = 0; index < 3; index += 1) {
+      const later = await handleImportSubmit(
+        submitRequest({ shop: SHOP, operations: [] }),
+        mock.deps,
+      );
+      expect(later.status).toBe(200);
+      await waitForImportIdle();
+    }
+    expect(mock.versions.has(`${id}_n`)).toBe(false);
+    expect(
+      mock.batchReadHandles().filter((handle) => handle === id).length,
+    ).toBe(readsBefore);
   });
 
   it("adopts a committed batch after a lost state response and marker timeout", async () => {
     const mock = mockImportAdmin({
       throwVersionAfterCommitOnce: true,
-      throwMarkerDeleteOnce: true,
+      throwMarkerDeleteTimes: 5,
     });
     const submitted = await handleImportSubmit(
       submitRequest({ shop: SHOP, operations: [addOp()] }),
@@ -2593,7 +2628,82 @@ describe("import fix round 1", () => {
       return status === "processing";
     });
     expect(leftover).toHaveLength(0);
+    expect(mock.versions.has(`${id}_n`)).toBe(true);
+    const readsBefore = mock.batchReadHandles().filter((handle) => handle === id)
+      .length;
+    for (let index = 0; index < 3; index += 1) {
+      const later = await handleImportSubmit(
+        submitRequest({ shop: SHOP, operations: [] }),
+        mock.deps,
+      );
+      expect(later.status).toBe(200);
+      await waitForImportIdle();
+    }
+    expect(mock.versions.has(`${id}_n`)).toBe(false);
+    expect(
+      mock.batchReadHandles().filter((handle) => handle === id).length,
+    ).toBe(readsBefore);
   });
+
+  it("does not strand expired metafields when retention overlaps a delayed sweep", async () => {
+    const mock = mockImportAdmin({
+      throwVersionDeleteOnce: true,
+      settings: {
+        savedItemsLimit: 250,
+        importBatchRetentionDays: 90,
+      },
+    });
+    const first = await handleImportSubmit(
+      submitRequest({ shop: SHOP, operations: [addOp()] }),
+      mock.deps,
+    );
+    const { id } = (await first.json()) as { id: string };
+    await waitForImportIdle();
+    const boundary = Date.now() - 90 * 24 * 60 * 60 * 1000 + 1800;
+    mock.batches.get(id)!.fields.created_at = new Date(boundary).toISOString();
+
+    let paused = false;
+    let releasePause: () => void = () => undefined;
+    setThrottleSleepForTests(async (ms) => {
+      if (ms === RESERVE_WAIT_MS && !paused) {
+        paused = true;
+        await new Promise<void>((resolve) => {
+          releasePause = resolve;
+        });
+      }
+    });
+    mock.armLowReserveOnImportBatches(2);
+    const delayed = handleImportSubmit(
+      submitRequest({ shop: SHOP, operations: [] }),
+      { ...mock.deps, processInline: false },
+    );
+    await waitUntil(() => paused);
+    mock.armLowReserveOnImportBatches(0);
+    await new Promise((resolve) => setTimeout(resolve, 2400));
+    await expect(
+      handleImportSubmit(
+        submitRequest({ shop: SHOP, operations: [] }),
+        mock.deps,
+      ),
+    ).rejects.toThrow(/version delete timed out/);
+    expect(mock.batches.has(id)).toBe(true);
+    expect(mock.versions.get(`${id}_x`)?.value).toBe("deleting");
+
+    releasePause();
+    await delayed;
+    await handleImportSubmit(
+      submitRequest({ shop: SHOP, operations: [] }),
+      mock.deps,
+    );
+    await handleImportSubmit(
+      submitRequest({ shop: SHOP, operations: [] }),
+      mock.deps,
+    );
+    expect(mock.batches.has(id)).toBe(false);
+    expect([...mock.versions.keys()].filter((key) => key.startsWith(id))).toEqual(
+      [],
+    );
+  }, 15000);
 
   it("retries retention deletion until the version metafields are gone", async () => {
     const mock = mockImportAdmin({

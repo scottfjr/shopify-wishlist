@@ -69,6 +69,7 @@ export type ImportBatchRecord = {
   shopId: string;
   hasVersion: boolean;
   deleting: boolean;
+  marker: "deleting" | "abandoned" | null;
   creatingAt: string | null;
   compareDigests: Record<string, string | null>;
 };
@@ -645,6 +646,7 @@ function parseRecord(
     shopId: string;
     hasVersion: boolean;
     deleting: boolean;
+    marker: "deleting" | "abandoned" | null;
     creatingAt: string | null;
     compareDigests: Record<string, string | null>;
     fields: Record<string, string>;
@@ -676,6 +678,7 @@ function parseRecord(
     shopId: version.shopId,
     hasVersion: version.hasVersion,
     deleting: version.deleting,
+    marker: version.marker,
     creatingAt: version.creatingAt,
     compareDigests: version.compareDigests,
   };
@@ -789,10 +792,10 @@ async function deleteMarkers(
   }
 }
 
-async function releaseCreatingMarker(
+export async function releaseCreatingMarker(
   admin: AdminGraphqlClient,
   record: Pick<ImportBatchRecord, "shopId" | "handle">,
-  request: AdminRequest,
+  request: AdminRequest = adminJson,
 ): Promise<void> {
   // State is already committed. A leftover creating marker is housekeeping
   // for a later sweep, and must not fail the submission.
@@ -926,6 +929,7 @@ export async function createImportBatch(
     shopId,
     hasVersion: false,
     deleting: false,
+    marker: null,
     creatingAt: input.createdAt,
     compareDigests: emptyDigests(),
   };
@@ -974,9 +978,16 @@ export async function readImportBatch(
   });
   if (!data.metaobjectByHandle) return null;
   const version = versionSnapshot(data.shop);
+  const markerValue = data.shop.deleting?.value ?? null;
   return parseRecord(data.metaobjectByHandle, {
     shopId: data.shop.id,
     deleting: data.shop.deleting != null,
+    marker:
+      markerValue === "abandoned"
+        ? "abandoned"
+        : data.shop.deleting != null
+          ? "deleting"
+          : null,
     creatingAt: data.shop.creating?.value ?? null,
     ...version,
   });
@@ -1081,6 +1092,7 @@ export async function listImportBatches(
           shopId: data.shop.id,
           hasVersion: false,
           deleting: false,
+          marker: null,
           creatingAt: null,
           compareDigests: emptyDigests(),
           fields: {},
@@ -1096,11 +1108,24 @@ export async function listImportBatches(
 export async function listImportBatchStateIndex(
   admin: AdminGraphqlClient,
   request: AdminRequest = adminJson,
-): Promise<Map<string, { status?: string; deleting: boolean; creatingAt: string | null }>> {
+): Promise<
+  Map<
+    string,
+    {
+      status?: string;
+      marker: "deleting" | "abandoned" | null;
+      creatingAt: string | null;
+    }
+  >
+> {
   await ensureImportBatchDefinition(admin, request);
   const index = new Map<
     string,
-    { status?: string; deleting: boolean; creatingAt: string | null }
+    {
+      status?: string;
+      marker: "deleting" | "abandoned" | null;
+      creatingAt: string | null;
+    }
   >();
   let cursor: string | null = null;
   let hasNextPage = true;
@@ -1118,11 +1143,13 @@ export async function listImportBatchStateIndex(
       const handle = key.replace(/_[snx]$/, "");
       if (handle === key || !handle.startsWith("imp-")) continue;
       const current = index.get(handle) ?? {
-        deleting: false,
+        marker: null,
         creatingAt: null,
       };
       if (key.endsWith("_s") && node.value) current.status = node.value;
-      if (key.endsWith("_x")) current.deleting = true;
+      if (key.endsWith("_x")) {
+        current.marker = node.value === "abandoned" ? "abandoned" : "deleting";
+      }
       if (key.endsWith("_n")) current.creatingAt = node.value;
       index.set(handle, current);
     }
@@ -1251,7 +1278,14 @@ export async function finishClaimedImportBatch(
   record: Pick<ImportBatchRecord, "metaobjectId" | "handle" | "shopId">,
   request: AdminRequest = adminJson,
 ): Promise<void> {
-  await finishAbandonedImportBatch(admin, record, request);
+  const latest = await readImportBatch(admin, record.handle, request);
+  if (!latest) return;
+  // Retention deletion and a cleanup claim share the `_x` key but not
+  // the finish path. Only an abandoned claim on a batch that never held
+  // results may delete the metaobject and keep the tombstone fields.
+  if (latest.marker !== "abandoned") return;
+  if (latest.status === "complete" || latest.results.length > 0) return;
+  await finishAbandonedImportBatch(admin, latest, request);
 }
 
 export async function deleteImportBatch(

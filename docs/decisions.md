@@ -1365,3 +1365,24 @@ sweep. The submission still returns the batch id and starts the
 worker. A later submission treats a creating marker together with
 committed state as a batch to adopt and recover.
 
+D-071 distinguishes the retention marker from the cleanup claim
+and retries creating-marker deletion on every later observer.
+
+## D-071 — Retention deletion and cleanup claims stay on separate finish paths
+
+Date: 23 Dec 2026
+Status: implemented for Brief #9 fix round 7
+
+The `_x` marker stores `deleting` for retention and `abandoned` for
+a cleanup claim. Those values are read as different states. Cleanup
+may finish only an abandoned claim on a batch that never held
+results, and that finish may keep the tombstone fields. A batch that
+has held results is deleted only by retention, which removes the
+fields and the metaobject and confirms both gone.
+
+Any path that observes committed state still carrying a creating
+marker clears that marker. Adoption and completion both do this. A
+failed clear is logged and left for the next observer. A completed
+batch is not fully re-read on later submissions once the marker is
+gone.
+

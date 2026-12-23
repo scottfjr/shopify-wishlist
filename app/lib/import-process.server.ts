@@ -18,6 +18,7 @@ import {
   listImportBatches,
   listImportBatchStateIndex,
   readImportBatch,
+  releaseCreatingMarker,
   writeImportBatchProgress,
   writeImportGroupCommit,
   type ImportBatchRecord,
@@ -407,6 +408,10 @@ async function failImportBatch(
   if (written === "stale") {
     return (await readImportBatch(admin, snapshot.handle, callAdmin)) ?? latest;
   }
+  if (latest.creatingAt) {
+    await releaseCreatingMarker(admin, latest, callAdmin);
+    latest.creatingAt = null;
+  }
   return latest;
 }
 
@@ -432,6 +437,10 @@ export async function processImportBatch(
     const record = await readImportBatch(admin, handle, callAdmin);
     if (!record) return null;
     if (record.deleting || !record.hasVersion) return record;
+    if (record.creatingAt) {
+      await releaseCreatingMarker(admin, record, callAdmin);
+      record.creatingAt = null;
+    }
     if (record.status !== "processing") return record;
     if (!record.operations.length && record.itemCount > 0) {
       return failImportBatch(admin, record);
@@ -554,6 +563,10 @@ export async function processImportBatch(
 
     record.status = "complete";
     const persisted = await persistImportBatch(admin, record);
+    if (persisted?.creatingAt) {
+      await releaseCreatingMarker(admin, persisted, callAdmin);
+      persisted.creatingAt = null;
+    }
     return persisted;
   } catch (error) {
     logError("import_batch_processing_failed", {
@@ -579,6 +592,10 @@ export async function recoverImportBatch(
   const record = await readImportBatch(admin, handle, callAdmin);
   if (!record) return null;
   if (record.deleting || !record.hasVersion) return record;
+  if (record.creatingAt) {
+    await releaseCreatingMarker(admin, record, callAdmin);
+    record.creatingAt = null;
+  }
   if (record.status !== "processing") return record;
   if (running.has(record.handle)) return record;
   if (!record.operations.length && record.itemCount > 0) {
@@ -606,19 +623,20 @@ export async function resolveVersionlessImportBatches(
   const index = await listImportBatchStateIndex(admin, callAdmin);
   for (const listed of records) {
     const state = index.get(listed.handle);
-    if (state?.deleting && state.status) {
+    if (state?.marker === "abandoned") {
       await finishClaimedImportBatch(admin, listed, callAdmin);
       continue;
     }
-    if (state?.deleting) continue;
+    if (state?.marker === "deleting") continue;
     if (state?.status && state.creatingAt) {
-      adopted.push(listed.handle);
+      await releaseCreatingMarker(admin, listed, callAdmin);
+      if (state.status === "processing") adopted.push(listed.handle);
       continue;
     }
     if (state?.status) continue;
     if (running.has(listed.handle)) continue;
     const record = await readImportBatch(admin, listed.handle, callAdmin);
-    if (!record || record.hasVersion || record.deleting) continue;
+    if (!record || record.hasVersion || record.marker) continue;
     await deleteUnstartedImportBatch(admin, record, callAdmin);
   }
   return adopted;
