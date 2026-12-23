@@ -164,41 +164,131 @@ export function isPositiveWholeNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 1;
 }
 
+const SELECTOR_IDENT = /^-?[_a-zA-Z][_a-zA-Z0-9-]*/;
+const ATTR_OPERATORS = ["^=", "$=", "*=", "~=", "|=", "="];
+
 export function isValidSelector(selector: string): boolean {
   const text = selector.trim();
   if (!text) return false;
-  if (/[{}]/.test(text)) return false;
-  let quote = "";
-  let square = 0;
-  let round = 0;
-  for (let i = 0; i < text.length; i += 1) {
-    const ch = text.charAt(i);
-    if (quote) {
-      if (ch === quote) quote = "";
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      continue;
-    }
-    if (ch === "[") square += 1;
-    if (ch === "]") square -= 1;
-    if (ch === "(") round += 1;
-    if (ch === ")") round -= 1;
-    if (square < 0 || round < 0) return false;
-  }
-  if (quote || square !== 0 || round !== 0) return false;
   const parts = splitSelectorList(text);
-  return (
-    parts.length > 0 &&
-    parts.every((part) => {
-      const branch = part.trim();
-      if (!branch) return false;
-      if (/:{3,}/.test(branch)) return false;
-      if (/^[>+~]/.test(branch) || /[>+~]$/.test(branch)) return false;
-      return /[[A-Za-z0-9_#.:*\]]/.test(branch);
-    })
-  );
+  return parts.length > 0 && parts.every((part) => parseComplexSelector(part.trim()));
+}
+
+function parseComplexSelector(selector: string): boolean {
+  if (!selector) return false;
+  let i = 0;
+  let needCompound = true;
+  while (i < selector.length) {
+    while (selector[i] === " ") i += 1;
+    if (i >= selector.length) break;
+    if (selector[i] === ">" || selector[i] === "+" || selector[i] === "~") {
+      if (needCompound) return false;
+      i += 1;
+      needCompound = true;
+      continue;
+    }
+    const next = parseCompoundSelector(selector, i);
+    if (next == null) return false;
+    i = next;
+    needCompound = false;
+  }
+  return !needCompound;
+}
+
+function parseCompoundSelector(selector: string, start: number): number | null {
+  let i = start;
+  let saw = false;
+  if (selector[i] === "*") {
+    saw = true;
+    i += 1;
+  } else {
+    const type = SELECTOR_IDENT.exec(selector.slice(i));
+    if (type) {
+      saw = true;
+      i += type[0].length;
+    }
+  }
+  while (i < selector.length) {
+    const ch = selector[i];
+    if (ch === "." || ch === "#") {
+      const ident = SELECTOR_IDENT.exec(selector.slice(i + 1));
+      if (!ident) return null;
+      i += 1 + ident[0].length;
+      saw = true;
+      continue;
+    }
+    if (ch === "[") {
+      const next = parseAttributeSelector(selector, i);
+      if (next == null) return null;
+      i = next;
+      saw = true;
+      continue;
+    }
+    if (ch === ":") {
+      const next = parsePseudoSelector(selector, i);
+      if (next == null) return null;
+      i = next;
+      saw = true;
+      continue;
+    }
+    break;
+  }
+  return saw ? i : null;
+}
+
+function parseAttributeSelector(selector: string, start: number): number | null {
+  let i = start + 1;
+  while (selector[i] === " ") i += 1;
+  const name = SELECTOR_IDENT.exec(selector.slice(i));
+  if (!name) return null;
+  i += name[0].length;
+  while (selector[i] === " ") i += 1;
+  if (selector[i] === "]") return i + 1;
+  const operator = ATTR_OPERATORS.find((entry) => selector.startsWith(entry, i));
+  if (!operator) return null;
+  i += operator.length;
+  while (selector[i] === " ") i += 1;
+  if (selector[i] === '"' || selector[i] === "'") {
+    const quote = selector[i];
+    i += 1;
+    while (i < selector.length && selector[i] !== quote) i += 1;
+    if (selector[i] !== quote) return null;
+    i += 1;
+  } else {
+    const value = SELECTOR_IDENT.exec(selector.slice(i));
+    if (!value) return null;
+    i += value[0].length;
+  }
+  while (selector[i] === " ") i += 1;
+  if (selector[i] === "i" || selector[i] === "I" || selector[i] === "s" || selector[i] === "S") {
+    i += 1;
+    while (selector[i] === " ") i += 1;
+  }
+  return selector[i] === "]" ? i + 1 : null;
+}
+
+function parsePseudoSelector(selector: string, start: number): number | null {
+  let i = start + 1;
+  if (selector[i] === ":") i += 1;
+  const name = SELECTOR_IDENT.exec(selector.slice(i));
+  if (!name) return null;
+  i += name[0].length;
+  if (selector[i] !== "(") return i;
+  let depth = 1;
+  i += 1;
+  const innerStart = i;
+  while (i < selector.length && depth > 0) {
+    if (selector[i] === "(") depth += 1;
+    if (selector[i] === ")") depth -= 1;
+    i += 1;
+  }
+  if (depth !== 0) return null;
+  const inner = selector.slice(innerStart, i - 1).trim();
+  if (!inner) return null;
+  if (name[0] === "not" || name[0] === "is" || name[0] === "where") {
+    return isValidSelector(inner) ? i : null;
+  }
+  return i;
 }
 
 function splitSelectorList(selector: string): string[] {
@@ -412,7 +502,7 @@ export function parseSettingsDocument(rawValue: string | null): ParsedSettings {
         }
         const record = entry as Record<string, unknown>;
         const override: MarketOverride = {};
-        if ("enabled" in record && record.enabled !== undefined) {
+        if ("enabled" in record) {
           if (record.enabled === true || record.enabled === false) {
             override.enabled = record.enabled;
           } else {
@@ -420,7 +510,7 @@ export function parseSettingsDocument(rawValue: string | null): ParsedSettings {
             logError("settings_damaged", { setting: "enabled", marketKey });
           }
         }
-        if ("unavailableItems" in record && record.unavailableItems !== undefined) {
+        if ("unavailableItems" in record) {
           if (record.unavailableItems === "show" || record.unavailableItems === "hide") {
             override.unavailableItems = record.unavailableItems;
           } else {
@@ -431,7 +521,7 @@ export function parseSettingsDocument(rawValue: string | null): ParsedSettings {
             });
           }
         }
-        if ("retentionDays" in record && record.retentionDays !== undefined) {
+        if ("retentionDays" in record) {
           if (isPositiveWholeNumber(record.retentionDays)) {
             override.retentionDays = record.retentionDays;
           } else {
@@ -439,7 +529,7 @@ export function parseSettingsDocument(rawValue: string | null): ParsedSettings {
             logError("settings_damaged", { setting: "retentionDays", marketKey });
           }
         }
-        if ("expiryEnabled" in record && record.expiryEnabled !== undefined) {
+        if ("expiryEnabled" in record) {
           if (record.expiryEnabled === true || record.expiryEnabled === false) {
             override.expiryEnabled = record.expiryEnabled;
           } else {
@@ -542,14 +632,24 @@ export function resolveMarketSettings(
 
   let retentionDays: number | null = parsed.retentionDays;
   let expiryEnabled: boolean | null = parsed.expiryEnabled;
-  let expirySkip = parsed.damage.retentionDays || parsed.damage.expiryEnabled;
-  if (marketFlags?.retentionDays || marketFlags?.expiryEnabled) {
+  let expirySkip = false;
+  if (marketFlags?.retentionDays) {
     expirySkip = true;
     retentionDays = null;
+  } else if (override.retentionDays !== undefined) {
+    retentionDays = override.retentionDays;
+  } else if (parsed.damage.retentionDays) {
+    expirySkip = true;
+    retentionDays = null;
+  }
+  if (marketFlags?.expiryEnabled) {
+    expirySkip = true;
     expiryEnabled = null;
-  } else {
-    if (override.retentionDays !== undefined) retentionDays = override.retentionDays;
-    if (override.expiryEnabled !== undefined) expiryEnabled = override.expiryEnabled;
+  } else if (override.expiryEnabled !== undefined) {
+    expiryEnabled = override.expiryEnabled;
+  } else if (parsed.damage.expiryEnabled) {
+    expirySkip = true;
+    expiryEnabled = null;
   }
 
   return {

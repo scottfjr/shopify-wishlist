@@ -14,7 +14,7 @@ import {
   parseSettingsDocument,
   resolveMarketSettings,
 } from "./settings-document";
-import { readStoredSettings } from "./settings.server";
+import { readStoredSettingsWithCost } from "./settings.server";
 
 export const EXPIRY_WRITE_BATCH = 25;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -25,6 +25,8 @@ export type ExpiryReport = {
   itemsRemoved: number;
   listsSkipped: number;
 };
+
+export type ExpiryIncomplete = { incomplete: true };
 
 export type ExpiryDryRun = {
   customersAffected: number;
@@ -148,13 +150,21 @@ export function itemHasExpired(
 ): boolean {
   const instant = effectiveInstant(item);
   if (instant == null) return false;
-  return nowMs - instant >= retentionDays * DAY_MS;
+  return nowMs - instant > retentionDays * DAY_MS;
 }
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => {
     setTimeout(resolve, ms);
   });
+}
+
+let expirySleep: (ms: number) => Promise<void> = sleep;
+
+export function setExpirySleepForTests(
+  impl: ((ms: number) => Promise<void>) | null,
+): void {
+  expirySleep = impl ?? sleep;
 }
 
 async function callAdmin<T>(
@@ -206,6 +216,7 @@ async function readBulkLists(
     throw new Error("Bulk operation did not start");
   }
 
+  let completed = false;
   let url: string | null = null;
   for (let poll = 0; poll < 120; poll += 1) {
     const status = await callAdmin<{
@@ -218,6 +229,7 @@ async function readBulkLists(
     const operation = status.bulkOperation;
     if (!operation) throw new Error("Bulk operation disappeared");
     if (operation.status === "COMPLETED") {
+      completed = true;
       url = operation.url;
       break;
     }
@@ -226,7 +238,10 @@ async function readBulkLists(
         `Bulk operation ${operation.status}${operation.errorCode ? `: ${operation.errorCode}` : ""}`,
       );
     }
-    await sleep(500);
+    await expirySleep(500);
+  }
+  if (!completed) {
+    throw new Error("Bulk read did not complete");
   }
   if (url == null) {
     return { customersScanned: 0, lists: [] };
@@ -359,6 +374,49 @@ async function writeBatch(
   );
 }
 
+async function refreshPlan(
+  admin: AdminGraphqlClient,
+  list: ListRecord,
+  parsed: ReturnType<typeof parseSettingsDocument>,
+  nowMs: number,
+): Promise<(ListRecord & { next: SavedItem[]; removed: number }) | null> {
+  const fresh = await rereadList(admin, list.customerGid, list.key);
+  if (!fresh) return null;
+  const resolved = resolveMarketSettings(parsed, fresh.marketKey);
+  if (
+    resolved.expirySkip ||
+    resolved.retentionDays == null ||
+    resolved.expiryEnabled === false
+  ) {
+    return null;
+  }
+  const next = fresh.items.filter(
+    (item) => !itemHasExpired(item, resolved.retentionDays!, nowMs),
+  );
+  const removed = fresh.items.length - next.length;
+  return removed > 0 ? { ...fresh, next, removed } : null;
+}
+
+async function writeOneList(
+  admin: AdminGraphqlClient,
+  list: ListRecord & { next: SavedItem[]; removed: number },
+  parsed: ReturnType<typeof parseSettingsDocument>,
+  nowMs: number,
+  attemptsUsed: number,
+): Promise<{ removed: number; skipped: boolean }> {
+  let pending: (ListRecord & { next: SavedItem[]; removed: number }) | null =
+    list;
+  for (let attempt = attemptsUsed; attempt <= MAX_WRITE_ATTEMPTS; attempt += 1) {
+    if (!pending) return { removed: 0, skipped: false };
+    const outcome = await writeBatch(admin, [pending]);
+    if (outcome === "written") return { removed: pending.removed, skipped: false };
+    pending = await refreshPlan(admin, pending, parsed, nowMs);
+  }
+  if (!pending) return { removed: 0, skipped: false };
+  logError("expiry_list_skipped", { lists: 1 });
+  return { removed: 0, skipped: true };
+}
+
 async function applyPlans(
   admin: AdminGraphqlClient,
   planned: Array<ListRecord & { next: SavedItem[]; removed: number }>,
@@ -371,46 +429,58 @@ async function applyPlans(
 
   while (queue.length) {
     const batch = queue.splice(0, EXPIRY_WRITE_BATCH);
-    let pending = batch;
-    let settled = false;
-    for (let attempt = 1; attempt <= MAX_WRITE_ATTEMPTS; attempt += 1) {
-      const outcome = await writeBatch(admin, pending);
-      if (outcome === "written") {
-        itemsRemoved += pending.reduce((sum, list) => sum + list.removed, 0);
-        settled = true;
-        break;
-      }
-      const retried: typeof pending = [];
-      for (const list of pending) {
-        const fresh = await rereadList(admin, list.customerGid, list.key);
-        if (!fresh) continue;
-        const resolved = resolveMarketSettings(parsed, fresh.marketKey);
-        if (
-          resolved.expirySkip ||
-          resolved.retentionDays == null ||
-          resolved.expiryEnabled === false
-        ) {
-          continue;
-        }
-        const next = fresh.items.filter(
-          (item) => !itemHasExpired(item, resolved.retentionDays!, nowMs),
-        );
-        const removed = fresh.items.length - next.length;
-        if (removed > 0) retried.push({ ...fresh, next, removed });
-      }
-      pending = retried;
-      if (!pending.length) {
-        settled = true;
-        break;
-      }
+    const outcome = await writeBatch(admin, batch);
+    if (outcome === "written") {
+      itemsRemoved += batch.reduce((sum, list) => sum + list.removed, 0);
+      continue;
     }
-    if (!settled) {
-      listsSkipped += pending.length;
-      logError("expiry_list_skipped", { lists: pending.length });
+    for (const list of batch) {
+      const refreshed = await refreshPlan(admin, list, parsed, nowMs);
+      if (!refreshed) continue;
+      const result = await writeOneList(admin, refreshed, parsed, nowMs, 2);
+      itemsRemoved += result.removed;
+      if (result.skipped) listsSkipped += 1;
     }
   }
 
   return { itemsRemoved, listsSkipped };
+}
+
+const previews = new Map<
+  string,
+  { actor: string; digest: string | null }
+>();
+
+function previewKey(shop: string, actor: string): string {
+  return `${shop}:${actor}`;
+}
+
+export function rememberExpiryPreview(
+  shop: string,
+  actor: string,
+  digest: string | null,
+): void {
+  previews.set(previewKey(shop, actor), { actor, digest });
+}
+
+export function consumeExpiryPreview(
+  shop: string,
+  actor: string,
+  digest: string | null,
+): boolean {
+  const stored = previews.get(previewKey(shop, actor));
+  previews.delete(previewKey(shop, actor));
+  return Boolean(stored && stored.actor === actor && stored.digest === digest);
+}
+
+export function resetExpiryPreviewsForTests(): void {
+  previews.clear();
+}
+
+async function readSettingsForRun(admin: AdminGraphqlClient) {
+  const stored = await readStoredSettingsWithCost(admin);
+  await waitForReserve(stored.throttleStatus);
+  return stored;
 }
 
 export async function dryRunExpiry(
@@ -418,9 +488,11 @@ export async function dryRunExpiry(
   options?: {
     nowMs?: number;
     download?: (url: string) => Promise<string>;
+    shop?: string;
+    actor?: string;
   },
-): Promise<ExpiryDryRun> {
-  const stored = await readStoredSettings(admin);
+): Promise<ExpiryDryRun & { version: string | null }> {
+  const stored = await readSettingsForRun(admin);
   const bulk = await readBulkLists(admin, options?.download);
   const { planned } = planRemovals(
     bulk.lists,
@@ -428,9 +500,13 @@ export async function dryRunExpiry(
     options?.nowMs ?? Date.now(),
   );
   const customers = new Set(planned.map((list) => list.customerGid));
+  if (options?.shop && options.actor) {
+    rememberExpiryPreview(options.shop, options.actor, stored.compareDigest);
+  }
   return {
     customersAffected: customers.size,
     itemsAffected: planned.reduce((sum, list) => sum + list.removed, 0),
+    version: stored.compareDigest,
   };
 }
 
@@ -440,13 +516,13 @@ export async function runExpiry(input: {
   actor: string;
   nowMs?: number;
   download?: (url: string) => Promise<string>;
-}): Promise<ExpiryReport | { alreadyRunning: true }> {
+}): Promise<ExpiryReport | { alreadyRunning: true } | ExpiryIncomplete> {
   if (running.has(input.shop)) {
     return { alreadyRunning: true };
   }
   running.add(input.shop);
   try {
-    const stored = await readStoredSettings(input.admin);
+    const stored = await readSettingsForRun(input.admin);
     const nowMs = input.nowMs ?? Date.now();
     const bulk = await readBulkLists(input.admin, input.download);
     const { planned, skipped } = planRemovals(bulk.lists, stored.parsed, nowMs);
@@ -476,9 +552,22 @@ export async function runExpiry(input: {
     logInfo("expiry_run_completed", { ...report });
     return report;
   } catch (error) {
-    logError("expiry_run_failed", {
-      error: error instanceof Error ? error.message : String(error),
-    });
+    const message = error instanceof Error ? error.message : String(error);
+    logError("expiry_run_failed", { error: message });
+    if (message === "Bulk read did not complete") {
+      await appendChangeLog(input.admin, {
+        actor: input.actor,
+        summary: "Expiry run incomplete",
+        details: {
+          setting: "expiry_run",
+          market: null,
+          oldValue: null,
+          newValue: null,
+          status: "expiry_incomplete",
+        },
+      });
+      return { incomplete: true };
+    }
     throw error;
   } finally {
     running.delete(input.shop);

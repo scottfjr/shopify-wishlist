@@ -150,6 +150,11 @@
               api.readGuestList(state.marketKey, storage),
             );
           }
+          if (guestResult.refused) {
+            core.showStatus(block, strings.failed);
+            core.announce(strings.failed);
+            return;
+          }
           if (guestResult.removed) {
             var guestMessage = core.interpolate(strings.removedOldest, guestResult.removed.p);
             core.showStatus(block, guestMessage);

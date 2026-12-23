@@ -1,27 +1,29 @@
 {%- liquid
   assign market_key = localization.market.metafields["$app"].saved_items_key.value
   assign settings_value = shop.metafields["$app"].settings.value
+  assign settings_json = settings_value | json
   assign unavailable_items = "show"
-  if settings_value.unavailableItems == "hide"
-    assign unavailable_items = "hide"
+  if settings_json contains '"unavailableItems":'
+    if settings_value.unavailableItems == "hide"
+      assign unavailable_items = "hide"
+    else
+      assign unavailable_items = "show"
+    endif
   endif
-  if settings_value.unavailableItems != blank and settings_value.unavailableItems != "show" and settings_value.unavailableItems != "hide"
-    assign unavailable_items = "show"
-  endif
-  assign market_unavailable = settings_value.markets[market_key].unavailableItems
-  if market_unavailable == "hide"
-    assign unavailable_items = "hide"
-  elsif market_unavailable == "show"
-    assign unavailable_items = "show"
-  elsif market_unavailable != blank
-    assign unavailable_items = "show"
+  assign market_entry = settings_value.markets[market_key]
+  assign market_json = market_entry | json
+  if market_json contains '"unavailableItems":'
+    if market_entry.unavailableItems == "hide"
+      assign unavailable_items = "hide"
+    else
+      assign unavailable_items = "show"
+    endif
   endif
   assign market_enabled = true
-  if market_key != blank and settings_value.markets[market_key].enabled == false
-    assign market_enabled = false
-  endif
-  if market_key != blank and settings_value.markets[market_key].enabled != blank and settings_value.markets[market_key].enabled != true and settings_value.markets[market_key].enabled != false
-    assign market_enabled = false
+  if market_key != blank and market_json contains '"enabled":'
+    unless market_entry.enabled == true
+      assign market_enabled = false
+    endunless
   endif
   assign empty_link = block.settings.empty_link
   if empty_link == blank

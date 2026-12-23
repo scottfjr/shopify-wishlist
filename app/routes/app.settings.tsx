@@ -236,7 +236,7 @@ export default function SettingsPage() {
             : "No settings were changed."}
         </s-banner>
       )}
-      <Form method="post">
+      <Form method="post" key={data.version}>
         <input type="hidden" name="version" value={data.version} />
         <s-section heading="Saved items limit">
           <label>

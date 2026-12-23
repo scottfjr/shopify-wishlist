@@ -6,7 +6,12 @@ import type {
 import { Form, useActionData, useLoaderData } from "react-router";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import { authenticate } from "../shopify.server";
-import { dryRunExpiry, runExpiry } from "../lib/expiry.server";
+import {
+  consumeExpiryPreview,
+  dryRunExpiry,
+  runExpiry,
+} from "../lib/expiry.server";
+import { readStoredSettings } from "../lib/settings.server";
 import { staffIdentity } from "../lib/staff.server";
 import { logError } from "../lib/log.server";
 
@@ -29,10 +34,20 @@ export const action = async ({ request }: ActionFunctionArgs) => {
 
   try {
     if (intent === "dry-run") {
-      const preview = await dryRunExpiry(admin);
+      const preview = await dryRunExpiry(admin, {
+        shop: session.shop,
+        actor,
+      });
       return { ok: true as const, preview };
     }
     if (intent === "run") {
+      const stored = await readStoredSettings(admin);
+      if (!consumeExpiryPreview(session.shop, actor, stored.compareDigest)) {
+        return {
+          ok: false as const,
+          error: "Run expiry now and confirm the preview before starting a run.",
+        };
+      }
       const result = await runExpiry({
         shop: session.shop,
         admin,
@@ -42,6 +57,12 @@ export const action = async ({ request }: ActionFunctionArgs) => {
         return {
           ok: false as const,
           error: "An expiry run is already in progress.",
+        };
+      }
+      if ("incomplete" in result) {
+        return {
+          ok: false as const,
+          error: "The expiry read did not complete. No counts were recorded.",
         };
       }
       return { ok: true as const, report: result };

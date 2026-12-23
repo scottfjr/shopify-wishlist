@@ -88,6 +88,24 @@ describe("settings form validation", () => {
     expect(() =>
       validateSettingsForm(form({ tileContainerSelector: ":::bad" })),
     ).toThrow(/selector/);
+    for (const tileContainerSelector of [".", "[data-id=]", "123"]) {
+      expect(() => validateSettingsForm(form({ tileContainerSelector }))).toThrow(
+        /selector/,
+      );
+    }
+  });
+
+  it("resolves a valid market retention override when the global retention is damaged", () => {
+    const parsed = parseSettingsDocument(
+      JSON.stringify({
+        retentionDays: "nope",
+        expiryEnabled: true,
+        markets: { eu: { retentionDays: 30 } },
+      }),
+    );
+    expect(resolveMarketSettings(parsed, "eu").expirySkip).toBe(false);
+    expect(resolveMarketSettings(parsed, "eu").retentionDays).toBe(30);
+    expect(resolveMarketSettings(parsed, "us").expirySkip).toBe(true);
   });
 
   it("accepts the launch defaults", () => {

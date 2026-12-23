@@ -1,4 +1,8 @@
 import { adminJson, type AdminGraphqlClient } from "./admin";
+import {
+  adminJsonWithCost,
+  type ThrottleStatus,
+} from "./admin-cost.server";
 import { appendChangeLog } from "./change-log.server";
 import { logError, logInfo } from "./log.server";
 import {
@@ -6,8 +10,6 @@ import {
   MARKER_DEFAULTS,
   SYSTEM_MAX,
   SettingsValidationError,
-  footprintPixels,
-  markerValue,
   parseSettingsDocument,
   resolveMarketSettings,
   settingsAreDamaged,
@@ -117,6 +119,27 @@ export async function readStoredSettings(
   };
 }
 
+export async function readStoredSettingsWithCost(
+  admin: AdminGraphqlClient,
+): Promise<StoredSettings & { throttleStatus: ThrottleStatus | null }> {
+  const result = await adminJsonWithCost<{
+    shop: {
+      id: string;
+      metafield: { value: string; compareDigest: string } | null;
+    };
+  }>(admin, SHOP_SETTINGS_QUERY);
+  const current = {
+    shopId: result.data.shop.id,
+    rawSettings: result.data.shop.metafield?.value ?? null,
+    compareDigest: result.data.shop.metafield?.compareDigest ?? null,
+  };
+  return {
+    ...current,
+    parsed: parseSettingsDocument(current.rawSettings),
+    throttleStatus: result.throttleStatus,
+  };
+}
+
 export async function readSettings(
   admin: AdminGraphqlClient,
 ): Promise<AppSettings> {
@@ -181,36 +204,123 @@ function sameValue(left: unknown, right: unknown): boolean {
   return JSON.stringify(left) === JSON.stringify(right);
 }
 
+function storedOrDefault(
+  raw: Record<string, unknown>,
+  key: string,
+  fallback: unknown,
+): unknown {
+  return key in raw ? raw[key] : fallback;
+}
+
 function currentComparable(parsed: ParsedSettings): Record<string, unknown> {
+  const raw = parsed.absent ? {} : parsed.raw;
   return {
-    savedItemsLimit:
-      parsed.savedItemsLimit ?? DEFAULT_SETTINGS.savedItemsLimit,
-    unavailableItems:
-      parsed.unavailableItems ?? DEFAULT_SETTINGS.unavailableItems,
-    retentionDays: parsed.retentionDays ?? DEFAULT_SETTINGS.retentionDays,
-    expiryEnabled: parsed.expiryEnabled ?? DEFAULT_SETTINGS.expiryEnabled,
-    markets: parsed.markets,
-    tileContainerSelector: markerValue(parsed.raw, "tileContainerSelector"),
-    productIdSources: markerValue(parsed.raw, "productIdSources"),
-    heartPlaceholderSelector: markerValue(parsed.raw, "heartPlaceholderSelector"),
-    heartFootprintWidth: footprintPixels(parsed).width || MARKER_DEFAULTS.heartFootprintWidth,
-    heartFootprintHeight:
-      footprintPixels(parsed).height || MARKER_DEFAULTS.heartFootprintHeight,
-    priceSelector: markerValue(parsed.raw, "priceSelector"),
-    priceAmountAttribute: markerValue(parsed.raw, "priceAmountAttribute"),
-    priceCurrencyAttribute: markerValue(parsed.raw, "priceCurrencyAttribute"),
-    priceMaxAttribute: markerValue(parsed.raw, "priceMaxAttribute"),
-    formProductIdSelector: markerValue(parsed.raw, "formProductIdSelector"),
-    variantInputSelector: markerValue(parsed.raw, "variantInputSelector"),
-    quickViewSelector: markerValue(parsed.raw, "quickViewSelector"),
-    quickViewProductIdSelector: markerValue(parsed.raw, "quickViewProductIdSelector"),
-    quickViewProductIdAttribute: markerValue(
-      parsed.raw,
-      "quickViewProductIdAttribute",
+    savedItemsLimit: storedOrDefault(
+      raw,
+      "savedItemsLimit",
+      DEFAULT_SETTINGS.savedItemsLimit,
     ),
-    countMarkerSelector: markerValue(parsed.raw, "countMarkerSelector"),
-    tileNameSelector: markerValue(parsed.raw, "tileNameSelector"),
-    surfaceRules: markerValue(parsed.raw, "surfaceRules"),
+    unavailableItems: storedOrDefault(
+      raw,
+      "unavailableItems",
+      DEFAULT_SETTINGS.unavailableItems,
+    ),
+    retentionDays: storedOrDefault(
+      raw,
+      "retentionDays",
+      DEFAULT_SETTINGS.retentionDays,
+    ),
+    expiryEnabled: storedOrDefault(
+      raw,
+      "expiryEnabled",
+      DEFAULT_SETTINGS.expiryEnabled,
+    ),
+    markets: raw.markets,
+    tileContainerSelector: storedOrDefault(
+      raw,
+      "tileContainerSelector",
+      MARKER_DEFAULTS.tileContainerSelector,
+    ),
+    productIdSources: storedOrDefault(
+      raw,
+      "productIdSources",
+      MARKER_DEFAULTS.productIdSources,
+    ),
+    heartPlaceholderSelector: storedOrDefault(
+      raw,
+      "heartPlaceholderSelector",
+      MARKER_DEFAULTS.heartPlaceholderSelector,
+    ),
+    heartFootprintWidth: storedOrDefault(
+      raw,
+      "heartFootprintWidth",
+      MARKER_DEFAULTS.heartFootprintWidth,
+    ),
+    heartFootprintHeight: storedOrDefault(
+      raw,
+      "heartFootprintHeight",
+      MARKER_DEFAULTS.heartFootprintHeight,
+    ),
+    priceSelector: storedOrDefault(
+      raw,
+      "priceSelector",
+      MARKER_DEFAULTS.priceSelector,
+    ),
+    priceAmountAttribute: storedOrDefault(
+      raw,
+      "priceAmountAttribute",
+      MARKER_DEFAULTS.priceAmountAttribute,
+    ),
+    priceCurrencyAttribute: storedOrDefault(
+      raw,
+      "priceCurrencyAttribute",
+      MARKER_DEFAULTS.priceCurrencyAttribute,
+    ),
+    priceMaxAttribute: storedOrDefault(
+      raw,
+      "priceMaxAttribute",
+      MARKER_DEFAULTS.priceMaxAttribute,
+    ),
+    formProductIdSelector: storedOrDefault(
+      raw,
+      "formProductIdSelector",
+      MARKER_DEFAULTS.formProductIdSelector,
+    ),
+    variantInputSelector: storedOrDefault(
+      raw,
+      "variantInputSelector",
+      MARKER_DEFAULTS.variantInputSelector,
+    ),
+    quickViewSelector: storedOrDefault(
+      raw,
+      "quickViewSelector",
+      MARKER_DEFAULTS.quickViewSelector,
+    ),
+    quickViewProductIdSelector: storedOrDefault(
+      raw,
+      "quickViewProductIdSelector",
+      MARKER_DEFAULTS.quickViewProductIdSelector,
+    ),
+    quickViewProductIdAttribute: storedOrDefault(
+      raw,
+      "quickViewProductIdAttribute",
+      MARKER_DEFAULTS.quickViewProductIdAttribute,
+    ),
+    countMarkerSelector: storedOrDefault(
+      raw,
+      "countMarkerSelector",
+      MARKER_DEFAULTS.countMarkerSelector,
+    ),
+    tileNameSelector: storedOrDefault(
+      raw,
+      "tileNameSelector",
+      MARKER_DEFAULTS.tileNameSelector,
+    ),
+    surfaceRules: storedOrDefault(
+      raw,
+      "surfaceRules",
+      MARKER_DEFAULTS.surfaceRules,
+    ),
   };
 }
 
@@ -239,12 +349,24 @@ function collectChanges(
     }
   }
 
+  const rawMarkets =
+    parsed.raw.markets &&
+    typeof parsed.raw.markets === "object" &&
+    !Array.isArray(parsed.raw.markets)
+      ? (parsed.raw.markets as Record<string, unknown>)
+      : {};
   const marketKeys = new Set([
+    ...Object.keys(rawMarkets),
     ...Object.keys(parsed.markets),
     ...Object.keys(next.markets),
   ]);
   for (const marketKey of marketKeys) {
-    const before = parsed.markets[marketKey] ?? {};
+    const rawEntry =
+      rawMarkets[marketKey] &&
+      typeof rawMarkets[marketKey] === "object" &&
+      !Array.isArray(rawMarkets[marketKey])
+        ? (rawMarkets[marketKey] as Record<string, unknown>)
+        : {};
     const after = next.markets[marketKey] ?? {};
     for (const field of [
       "enabled",
@@ -252,7 +374,7 @@ function collectChanges(
       "retentionDays",
       "expiryEnabled",
     ] as const) {
-      const oldValue = before[field] ?? null;
+      const oldValue = field in rawEntry ? rawEntry[field] : null;
       const newValue = after[field] ?? null;
       if (!sameValue(oldValue, newValue)) {
         changes.push({
@@ -433,9 +555,28 @@ export async function ensureDefaultSettings(
     if (current.rawSettings) {
       return { settings: await readSettings(admin), created: false };
     }
-    const settings = await writeSettings(admin, DEFAULT_SETTINGS);
-    logInfo("settings_defaults_created", { ...settings });
-    return { settings, created: true };
+    try {
+      await writeShopSettings(
+        admin,
+        current.shopId,
+        { ...DEFAULT_SETTINGS },
+        current.compareDigest,
+      );
+    } catch (error) {
+      if (error instanceof SettingsConflictError) {
+        return { settings: await readSettings(admin), created: false };
+      }
+      throw error;
+    }
+    logInfo("settings_defaults_created", { ...DEFAULT_SETTINGS });
+    return {
+      settings: {
+        savedItemsLimit: DEFAULT_SETTINGS.savedItemsLimit,
+        systemMax: SYSTEM_MAX,
+        unavailableItems: DEFAULT_SETTINGS.unavailableItems,
+      },
+      created: true,
+    };
   } catch (error) {
     logError("settings_ensure_failed", {
       error: error instanceof Error ? error.message : String(error),

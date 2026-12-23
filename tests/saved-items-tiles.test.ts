@@ -804,7 +804,7 @@ describe("fix round 1", () => {
     expect(tiles.diagnostics.unnamed).toBe(1);
   });
 
-  it("drops invalid configured surface names and keeps scanning after a bad selector", async () => {
+  it("drops invalid configured surface names and still classifies a valid rule", async () => {
     const { document, window } = await loadTiles(`
       ${stateBlock({ signedIn: false, items: [] })}
       <script type="application/json" data-saved-items-config>${JSON.stringify({
@@ -812,7 +812,6 @@ describe("fix round 1", () => {
           { value: "New Arrivals", selector: ".new-arrivals" },
           { value: "new-arrivals", selector: ".new-arrivals" },
         ],
-        quickViewSelector: ":::bad",
       })}</script>
       <div class="new-arrivals">${dawnTile("11", "One")}</div>
     `);
@@ -823,6 +822,28 @@ describe("fix round 1", () => {
       window.localStorage.getItem("saved_items_640264ab53e5") || "[]",
     ) as Array<{ w: string }>;
     expect(stored[0]?.w).toBe("new-arrivals");
+  });
+
+  it("AC-30 attaches no tile controls when a stored selector is numeric", async () => {
+    const { document } = await loadTiles(`
+      ${stateBlock({ signedIn: false, items: [] })}
+      <script type="application/json" data-saved-items-config>${JSON.stringify({
+        surfaceRules: [{ value: "plp", selector: "123" }],
+      })}</script>
+      <div id="product-grid" class="collection">${dawnTile("11", "One")}</div>
+    `);
+    expect(document.querySelector("[data-saved-items-toggle]")).toBeNull();
+  });
+
+  it("AC-30 attaches no tile controls when a stored selector is damaged", async () => {
+    const { document } = await loadTiles(`
+      ${stateBlock({ signedIn: false, items: [] })}
+      <script type="application/json" data-saved-items-config>${JSON.stringify({
+        quickViewSelector: ":::bad",
+      })}</script>
+      <div id="product-grid" class="collection">${dawnTile("11", "One")}</div>
+    `);
+    expect(document.querySelector("[data-saved-items-toggle]")).toBeNull();
   });
 });
 

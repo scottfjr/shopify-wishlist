@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { handleSchedulerExpiry } from "../app/routes/scheduler.expiry";
+import { handleSchedulerExpiry } from "../app/lib/scheduler-expiry.server";
 
 vi.mock("../app/lib/expiry.server", () => ({
   adminFromOfflineShop: vi.fn(),

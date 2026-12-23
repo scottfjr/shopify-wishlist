@@ -13,12 +13,13 @@
   assign variant_input_selector = block.settings.variant_input_selector | default: '[name="id"]'
   assign settings_value = shop.metafields["$app"].settings.value
   assign product_id_selector = settings_value.formProductIdSelector | default: '[name="product-id"]'
+  assign market_entry = settings_value.markets[market_key]
+  assign market_json = market_entry | json
   assign market_enabled = true
-  if market_key != blank and settings_value.markets[market_key].enabled == false
-    assign market_enabled = false
-  endif
-  if market_key != blank and settings_value.markets[market_key].enabled != blank and settings_value.markets[market_key].enabled != true and settings_value.markets[market_key].enabled != false
-    assign market_enabled = false
+  if market_key != blank and market_json contains '"enabled":'
+    unless market_entry.enabled == true
+      assign market_enabled = false
+    endunless
   endif
   assign label_save = block.settings.label_save
   if label_save == blank

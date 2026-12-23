@@ -4,13 +4,17 @@ import { setThrottleSleepForTests } from "../app/lib/admin-cost.server";
 import {
   itemHasExpired,
   resetExpiryLocksForTests,
+  resetExpiryPreviewsForTests,
   runExpiry,
+  setExpirySleepForTests,
 } from "../app/lib/expiry.server";
 import type { SavedItem } from "../app/lib/saved-items.server";
 
 afterEach(() => {
   resetExpiryLocksForTests();
+  resetExpiryPreviewsForTests();
   setThrottleSleepForTests(null);
+  setExpirySleepForTests(null);
 });
 
 const NOW = Date.parse("2026-12-23T00:00:00.000Z");

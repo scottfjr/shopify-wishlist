@@ -21,4 +21,5 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - run: npm test
       - run: npm run theme:check
+      - run: npm run build
       - run: npm run test:e2e
