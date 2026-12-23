@@ -134,7 +134,12 @@ export async function handleImportRead(
   }
 
   const existing = await readImportBatch(admin, batchId, callAdmin);
-  if (!existing || existing.caller !== caller.name) {
+  if (
+    !existing ||
+    existing.caller !== caller.name ||
+    existing.deleting ||
+    !existing.hasVersion
+  ) {
     return Response.json({ error: "not_found" }, { status: 404 });
   }
 
@@ -144,7 +149,12 @@ export async function handleImportRead(
   }
 
   const record = await readImportBatch(admin, batchId, callAdmin);
-  if (!record || record.caller !== caller.name) {
+  if (
+    !record ||
+    record.caller !== caller.name ||
+    record.deleting ||
+    !record.hasVersion
+  ) {
     return Response.json({ error: "not_found" }, { status: 404 });
   }
 

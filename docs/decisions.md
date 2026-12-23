@@ -1309,4 +1309,25 @@ does not strand a `processing` record; a later submission also
 recovers any version-less `processing` record it can still enumerate.
 Retention deletes the metafields first and the metaobject last, and
 counts the batch gone only when both parts are confirmed deleted.
+D-069 adds lifecycle markers, list-write fencing, and cheaper
+submission enumeration on top of this shape.
+
+## D-069 — Batch lifecycle markers, fencing, and bounded submission reads
+
+Date: 23 Dec 2026
+Status: implemented for Brief #9 fix round 5
+
+Absence of state metafields is not a submission snapshot. A creating
+marker is written before the metaobject, and a deleting marker is
+written before retention removes state. GET treats a deleting or
+version-less batch as not found, and recovery never rebuilds a batch
+from the immutable metaobject. Cleanup may delete only a record that
+is still version-less and unprocessed, verified by re-reading at
+delete time. Losing the create comparison adopts the batch that now
+exists. If the first state write may have committed, the creator
+reads the record back and adopts it when state is present. Before a
+worker writes a customer list, it re-reads the batch and stops unless
+the generation and `writingGroup` marker still match. A submission
+lists metaobjects and the shop `$app` metafield index, and fully
+reads only batches that still need cleanup.
 

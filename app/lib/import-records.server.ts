@@ -37,6 +37,8 @@ export type ImportItemResult = {
 
 export type ImportBatchStatus = "processing" | "complete" | "failed";
 
+export const IMPORT_CREATE_ABANDON_MS = 60_000;
+
 export type ImportBatchRecord = {
   id: string;
   handle: string;
@@ -49,9 +51,15 @@ export type ImportBatchRecord = {
   itemCount: number;
   operations: ImportOperation[];
   results: ImportItemResult[];
-  progress: { completedGroups: string[]; writingGroup: string | null };
+  progress: {
+    completedGroups: string[];
+    writingGroup: string | null;
+    generation: number;
+  };
   shopId: string;
   hasVersion: boolean;
+  deleting: boolean;
+  creatingAt: string | null;
   compareDigests: Record<string, string | null>;
 };
 
@@ -130,9 +138,19 @@ const BY_HANDLE_QUERY = `#graphql
     $resultKey6: String!
     $resultKey7: String!
     $resultKey8: String!
+    $deletingKey: String!
+    $creatingKey: String!
   ) {
     shop {
       id
+      deleting: metafield(namespace: "$app", key: $deletingKey) {
+        value
+        compareDigest
+      }
+      creating: metafield(namespace: "$app", key: $creatingKey) {
+        value
+        compareDigest
+      }
       status: metafield(namespace: "$app", key: $statusKey) {
         value
         compareDigest
@@ -211,6 +229,55 @@ const SHOP_QUERY = `#graphql
   query ImportBatchShop {
     shop {
       id
+    }
+  }
+`;
+
+const STATE_INDEX_QUERY = `#graphql
+  query ImportBatchStateIndex($cursor: String) {
+    shop {
+      id
+      metafields(first: 250, after: $cursor, namespace: "$app") {
+        pageInfo {
+          hasNextPage
+          endCursor
+        }
+        nodes {
+          key
+          value
+        }
+      }
+    }
+  }
+`;
+
+const SET_MARKER_MUTATION = `#graphql
+  mutation SetImportBatchMarker($metafields: [MetafieldsSetInput!]!) {
+    metafieldsSet(metafields: $metafields) {
+      metafields {
+        key
+        value
+        compareDigest
+      }
+      userErrors {
+        field
+        message
+        code
+      }
+    }
+  }
+`;
+
+const DELETE_MARKER_MUTATION = `#graphql
+  mutation DeleteImportBatchMarker($metafields: [MetafieldIdentifierInput!]!) {
+    metafieldsDelete(metafields: $metafields) {
+      deletedMetafields {
+        key
+      }
+      userErrors {
+        field
+        message
+      }
     }
   }
 `;
@@ -298,6 +365,14 @@ export function versionFieldKeys(handle: string): string[] {
   ];
 }
 
+export function deletingFieldKey(handle: string): string {
+  return `${handle}_x`;
+}
+
+export function creatingFieldKey(handle: string): string {
+  return `${handle}_n`;
+}
+
 function versionReadVariables(handle: string): Record<string, string> {
   const keys = versionFieldKeys(handle);
   return {
@@ -311,6 +386,8 @@ function versionReadVariables(handle: string): Record<string, string> {
     resultKey6: keys[7]!,
     resultKey7: keys[8]!,
     resultKey8: keys[9]!,
+    deletingKey: deletingFieldKey(handle),
+    creatingKey: creatingFieldKey(handle),
   };
 }
 
@@ -318,6 +395,8 @@ type VersionField = { value: string; compareDigest: string } | null;
 
 type VersionRead = {
   id: string;
+  deleting: VersionField;
+  creating: VersionField;
   status: VersionField;
   progress: VersionField;
   result1: VersionField;
@@ -485,15 +564,18 @@ export async function ensureImportBatchDefinition(
 function parseProgress(raw: string | undefined): {
   completedGroups: string[];
   writingGroup: string | null;
+  generation: number;
 } {
   const empty = {
     completedGroups: [] as string[],
     writingGroup: null as string | null,
+    generation: 0,
   };
   if (!raw) return empty;
   const parsed = JSON.parse(raw) as {
     completedGroups?: unknown;
     writingGroup?: unknown;
+    generation?: unknown;
   };
   if (!Array.isArray(parsed.completedGroups)) return empty;
   return {
@@ -502,6 +584,10 @@ function parseProgress(raw: string | undefined): {
     ),
     writingGroup:
       typeof parsed.writingGroup === "string" ? parsed.writingGroup : null,
+    generation:
+      typeof parsed.generation === "number" && parsed.generation >= 0
+        ? parsed.generation
+        : 0,
   };
 }
 
@@ -514,12 +600,16 @@ function parseRecord(
   version: {
     shopId: string;
     hasVersion: boolean;
+    deleting: boolean;
+    creatingAt: string | null;
     compareDigests: Record<string, string | null>;
     fields: Record<string, string>;
   },
 ): ImportBatchRecord {
   const stored = fieldMap(node.fields);
-  const visible = version.hasVersion ? version.fields : stored;
+  // Absence of state is not a submission snapshot. Visible status,
+  // progress and results come only from the state metafields.
+  const visible = version.hasVersion ? version.fields : {};
   const operations = readChunks(stored, chunkKeys("operations")) as ImportOperation[];
   const results = readChunks(visible, chunkKeys("results")) as ImportItemResult[];
   const status =
@@ -541,6 +631,8 @@ function parseRecord(
     progress: parseProgress(visible.progress),
     shopId: version.shopId,
     hasVersion: version.hasVersion,
+    deleting: version.deleting,
+    creatingAt: version.creatingAt,
     compareDigests: version.compareDigests,
   };
 }
@@ -596,11 +688,69 @@ function visibleMetafields(record: ImportBatchRecord): Array<{
   }));
 }
 
+async function writeMarker(
+  admin: AdminGraphqlClient,
+  record: Pick<ImportBatchRecord, "shopId" | "handle">,
+  key: string,
+  value: string,
+  request: AdminRequest,
+): Promise<void> {
+  const result = await request<{
+    metafieldsSet: {
+      userErrors: Array<{ code?: string | null; message: string }>;
+    };
+  }>(admin, SET_MARKER_MUTATION, {
+    metafields: [
+      {
+        ownerId: record.shopId,
+        namespace: IMPORT_BATCH_VERSION_NAMESPACE,
+        key,
+        type: "single_line_text_field",
+        value,
+        compareDigest: null,
+      },
+    ],
+  });
+  if (
+    result.metafieldsSet.userErrors.length &&
+    !result.metafieldsSet.userErrors.every((error) => error.code === "STALE_OBJECT")
+  ) {
+    throw new Error(
+      result.metafieldsSet.userErrors.map((error) => error.message).join("; "),
+    );
+  }
+}
+
+async function deleteMarkers(
+  admin: AdminGraphqlClient,
+  record: Pick<ImportBatchRecord, "shopId" | "handle">,
+  keys: string[],
+  request: AdminRequest,
+): Promise<void> {
+  const deleted = await request<{
+    metafieldsDelete: {
+      userErrors: Array<{ message: string }>;
+    };
+  }>(admin, DELETE_MARKER_MUTATION, {
+    metafields: keys.map((key) => ({
+      ownerId: record.shopId,
+      namespace: IMPORT_BATCH_VERSION_NAMESPACE,
+      key,
+    })),
+  });
+  if (deleted.metafieldsDelete.userErrors.length) {
+    throw new Error(
+      deleted.metafieldsDelete.userErrors.map((error) => error.message).join("; "),
+    );
+  }
+}
+
 async function writeBatchVersion(
   admin: AdminGraphqlClient,
   record: ImportBatchRecord,
   request: AdminRequest,
 ): Promise<"written" | "stale"> {
+  record.progress.generation += 1;
   const metafields = visibleMetafields(record);
   const result = await request<{
     metafieldsSet: {
@@ -624,6 +774,7 @@ async function writeBatchVersion(
   if (
     result.metafieldsSet.userErrors.some((error) => error.code === "STALE_OBJECT")
   ) {
+    record.progress.generation -= 1;
     return "stale";
   }
   throw new Error(
@@ -645,6 +796,13 @@ export async function createImportBatch(
 ): Promise<ImportBatchRecord> {
   await ensureImportBatchDefinition(admin, request);
   const shopId = await readShopId(admin, request);
+  await writeMarker(
+    admin,
+    { shopId, handle: input.handle },
+    creatingFieldKey(input.handle),
+    input.createdAt,
+    request,
+  );
   const result = await request<{
     metaobjectCreate: {
       metaobject: { id: string; handle: string } | null;
@@ -663,7 +821,11 @@ export async function createImportBatch(
         { key: "validate_only", value: input.validateOnly ? "true" : "false" },
         {
           key: "progress",
-          value: JSON.stringify({ completedGroups: [], writingGroup: null }),
+          value: JSON.stringify({
+            completedGroups: [],
+            writingGroup: null,
+            generation: 0,
+          }),
         },
         ...chunkFields("operations", chunkJson(input.operations)),
         ...chunkFields("results", chunkJson([])),
@@ -671,6 +833,12 @@ export async function createImportBatch(
     },
   });
   if (result.metaobjectCreate.userErrors.length || !result.metaobjectCreate.metaobject) {
+    await deleteMarkers(
+      admin,
+      { shopId, handle: input.handle },
+      [creatingFieldKey(input.handle)],
+      request,
+    );
     throw new Error(
       result.metaobjectCreate.userErrors.map((error) => error.message).join("; ") ||
         "import batch was not created",
@@ -688,20 +856,34 @@ export async function createImportBatch(
     itemCount: input.operations.length,
     operations: input.operations,
     results: [],
-    progress: { completedGroups: [], writingGroup: null },
+    progress: { completedGroups: [], writingGroup: null, generation: 0 },
     shopId,
     hasVersion: false,
+    deleting: false,
+    creatingAt: input.createdAt,
     compareDigests: emptyDigests(),
   };
   try {
     const created = await writeBatchVersion(admin, record, request);
     if (created === "stale") {
+      const existing = await readImportBatch(admin, record.handle, request);
+      if (existing?.hasVersion && !existing.deleting) {
+        await deleteMarkers(admin, record, [creatingFieldKey(record.handle)], request);
+        return existing;
+      }
       throw new Error("import batch version was not created");
     }
   } catch (error) {
-    await deleteImportBatch(admin, record, request);
+    const existing = await readImportBatch(admin, record.handle, request);
+    if (existing?.hasVersion && !existing.deleting) {
+      await deleteMarkers(admin, record, [creatingFieldKey(record.handle)], request);
+      return existing;
+    }
+    await deleteUnstartedImportBatch(admin, record, request);
     throw error;
   }
+  await deleteMarkers(admin, record, [creatingFieldKey(record.handle)], request);
+  record.creatingAt = null;
   return record;
 }
 
@@ -726,6 +908,8 @@ export async function readImportBatch(
   const version = versionSnapshot(data.shop);
   return parseRecord(data.metaobjectByHandle, {
     shopId: data.shop.id,
+    deleting: data.shop.deleting != null,
+    creatingAt: data.shop.creating?.value ?? null,
     ...version,
   });
 }
@@ -769,6 +953,8 @@ export async function listImportBatches(
         parseRecord(node, {
           shopId: data.shop.id,
           hasVersion: false,
+          deleting: false,
+          creatingAt: null,
           compareDigests: emptyDigests(),
           fields: {},
         }),
@@ -780,13 +966,89 @@ export async function listImportBatches(
   return records;
 }
 
+export async function listImportBatchStateIndex(
+  admin: AdminGraphqlClient,
+  request: AdminRequest = adminJson,
+): Promise<Map<string, { status?: string; deleting: boolean; creatingAt: string | null }>> {
+  await ensureImportBatchDefinition(admin, request);
+  const index = new Map<
+    string,
+    { status?: string; deleting: boolean; creatingAt: string | null }
+  >();
+  let cursor: string | null = null;
+  let hasNextPage = true;
+  while (hasNextPage) {
+    const data: {
+      shop: {
+        metafields: {
+          pageInfo: { hasNextPage: boolean; endCursor: string | null };
+          nodes: Array<{ key: string; value: string | null }>;
+        };
+      };
+    } = await request(admin, STATE_INDEX_QUERY, { cursor });
+    for (const node of data.shop.metafields.nodes) {
+      const key = node.key;
+      const handle = key.replace(/_[snx]$/, "");
+      if (handle === key || !handle.startsWith("imp-")) continue;
+      const current = index.get(handle) ?? {
+        deleting: false,
+        creatingAt: null,
+      };
+      if (key.endsWith("_s") && node.value) current.status = node.value;
+      if (key.endsWith("_x")) current.deleting = true;
+      if (key.endsWith("_n")) current.creatingAt = node.value;
+      index.set(handle, current);
+    }
+    hasNextPage = data.shop.metafields.pageInfo.hasNextPage;
+    cursor = data.shop.metafields.pageInfo.endCursor;
+  }
+  return index;
+}
+
+export async function deleteUnstartedImportBatch(
+  admin: AdminGraphqlClient,
+  record: Pick<ImportBatchRecord, "metaobjectId" | "handle" | "shopId">,
+  request: AdminRequest = adminJson,
+): Promise<ImportBatchRecord | null> {
+  const latest = await readImportBatch(admin, record.handle, request);
+  if (!latest) return null;
+  if (latest.hasVersion || latest.deleting) return latest;
+  const again = await readImportBatch(admin, record.handle, request);
+  if (!again) return null;
+  if (again.hasVersion || again.deleting) return again;
+  const result = await request<{
+    metaobjectDelete: {
+      userErrors: Array<{ message: string }>;
+    };
+  }>(admin, DELETE_MUTATION, { id: again.metaobjectId });
+  if (result.metaobjectDelete.userErrors.length) {
+    throw new Error(
+      result.metaobjectDelete.userErrors.map((error) => error.message).join("; "),
+    );
+  }
+  await deleteMarkers(
+    admin,
+    again,
+    [creatingFieldKey(again.handle), deletingFieldKey(again.handle)],
+    request,
+  );
+  return null;
+}
+
 export async function deleteImportBatch(
   admin: AdminGraphqlClient,
   record: Pick<ImportBatchRecord, "metaobjectId" | "handle" | "shopId">,
   request: AdminRequest = adminJson,
 ): Promise<void> {
-  // The sweep enumerates metaobjects, so those are deleted last. A failed
-  // metafield delete leaves the record in place for the next sweep.
+  // Mark deletion before removing state, so a missing state metafield
+  // cannot be mistaken for a submission that never started.
+  await writeMarker(
+    admin,
+    record,
+    deletingFieldKey(record.handle),
+    "deleting",
+    request,
+  );
   const deleted = await request<{
     metafieldsDelete: {
       userErrors: Array<{ message: string }>;
@@ -813,4 +1075,10 @@ export async function deleteImportBatch(
       result.metaobjectDelete.userErrors.map((error) => error.message).join("; "),
     );
   }
+  await deleteMarkers(
+    admin,
+    record,
+    [creatingFieldKey(record.handle), deletingFieldKey(record.handle)],
+    request,
+  );
 }

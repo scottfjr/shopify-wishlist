@@ -13,7 +13,10 @@ import {
 import {
   createImportBatch,
   deleteImportBatch,
+  deleteUnstartedImportBatch,
+  IMPORT_CREATE_ABANDON_MS,
   listImportBatches,
+  listImportBatchStateIndex,
   readImportBatch,
   writeImportBatchProgress,
   type ImportBatchRecord,
@@ -232,6 +235,7 @@ async function processGroup(
     published: Map<string, boolean>;
   },
   beforeWrite?: () => Promise<void>,
+  assertWritable?: () => Promise<void>,
 ): Promise<ImportItemResult[]> {
   const first = operations[0]!.operation;
   const prepared: Array<{ operation: ImportOperation; index: number }> = [];
@@ -283,6 +287,7 @@ async function processGroup(
 
     try {
       if (beforeWrite) await beforeWrite();
+      if (assertWritable) await assertWritable();
       const written = await writeCustomerListSnapshot(
         admin,
         stored,
@@ -372,6 +377,7 @@ async function failImportBatch(
 ): Promise<ImportBatchRecord> {
   const latest = await readImportBatch(admin, snapshot.handle, callAdmin);
   if (!latest) return snapshot;
+  if (latest.deleting || !latest.hasVersion) return latest;
   if (latest.status !== "processing") return latest;
   if (running.has(latest.handle)) return latest;
   if (recordHasAdvanced(snapshot, latest)) return latest;
@@ -407,6 +413,7 @@ export async function processImportBatch(
   try {
     const record = await readImportBatch(admin, handle, callAdmin);
     if (!record) return null;
+    if (record.deleting || !record.hasVersion) return record;
     if (record.status !== "processing") return record;
     if (!record.operations.length && record.itemCount > 0) {
       return failImportBatch(admin, record);
@@ -483,6 +490,19 @@ export async function processImportBatch(
             throw new Error("import batch changed during write");
           }
         },
+        async () => {
+          const latest = await readImportBatch(admin, record.handle, callAdmin);
+          if (
+            !latest ||
+            latest.deleting ||
+            !latest.hasVersion ||
+            latest.status !== "processing" ||
+            latest.progress.generation !== record.progress.generation ||
+            latest.progress.writingGroup !== key
+          ) {
+            throw new Error("import batch changed during write");
+          }
+        },
       );
       const kept = record.results.filter(
         (result) =>
@@ -529,6 +549,7 @@ export async function recoverImportBatch(
 ): Promise<ImportBatchRecord | null> {
   const record = await readImportBatch(admin, handle, callAdmin);
   if (!record) return null;
+  if (record.deleting || !record.hasVersion) return record;
   if (record.status !== "processing") return record;
   if (running.has(record.handle)) return record;
   if (!record.operations.length && record.itemCount > 0) {
@@ -550,13 +571,21 @@ export async function recoverImportBatch(
 
 export async function resolveVersionlessImportBatches(
   admin: AdminGraphqlClient,
+  nowMs: number = Date.now(),
 ): Promise<void> {
   const records = await listImportBatches(admin, callAdmin);
+  const index = await listImportBatchStateIndex(admin, callAdmin);
   for (const listed of records) {
+    const state = index.get(listed.handle);
+    if (state?.status || state?.deleting) continue;
+    const creatingAt = state?.creatingAt ? Date.parse(state.creatingAt) : NaN;
+    if (!Number.isNaN(creatingAt) && nowMs - creatingAt < IMPORT_CREATE_ABANDON_MS) {
+      continue;
+    }
+    if (running.has(listed.handle)) continue;
     const record = await readImportBatch(admin, listed.handle, callAdmin);
-    if (!record || record.hasVersion || record.status !== "processing") continue;
-    if (running.has(record.handle)) continue;
-    await recoverImportBatch(admin, record.handle);
+    if (!record || record.hasVersion || record.deleting) continue;
+    await deleteUnstartedImportBatch(admin, record, callAdmin);
   }
 }
 
