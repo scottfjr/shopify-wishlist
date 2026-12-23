@@ -1241,7 +1241,7 @@ batch and return an ID while another import is still unfinished.
 ## D-064 — Recovery re-reads before failing a batch
 
 Date: 23 Dec 2026
-Status: implemented for Brief #9 fix round 2
+Status: superseded by D-067
 
 A GET can hold a stale snapshot whose `writingGroup` marker is set
 while the worker finishes and records `complete`. Failing from that
@@ -1249,7 +1249,8 @@ snapshot would overwrite recorded outcomes. Before persisting `failed`,
 the app re-reads the batch and stands down if the record has advanced:
 status changed, marker moved, or results or completed groups recorded.
 A worker still running in this process also stands down. Recorded
-outcomes are never overwritten by recovery.
+outcomes are never overwritten by recovery. The re-read can itself be
+delayed, so D-067 makes the fail write conditional.
 
 ## D-065 — GET checks batch ownership before recovery
 
@@ -1273,4 +1274,19 @@ field. Every other operation field treats a present null as malformed:
 whole submission is refused 400 and the operation's position is named.
 `savedAt: null` is not an omission. Top-level `validateOnly: null` is
 already refused as a non-boolean.
+
+## D-067 — Batch progress writes use metafield compare-and-swap
+
+Date: 23 Dec 2026
+Status: implemented for Brief #9 fix round 3
+
+The Admin API this app calls (`2026-07`) supports compare-and-swap on
+metafields, not on metaobjects. Each import batch therefore keeps a
+shop metafield in `$app` whose key is the batch handle. Every progress
+or status write, including the fail transition, sets that metafield
+with the `compareDigest` from the read the decision used, then updates
+the metaobject only if the digest still matches. If the record has
+advanced, the write does not land and the poll returns the record as
+it now stands. A recovery write never overwrites a batch record that
+has advanced past the state it was computed from.
 

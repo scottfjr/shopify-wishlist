@@ -73,6 +73,7 @@ function mockImportAdmin(options?: {
   onListWritePaused?: () => void;
   delayBatchRead?: Promise<void>;
   onBatchReadCaptured?: () => void;
+  lowReserveOnBatchRead?: number;
 }) {
   const customers = new Set(options?.customers ?? ["11", "22"]);
   const lists = new Map<string, { items: SavedItem[]; digest: string }>();
@@ -106,6 +107,7 @@ function mockImportAdmin(options?: {
     string,
     { id: string; handle: string; fields: Record<string, string> }
   >();
+  const versions = new Map<string, { value: string; digest: string }>();
   const writes: Array<Record<string, unknown>> = [];
   let batchSeq = 1;
   let definitionFields = [
@@ -135,6 +137,10 @@ function mockImportAdmin(options?: {
   ];
   let threwThrottle = false;
   let delayedBatchReads = 0;
+  let batchReads = 0;
+  let throwMarketsOnce = false;
+  let threwMarkets = false;
+  let versionSeq = 1;
 
   const cost = options?.throttle
     ? {
@@ -157,9 +163,15 @@ function mockImportAdmin(options?: {
       const existing = existingDefinitionResponse(query);
       if (existing) return existing;
       const variables = graphqlOptions?.variables ?? {};
+      if (query.includes("ImportBatchByHandle")) batchReads += 1;
       const low =
         Boolean(options?.throttle) ||
-        Boolean(options?.lowReserveOn && query.includes(options.lowReserveOn));
+        Boolean(options?.lowReserveOn && query.includes(options.lowReserveOn)) ||
+        Boolean(
+          options?.lowReserveOnBatchRead &&
+            query.includes("ImportBatchByHandle") &&
+            batchReads === options.lowReserveOnBatchRead,
+        );
       const callCost = low
         ? {
             throttleStatus: {
@@ -261,6 +273,7 @@ function mockImportAdmin(options?: {
       if (query.includes("ImportBatchByHandle")) {
         const handle = (variables.handle as { handle: string }).handle;
         const record = batches.get(handle);
+        const version = versions.get(handle);
         const snapshot = record
           ? {
               id: record.id,
@@ -277,13 +290,22 @@ function mockImportAdmin(options?: {
           await options.delayBatchRead;
         }
         return Response.json({
-          data: { metaobjectByHandle: snapshot },
+          data: {
+            shop: {
+              id: gid("Shop", "1"),
+              metafield: version
+                ? { value: version.value, compareDigest: version.digest }
+                : null,
+            },
+            metaobjectByHandle: snapshot,
+          },
           extensions: { cost: callCost },
         });
       }
       if (query.includes("ImportBatches")) {
         return Response.json({
           data: {
+            shop: { id: gid("Shop", "1") },
             metaobjects: {
               pageInfo: { hasNextPage: false, endCursor: null },
               nodes: [...batches.values()].map((record) => ({
@@ -294,6 +316,61 @@ function mockImportAdmin(options?: {
                   value,
                 })),
               })),
+            },
+          },
+          extensions: { cost: callCost },
+        });
+      }
+      if (query.includes("ImportBatchShop")) {
+        return Response.json({
+          data: { shop: { id: gid("Shop", "1") } },
+          extensions: { cost: callCost },
+        });
+      }
+      if (query.includes("SetImportBatchVersion")) {
+        const field = (
+          (variables.metafields ?? []) as Array<{
+            key: string;
+            value: string;
+            compareDigest?: string | null;
+          }>
+        )[0]!;
+        const current = versions.get(field.key);
+        const expected = field.compareDigest ?? null;
+        const actual = current?.digest ?? null;
+        if (expected !== actual) {
+          return Response.json({
+            data: {
+              metafieldsSet: {
+                metafields: [],
+                userErrors: [{ code: "STALE_OBJECT", message: "stale" }],
+              },
+            },
+            extensions: { cost: callCost },
+          });
+        }
+        const digest = `v-${versionSeq++}`;
+        versions.set(field.key, { value: field.value, digest });
+        return Response.json({
+          data: {
+            metafieldsSet: {
+              metafields: [{ key: field.key, value: field.value, compareDigest: digest }],
+              userErrors: [],
+            },
+          },
+          extensions: { cost: callCost },
+        });
+      }
+      if (query.includes("DeleteImportBatchVersion")) {
+        const field = (
+          (variables.metafields ?? []) as Array<{ key: string }>
+        )[0];
+        if (field) versions.delete(field.key);
+        return Response.json({
+          data: {
+            metafieldsDelete: {
+              deletedMetafields: field ? [{ key: field.key }] : [],
+              userErrors: [],
             },
           },
           extensions: { cost: callCost },
@@ -310,6 +387,10 @@ function mockImportAdmin(options?: {
         });
       }
       if (query.includes("ImportMarketsWithCatalogs")) {
+        if (throwMarketsOnce && !threwMarkets) {
+          threwMarkets = true;
+          throw new Error("markets unavailable");
+        }
         return Response.json({
           data: {
             markets: {
@@ -495,6 +576,7 @@ function mockImportAdmin(options?: {
     lists,
     writes,
     batches,
+    versions,
     products,
     deps: {
       credentials: CREDENTIALS,
@@ -504,6 +586,12 @@ function mockImportAdmin(options?: {
     },
     armBatchReadDelay() {
       delayedBatchReads = 1;
+    },
+    resetBatchReadCount() {
+      batchReads = 0;
+    },
+    armMarketsThrow() {
+      throwMarketsOnce = true;
     },
   };
 }
@@ -1653,6 +1741,70 @@ describe("import fix round 1", () => {
     });
     expect(batch?.results[0]?.outcome).toBe("added");
     expect(stored(mock)[0]?.v).toBeNull();
+  });
+
+  it("does not fail a completed batch when a second owner poll finishes during the fail wait", async () => {
+    let releasePause: () => void = () => undefined;
+    let paused = false;
+    setThrottleSleepForTests(async (ms) => {
+      if (ms === RESERVE_WAIT_MS && !paused) {
+        paused = true;
+        await new Promise<void>((resolve) => {
+          releasePause = resolve;
+        });
+      }
+    });
+    const mock = mockImportAdmin({
+      lowReserveOnBatchRead: 5,
+    });
+    setImportInterruptAfterGroupsForTests(0);
+    const submitted = await handleImportSubmit(
+      submitRequest({ shop: SHOP, operations: [addOp()] }),
+      { ...mock.deps, processInline: false },
+    );
+    const { id } = (await submitted.json()) as { id: string };
+    await waitForImportIdle();
+    setImportInterruptAfterGroupsForTests(null);
+    expect(mock.batches.get(id)?.fields.status).toBe("processing");
+    expect(stored(mock)).toHaveLength(0);
+    mock.resetBatchReadCount();
+    mock.armMarketsThrow();
+
+    const polling = handleImportRead(readRequest(id), id, {
+      ...mock.deps,
+      processInline: false,
+    });
+    await waitUntil(() => paused);
+
+    const second = await handleImportRead(readRequest(id), id, {
+      ...mock.deps,
+      processInline: false,
+    });
+    const completed = (await second.json()) as {
+      status: string;
+      results: Array<{ outcome: string }>;
+    };
+    expect(completed.status).toBe("complete");
+    expect(completed.results[0]?.outcome).toBe("added");
+    expect(mock.batches.get(id)?.fields.status).toBe("complete");
+    expect(JSON.parse(mock.batches.get(id)!.fields.results!)[0].outcome).toBe(
+      "added",
+    );
+    expect(stored(mock)).toHaveLength(1);
+
+    releasePause();
+    const first = await polling;
+    const batch = (await first.json()) as {
+      status: string;
+      results: Array<{ outcome: string }>;
+    };
+    expect(batch.status).toBe("complete");
+    expect(batch.results[0]?.outcome).toBe("added");
+    expect(mock.batches.get(id)?.fields.status).toBe("complete");
+    expect(JSON.parse(mock.batches.get(id)!.fields.results!)[0].outcome).toBe(
+      "added",
+    );
+    expect(stored(mock)).toHaveLength(1);
   });
 
   it("AC-3 refuses a storefront request to the import routes", async () => {

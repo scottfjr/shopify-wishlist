@@ -3,6 +3,7 @@ import type { AdminRequest } from "./saved-items.server";
 import type { ImportOperation } from "./import-validate.server";
 
 export const IMPORT_BATCH_TYPE = "$app:import_batch";
+export const IMPORT_BATCH_VERSION_NAMESPACE = "$app";
 export const IMPORT_JSON_CHUNK_BYTES = 100 * 1024;
 export const IMPORT_JSON_CHUNK_FIELDS = 8;
 
@@ -49,6 +50,9 @@ export type ImportBatchRecord = {
   operations: ImportOperation[];
   results: ImportItemResult[];
   progress: { completedGroups: string[]; writingGroup: string | null };
+  shopId: string;
+  compareDigest: string | null;
+  generation: number;
 };
 
 const DEFINITION_QUERY = `#graphql
@@ -129,7 +133,14 @@ const UPDATE_MUTATION = `#graphql
 `;
 
 const BY_HANDLE_QUERY = `#graphql
-  query ImportBatchByHandle($handle: MetaobjectHandleInput!) {
+  query ImportBatchByHandle($handle: MetaobjectHandleInput!, $versionKey: String!) {
+    shop {
+      id
+      metafield(namespace: "$app", key: $versionKey) {
+        value
+        compareDigest
+      }
+    }
     metaobjectByHandle(handle: $handle) {
       id
       handle
@@ -143,6 +154,9 @@ const BY_HANDLE_QUERY = `#graphql
 
 const LIST_QUERY = `#graphql
   query ImportBatches($type: String!, $cursor: String) {
+    shop {
+      id
+    }
     metaobjects(type: $type, first: 50, after: $cursor) {
       pageInfo {
         hasNextPage
@@ -155,6 +169,45 @@ const LIST_QUERY = `#graphql
           key
           value
         }
+      }
+    }
+  }
+`;
+
+const SHOP_QUERY = `#graphql
+  query ImportBatchShop {
+    shop {
+      id
+    }
+  }
+`;
+
+const SET_VERSION_MUTATION = `#graphql
+  mutation SetImportBatchVersion($metafields: [MetafieldsSetInput!]!) {
+    metafieldsSet(metafields: $metafields) {
+      metafields {
+        key
+        value
+        compareDigest
+      }
+      userErrors {
+        field
+        message
+        code
+      }
+    }
+  }
+`;
+
+const DELETE_VERSION_MUTATION = `#graphql
+  mutation DeleteImportBatchVersion($metafields: [MetafieldIdentifierInput!]!) {
+    metafieldsDelete(metafields: $metafields) {
+      deletedMetafields {
+        key
+      }
+      userErrors {
+        field
+        message
       }
     }
   }
@@ -322,11 +375,35 @@ export async function ensureImportBatchDefinition(
   }
 }
 
-function parseRecord(node: {
-  id: string;
-  handle: string;
-  fields: Array<{ key: string; value: string | null }>;
-}): ImportBatchRecord {
+function parseVersion(value: string | null | undefined): {
+  generation: number;
+} {
+  if (!value) return { generation: 0 };
+  try {
+    const parsed = JSON.parse(value) as { generation?: unknown };
+    return {
+      generation:
+        typeof parsed.generation === "number" && parsed.generation >= 0
+          ? parsed.generation
+          : 0,
+    };
+  } catch {
+    return { generation: 0 };
+  }
+}
+
+function parseRecord(
+  node: {
+    id: string;
+    handle: string;
+    fields: Array<{ key: string; value: string | null }>;
+  },
+  version: {
+    shopId: string;
+    compareDigest: string | null;
+    value: string | null;
+  },
+): ImportBatchRecord {
   const fields = fieldMap(node.fields);
   const operations = readChunks(fields, chunkKeys("operations")) as ImportOperation[];
   const results = readChunks(fields, chunkKeys("results")) as ImportItemResult[];
@@ -366,7 +443,67 @@ function parseRecord(node: {
     operations,
     results,
     progress,
+    shopId: version.shopId,
+    compareDigest: version.compareDigest,
+    generation: parseVersion(version.value).generation,
   };
+}
+
+function versionValue(record: ImportBatchRecord, generation: number): string {
+  return JSON.stringify({
+    status: record.status,
+    progress: record.progress,
+    resultCount: record.results.length,
+    generation,
+  });
+}
+
+async function readShopId(
+  admin: AdminGraphqlClient,
+  request: AdminRequest,
+): Promise<string> {
+  const data = await request<{ shop: { id: string } }>(admin, SHOP_QUERY);
+  return data.shop.id;
+}
+
+async function writeBatchVersion(
+  admin: AdminGraphqlClient,
+  record: ImportBatchRecord,
+  compareDigest: string | null,
+  request: AdminRequest,
+): Promise<"written" | "stale"> {
+  const generation = record.generation + 1;
+  const result = await request<{
+    metafieldsSet: {
+      metafields: Array<{ compareDigest: string } | null> | null;
+      userErrors: Array<{ code?: string | null; message: string }>;
+    };
+  }>(admin, SET_VERSION_MUTATION, {
+    metafields: [
+      {
+        ownerId: record.shopId,
+        namespace: IMPORT_BATCH_VERSION_NAMESPACE,
+        key: record.handle,
+        type: "json",
+        value: versionValue(record, generation),
+        compareDigest,
+      },
+    ],
+  });
+  if (!result.metafieldsSet.userErrors.length) {
+    record.generation = generation;
+    record.compareDigest =
+      result.metafieldsSet.metafields?.[0]?.compareDigest ?? record.compareDigest;
+    return "written";
+  }
+  if (
+    result.metafieldsSet.userErrors.some((error) => error.code === "STALE_OBJECT")
+  ) {
+    return "stale";
+  }
+  throw new Error(
+    result.metafieldsSet.userErrors.map((error) => error.message).join("; "),
+  );
 }
 
 export async function createImportBatch(
@@ -382,6 +519,7 @@ export async function createImportBatch(
   request: AdminRequest = adminJson,
 ): Promise<ImportBatchRecord> {
   await ensureImportBatchDefinition(admin, request);
+  const shopId = await readShopId(admin, request);
   const result = await request<{
     metaobjectCreate: {
       metaobject: { id: string; handle: string } | null;
@@ -413,7 +551,7 @@ export async function createImportBatch(
         "import batch was not created",
     );
   }
-  return {
+  const record: ImportBatchRecord = {
     id: result.metaobjectCreate.metaobject.handle,
     handle: result.metaobjectCreate.metaobject.handle,
     metaobjectId: result.metaobjectCreate.metaobject.id,
@@ -426,7 +564,15 @@ export async function createImportBatch(
     operations: input.operations,
     results: [],
     progress: { completedGroups: [], writingGroup: null },
+    shopId,
+    compareDigest: null,
+    generation: 0,
   };
+  const created = await writeBatchVersion(admin, record, null, request);
+  if (created === "stale") {
+    throw new Error("import batch version was not created");
+  }
+  return record;
 }
 
 export async function readImportBatch(
@@ -436,6 +582,10 @@ export async function readImportBatch(
 ): Promise<ImportBatchRecord | null> {
   await ensureImportBatchDefinition(admin, request);
   const data = await request<{
+    shop: {
+      id: string;
+      metafield: { value: string; compareDigest: string } | null;
+    };
     metaobjectByHandle: {
       id: string;
       handle: string;
@@ -443,16 +593,32 @@ export async function readImportBatch(
     } | null;
   }>(admin, BY_HANDLE_QUERY, {
     handle: { type: IMPORT_BATCH_TYPE, handle },
+    versionKey: handle,
   });
   if (!data.metaobjectByHandle) return null;
-  return parseRecord(data.metaobjectByHandle);
+  return parseRecord(data.metaobjectByHandle, {
+    shopId: data.shop.id,
+    compareDigest: data.shop.metafield?.compareDigest ?? null,
+    value: data.shop.metafield?.value ?? null,
+  });
 }
 
 export async function writeImportBatchProgress(
   admin: AdminGraphqlClient,
   record: ImportBatchRecord,
   request: AdminRequest = adminJson,
-): Promise<void> {
+): Promise<"written" | "stale"> {
+  // The 2026-07 Admin API has compare-and-swap on metafields, not on
+  // metaobjects. The version metafield is the lock: this write lands only
+  // if the batch is still in the state the caller read.
+  const locked = await writeBatchVersion(
+    admin,
+    record,
+    record.compareDigest,
+    request,
+  );
+  if (locked === "stale") return "stale";
+
   const result = await request<{
     metaobjectUpdate: {
       userErrors: Array<{ message: string }>;
@@ -472,6 +638,7 @@ export async function writeImportBatchProgress(
       result.metaobjectUpdate.userErrors.map((error) => error.message).join("; "),
     );
   }
+  return "written";
 }
 
 export async function listImportBatches(
@@ -484,6 +651,7 @@ export async function listImportBatches(
   let hasNextPage = true;
   while (hasNextPage) {
     const data: {
+      shop: { id: string };
       metaobjects: {
         pageInfo: { hasNextPage: boolean; endCursor: string | null };
         nodes: Array<{
@@ -497,7 +665,13 @@ export async function listImportBatches(
       cursor,
     });
     for (const node of data.metaobjects.nodes) {
-      records.push(parseRecord(node));
+      records.push(
+        parseRecord(node, {
+          shopId: data.shop.id,
+          compareDigest: null,
+          value: null,
+        }),
+      );
     }
     hasNextPage = data.metaobjects.pageInfo.hasNextPage;
     cursor = data.metaobjects.pageInfo.endCursor;
@@ -507,17 +681,35 @@ export async function listImportBatches(
 
 export async function deleteImportBatch(
   admin: AdminGraphqlClient,
-  metaobjectId: string,
+  record: Pick<ImportBatchRecord, "metaobjectId" | "handle" | "shopId">,
   request: AdminRequest = adminJson,
 ): Promise<void> {
   const result = await request<{
     metaobjectDelete: {
       userErrors: Array<{ message: string }>;
     };
-  }>(admin, DELETE_MUTATION, { id: metaobjectId });
+  }>(admin, DELETE_MUTATION, { id: record.metaobjectId });
   if (result.metaobjectDelete.userErrors.length) {
     throw new Error(
       result.metaobjectDelete.userErrors.map((error) => error.message).join("; "),
+    );
+  }
+  const deleted = await request<{
+    metafieldsDelete: {
+      userErrors: Array<{ message: string }>;
+    };
+  }>(admin, DELETE_VERSION_MUTATION, {
+    metafields: [
+      {
+        ownerId: record.shopId,
+        namespace: IMPORT_BATCH_VERSION_NAMESPACE,
+        key: record.handle,
+      },
+    ],
+  });
+  if (deleted.metafieldsDelete.userErrors.length) {
+    throw new Error(
+      deleted.metafieldsDelete.userErrors.map((error) => error.message).join("; "),
     );
   }
 }

@@ -379,8 +379,20 @@ async function failImportBatch(
   latest.status = "failed";
   latest.results = resultsForGet(latest);
   latest.progress.writingGroup = null;
-  await writeImportBatchProgress(admin, latest, callAdmin);
+  const written = await writeImportBatchProgress(admin, latest, callAdmin);
+  if (written === "stale") {
+    return (await readImportBatch(admin, snapshot.handle, callAdmin)) ?? latest;
+  }
   return latest;
+}
+
+async function persistImportBatch(
+  admin: AdminGraphqlClient,
+  record: ImportBatchRecord,
+): Promise<ImportBatchRecord | null> {
+  const written = await writeImportBatchProgress(admin, record, callAdmin);
+  if (written === "written") return record;
+  return readImportBatch(admin, record.handle, callAdmin);
 }
 
 export async function processImportBatch(
@@ -447,7 +459,8 @@ export async function processImportBatch(
       const recorded = new Set(record.results.map((result) => result.index));
       if (operations.every((entry) => recorded.has(entry.index))) {
         record.progress.completedGroups.push(key);
-        await writeImportBatchProgress(admin, record, callAdmin);
+        const persisted = await persistImportBatch(admin, record);
+        if (persisted !== record) return persisted;
         finishedGroups += 1;
         continue;
       }
@@ -461,7 +474,14 @@ export async function processImportBatch(
         caches,
         async () => {
           record.progress.writingGroup = key;
-          await writeImportBatchProgress(admin, record, callAdmin);
+          const written = await writeImportBatchProgress(
+            admin,
+            record,
+            callAdmin,
+          );
+          if (written === "stale") {
+            throw new Error("import batch changed during write");
+          }
         },
       );
       const kept = record.results.filter(
@@ -478,18 +498,25 @@ export async function processImportBatch(
       record.results = orderedResults([...kept, ...results]);
       record.progress.completedGroups.push(key);
       record.progress.writingGroup = null;
-      await writeImportBatchProgress(admin, record, callAdmin);
+      const persisted = await persistImportBatch(admin, record);
+      if (persisted !== record) return persisted;
       finishedGroups += 1;
     }
 
     record.status = "complete";
-    await writeImportBatchProgress(admin, record, callAdmin);
-    return record;
+    const persisted = await persistImportBatch(admin, record);
+    return persisted;
   } catch (error) {
     logError("import_batch_processing_failed", {
       handle,
       error: error instanceof Error ? error.message : String(error),
     });
+    if (
+      error instanceof Error &&
+      error.message === "import batch changed during write"
+    ) {
+      return readImportBatch(admin, handle, callAdmin);
+    }
     throw error;
   } finally {
     running.delete(workerKey);
@@ -537,7 +564,7 @@ export async function sweepExpiredImportBatches(
     const created = Date.parse(record.createdAt);
     if (Number.isNaN(created)) continue;
     if (nowMs - created > days * DAY_MS) {
-      await deleteImportBatch(admin, record.metaobjectId, callAdmin);
+      await deleteImportBatch(admin, record, callAdmin);
     }
   }
 }
