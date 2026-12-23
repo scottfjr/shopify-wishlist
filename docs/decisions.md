@@ -715,3 +715,220 @@ FR-KLV-01. This piece performs the merge as one server-side write and
 returns the kept list and the not-kept entries. It adds no event
 transport and no endpoint for it.
 
+## D-030 — Tile markers live in app settings
+
+Date: 22 Dec 2026
+Status: implemented for Brief #7
+
+Tile markers, the product-page product-ID selector, surface rules, and
+the header-count marker are shop settings, read from
+`shop.metafields["$app"].settings`. Appearance and labels stay in the
+theme editor. This supersedes D-020's placement of the product-ID
+selector on the Save item block. The product-page block still emits
+`data-product-id-selector`, now filled from `formProductIdSelector` in
+app settings. Dawn values are the defaults when a key is absent.
+Brief #8 will add the screens that edit these values. Until then they
+are edited as the existing settings document is. `writeSettings`
+preserves any extra keys already stored on that document.
+
+## D-031 — Documented tile marker contract
+
+Date: 22 Dec 2026
+Status: implemented for Brief #7
+
+The theme-facing markers are `data-saved-items-product`, optional
+`data-saved-items-heart`, and optional `data-saved-items-price` plus
+`data-saved-items-currency`. A range is marked with
+`data-saved-items-price-max`. The header count marker is
+`data-saved-items-count`. Dawn tiles have no price marker, so a Dawn
+tile save stores `pr` null. Displayed price text is never parsed.
+
+Dawn product IDs are read from `CardLink-…-{id}` and
+`StandardCardNoMediaLink-…-{id}` through the configured
+`productIdSources` patterns. Those assumptions stay in configuration
+and tests.
+
+## D-032 — Tile diagnostics, surfaces, and generic `tile`
+
+Date: 22 Dec 2026
+Status: implemented for Brief #7
+
+Tiles that receive no control are counted in `SavedItemsDiagnostics`
+and `[data-saved-items-diagnostics]` as `skipped.unidentified` and
+`skipped.conflict`. A control whose product name cannot be resolved is
+counted as `unnamed`. Counts are a snapshot of the current tiles, not a
+running total. No new endpoint is added.
+
+The origin surface `w` is one of `pdp`, `plp`, `search`, `quickview`,
+`carousel`, `bag`, `saved-page`, `tile`, or a carousel name held in
+`surfaceRules`. Configured names use `^[a-z][a-z0-9-]{0,63}$` and are
+dropped at configuration read when they fail that syntax. Dawn defaults
+include `recommendations` and `featured-collection`. Among matching
+rules, the highest CSS specificity wins; equal specificity keeps the
+later rule. Specificity is scored only on selector branches that match
+the tile. Selector lists split only at top-level commas. An unmatched
+tile records `tile`. The save and
+merge routes accept those values. An omitted surface on the existing
+product-page path still records `pdp`. An unknown non-empty surface is
+refused rather than rewritten to `pdp`. A settings read failure on
+save, remove, or merge is a retryable 503, never an invalid guest
+entry. Save and merge each take one settings snapshot for surface
+names and the list limit.
+
+A plain tile save is product-only. A quick view follows the variant in
+its own form. The header count is every stored item for the market.
+
+## D-033 — First load after a confirmed save
+
+Date: 22 Dec 2026
+Status: implemented for Brief #7 fix round 6
+
+Scott's live AC-16 check at `c7d5a0b`: save from a tile, open a listing
+page that contains that product, and the tile is unsaved until refresh.
+This session did not sign into the development store, so the diagnosis
+is from the embed code and Shopify's documented load behaviour.
+
+The destination page's first paint does not reuse the previous page's
+in-memory state. Signed-in tiles read `customer.metafields` from the
+Liquid state block. Guest tiles read `localStorage`. Shopify injects
+the embed script with `async` in the head, while the state block is
+injected before `</body>`. A scan that runs before that block exists
+treats the list as empty. `readState` also caches the first parse, and
+a back-forward cache restore does not re-run the embed, so a listing
+page left before the save can return with unsaved controls. Storefront
+Liquid can also lag a confirmed customer-metafield write; refresh then
+shows the saved state.
+
+The first tile scan now waits until the state block can be read. A
+confirmed signed-in write is kept in `sessionStorage` for that tab and
+market, and the next page in the same tab uses that confirmed list when
+Liquid is still empty or stale. `pageshow` drops the cached parse,
+re-reads guest storage or the confirmed signed-in list, and scans tiles
+again. No new endpoint and no per-control request.
+
+## D-034 — Heart footprint is a shop setting
+
+Date: 22 Dec 2026
+Status: implemented for Brief #7 fix round 6 supplement
+
+The reserved heart footprint is part of the tile marker contract, so
+`heartFootprintWidth` and `heartFootprintHeight` live in
+`shop.metafields["$app"].settings` with the other tile settings. The
+defaults stay 96×40 so existing integrations keep the same slot.
+Theme CSS still owns the icon drawing and can hide the visible label.
+A missing or invalid value falls back to the default.
+
+## D-035 — Tile toggles update the existing control
+
+Date: 22 Dec 2026
+Status: implemented for Brief #7 fix round 6 second supplement
+
+Scott's Savor re-test saw a tile label disappear and return with the new
+text, as if the control had been rebuilt. A fixture toggle does not
+replace the control. Two in-place updates caused the flash and the lost
+focus. The click handler set `button.disabled` until a signed-in proxy
+call returned, and disabling a focused button drops keyboard focus.
+`setControlState` then assigned `label.textContent`, which replaces the
+label's text node instead of editing it, and the confirmed response
+rendered every control again.
+
+A tile toggle now leaves the same button in the document, writes the
+next label into the existing text node, and never writes an empty
+label. The tile button stays enabled so focus survives; `aria-disabled`
+and the existing per-product pending guard still ignore a second click
+until the request settles. A completing request does not move focus.
+
+## D-036 — Confirmed saves overlay one shopper for a short time
+
+Date: 22 Dec 2026
+Status: implemented for Brief #7 fix round 7
+
+The round 6 `sessionStorage` list was keyed only by market and replaced
+the rendered membership wholesale. In one tab that could show shopper
+A's save to shopper B, and an older overlay could hide a newer rendered
+list after Liquid had already caught up.
+
+A pending confirmation now belongs to one `customer.id` and one market.
+It is discarded on sign-out or an identity change, retired when the
+rendered membership matches it, and expires after two minutes. Until
+then it only adds products the rendered list does not yet name. It does
+not remove a product the rendered list still asserts. The saved-items
+page, tile controls, and header count all read that reconciled
+membership. Tile configuration is read when the embed state is
+available, not when the tiles script first evaluates.
+
+## D-037 — Pending additions retire one product at a time
+
+Date: 22 Dec 2026
+Status: implemented for Brief #7 fix round 8
+
+The round 7 overlay retired only when the rendered set matched the
+snapshot exactly. A later rendered list that named the pending product
+alongside newer ones left that addition pending, and a later removal
+elsewhere could put the product back.
+
+A pending addition now retires as soon as the rendered list names that
+product. The pending set records only the saves this tab confirmed. The
+last confirmed membership is kept beside those additions so a lagging
+empty render still has the previously held items and their datetime and
+price. A save response that omits a field carries the held value
+forward; an explicit null replaces it. The saved-items page rebuilds
+from that reconciled membership on a persisted restore. A pending
+control stays focusable, so the app does not drop focus to the page
+body, and a shopper who moves on is not pulled back. The confirmation
+overlay lives in `saved-items-confirm.js` so every JavaScript asset
+stays under 10,000 B.
+
+## D-038 — Overlay membership comes only from confirmed operations
+
+Date: 22 Dec 2026
+Status: implemented for Brief #7 fix round 9
+
+The round 8 overlay still treated a save or merge response list as
+membership. A product this tab never saved could stay pressed after a
+later render, a limit eviction could return on lagging Liquid, and a
+successful guest merge no longer survived the first signed-in
+navigation.
+
+A save now records a pending addition for its own product only.
+Response data may update the known metadata of products already held;
+it creates no membership. A save result that reports a product as
+removed at the limit retires that product's pending addition. A
+successful merge records only the submitted guest items the merge kept.
+Each pending addition keeps the expiry set when it was confirmed.
+Later writes and other additions retiring do not refresh it. The
+saved-items page owns its own `pageshow` restore, so one restore issues
+one catalogue batch.
+
+## D-039 — Held metadata does not grant membership
+
+Date: 22 Dec 2026
+Status: implemented for Brief #7 fix round 10
+
+Pending additions are the only overlay source of membership. Held
+entries supply datetime and price for products the render or an
+addition already names. A nonempty render paints that metadata, then
+retires the held copies so a later empty page cannot resurrect them.
+An empty lagging render still shows previously held products until a
+nonempty render catches up.
+
+The merge response names the submitted entries the merge actually
+added. The client records pending additions from that field only, and
+retires any pending addition the merge reports as not kept. Copying
+metadata never creates or restamps a confirmation. A fresh saved-page
+load fetches the catalogue once; the ordinary `pageshow` that finishes
+that load is not a restore.
+
+## D-040 — Held entries never join membership
+
+Date: 23 Dec 2026
+Status: implemented for Brief #7 fix round 11
+
+Membership is the rendered IDs plus live pending additions. Held
+entries paint datetime and price onto those products and never join
+the overlay, including when the render is empty. An empty render is
+lagging only for a product that still has a live addition. A saved-page
+removal updates that same shared list, takes remaining metadata from
+the response, and sets the header count from it. Copying a live item
+into held does not give an expired confirmation a new timestamp.
+

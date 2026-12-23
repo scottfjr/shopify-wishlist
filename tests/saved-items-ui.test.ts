@@ -36,6 +36,18 @@ function loadPage(html: string) {
     require.resolve("../extensions/saved-items/assets/saved-items.js")
   ];
   require("../extensions/saved-items/assets/saved-items.js");
+  window.eval(
+    readFileSync(
+      join(root, "extensions/saved-items/assets/saved-items-confirm.js"),
+      "utf8",
+    ),
+  );
+  window.eval(
+    readFileSync(
+      join(root, "extensions/saved-items/assets/saved-items-ui-core.js"),
+      "utf8",
+    ),
+  );
   const uiSource = readFileSync(
     join(root, "extensions/saved-items/assets/saved-items-ui.js"),
     "utf8",
@@ -1014,13 +1026,14 @@ describe("saved-items UI control", () => {
     button.click();
     button.click();
     expect(fetches).toHaveLength(1);
-    expect(button.disabled).toBe(true);
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+    expect(button.disabled).toBe(false);
     resolveFirst?.({
       items: [{ p: "11", v: "22" }],
       count: 1,
       removed: null,
     });
-    await vi.waitFor(() => expect(button.disabled).toBe(false));
+    await vi.waitFor(() => expect(button.getAttribute("aria-disabled")).toBeNull());
     expect(button.getAttribute("aria-pressed")).toBe("true");
     expect(fetches).toHaveLength(1);
   });

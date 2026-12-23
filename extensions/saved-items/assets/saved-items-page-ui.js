@@ -2,7 +2,7 @@
   var api = root.SavedItems;
   var catalog = root.SavedItemsCatalog;
   var view = root.SavedItemsPageRender;
-  if (!api || !catalog || !view || typeof document === "undefined") return;
+  if (!api||!catalog||!view||typeof document==="undefined") return;
 
   var pageState = { items: [], details: {}, pending: {} };
 
@@ -65,8 +65,13 @@
     status.textContent = message || "";
   }
 
+  function embedState() {
+    var core = root.SavedItemsUICore;
+    return (core && core.readState && core.readState()) || readJson("[data-saved-items-state]");
+  }
+
   function bind(page) {
-    var state = readJson("[data-saved-items-state]");
+    var state = embedState();
     if (!state || !page) return;
     var storage = root.localStorage;
     if (state.signedIn) {
@@ -89,7 +94,7 @@
       country: page.getAttribute("data-country"),
       language: page.getAttribute("data-language"),
       batchSize: 8,
-      timeoutMs: Number(page.getAttribute("data-timeout")) || 10000,
+      timeoutMs: +page.getAttribute("data-timeout") || 10000,
     };
     function loadDetails(list) {
       if (!list.length) return;
@@ -109,9 +114,7 @@
 
     page.addEventListener("change", function (event) {
       var select = event.target;
-      if (!select || !select.matches || !select.matches("[data-saved-items-size]")) {
-        return;
-      }
+      if (!select || !select.matches || !select.matches("[data-saved-items-size]")) return;
       var productId = select.getAttribute("data-product-id");
       var variantId = select.value;
       if (pageState.pending[productId]) return;
@@ -175,11 +178,31 @@
       function finish() {
         delete pageState.pending[productId];
       }
-      function applyRemove() {
+      function syncEmbed(items, count) {
+        var core = root.SavedItemsUICore;
+        var live = core && core.readState ? core.readState() : state;
+        if (!live) return;
+        if (live.signedIn && items) live.items = items;
+        if (typeof count === "number") live.count = count;
+        else if (!live.signedIn) live.count = api.readGuestList(live.marketKey, storage).length;
+        if (core && core.writeState) core.writeState(live);
+        if (core && core.renderAll) core.renderAll(live, storage);
+      }
+      function applyRemove(result) {
         if (state.signedIn) {
           pageState.items = pageState.items.filter(function (item) {
             return item.p !== String(productId);
           });
+          var nextItems = pageState.items;
+          var core = root.SavedItemsUICore;
+          if (core && core.paintHeld && result && result.items) {
+            nextItems = core.paintHeld(pageState.items, result.items);
+          }
+          pageState.items = nextItems;
+          syncEmbed(nextItems, nextItems.length);
+          if (core && core.noteRemoval) core.noteRemoval(state, productId);
+        } else {
+          syncEmbed(null, api.readGuestList(state.marketKey, storage).length);
         }
         delete pageState.details[productId];
         render(page, state, storage);
@@ -205,26 +228,43 @@
 
   function start() {
     var page = document.querySelector("[data-saved-items-page]");
-    if (page) bind(page);
+    var core = root.SavedItemsUICore;
+    if (!page) return;
+    if ((document.querySelector("[data-saved-items-embed]") && !(core && core.readState)) || !embedState())
+      return setTimeout(start, 20);
+    bind(page);
   }
 
-  function refresh() {
-    var page = document.querySelector("[data-saved-items-page]");
-    var state = readJson("[data-saved-items-state]");
-    if (page && state) render(page, state, root.localStorage);
+  function refresh(event) {
+    if (event && event.persisted !== true) return;
+    var core = root.SavedItemsUICore;
+    if (core && core.refreshState) core.refreshState();
+    var state = embedState();
+    if (state) applyConfirmedList(state.signedIn ? state.items || [] : null);
   }
 
-  function applyMergedItems(items) {
+  function heldItem(productId) {
+    for (var i = 0; i < pageState.items.length; i += 1) {
+      if (pageState.items[i].p === String(productId)) return pageState.items[i];
+    }
+    return null;
+  }
+
+  function applyConfirmedList(items) {
     var page = document.querySelector("[data-saved-items-page]");
-    var state = readJson("[data-saved-items-state]");
+    var state = embedState();
     if (!page || !state) return;
+    var source = state.signedIn
+      ? items || []
+      : api.readGuestList(state.marketKey, root.localStorage);
     pageState.items = sortItems(
-      (items || []).map(function (item) {
+      source.map(function (item) {
+        var held = heldItem(item.p);
         return {
           p: String(item.p),
-          v: api.variantKey(item.v),
-          t: item.t,
-          pr: api.parsePrice(item.pr),
+          v: "v" in item ? api.variantKey(item.v) : held ? held.v : null,
+          t: "t" in item ? item.t : (held && held.t) || new Date().toISOString(),
+          pr: "pr" in item ? api.parsePrice(item.pr) : held ? held.pr : null,
         };
       }),
     );
@@ -243,7 +283,8 @@
     start: start,
     state: pageState,
     refresh: refresh,
-    applyMergedItems: applyMergedItems,
+    applyMergedItems: applyConfirmedList,
+    applyConfirmedList: applyConfirmedList
   };
 
   if (document.readyState === "loading") {
@@ -251,4 +292,5 @@
   } else {
     start();
   }
-})(typeof window !== "undefined" ? window : global);
+  root.addEventListener("pageshow", refresh);
+})(typeof window !== "undefined" ? window : global)

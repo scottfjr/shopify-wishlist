@@ -11,7 +11,8 @@
   assign currency_code = cart.currency.iso_code
   assign variant_offsets = "0,50,100,150,200" | split: ","
   assign variant_input_selector = block.settings.variant_input_selector | default: '[name="id"]'
-  assign product_id_selector = block.settings.product_id_selector | default: '[name="product-id"]'
+  assign settings_value = shop.metafields["$app"].settings.value
+  assign product_id_selector = settings_value.formProductIdSelector | default: '[name="product-id"]'
   assign label_save = block.settings.label_save
   if label_save == blank
     assign label_save = "save_item_label" | t
@@ -105,13 +106,6 @@
       "label": "t:settings.variant_input_selector.label",
       "default": "[name=\"id\"]",
       "info": "t:settings.variant_input_selector.info"
-    },
-    {
-      "type": "text",
-      "id": "product_id_selector",
-      "label": "t:settings.product_id_selector.label",
-      "default": "[name=\"product-id\"]",
-      "info": "t:settings.product_id_selector.info"
     }
   ]
 }

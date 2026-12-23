@@ -91,6 +91,21 @@ export async function readSettings(
   return parseStoredSettings(current.rawSettings);
 }
 
+export async function readSettingsDocument(
+  admin: AdminGraphqlClient,
+): Promise<Record<string, unknown>> {
+  const current = await readShop(admin);
+  if (!current.rawSettings) return { ...DEFAULT_SETTINGS };
+  try {
+    const parsed = JSON.parse(current.rawSettings) as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : { ...DEFAULT_SETTINGS };
+  } catch {
+    return { ...DEFAULT_SETTINGS };
+  }
+}
+
 async function readShop(admin: AdminGraphqlClient): Promise<{
   shopId: string;
   rawSettings: string | null;
@@ -134,7 +149,12 @@ export async function writeSettings(
         ? current.unavailableItems
         : input.unavailableItems,
   });
-  const { shopId } = await readShop(admin);
+  const { shopId, rawSettings } = await readShop(admin);
+  const previous =
+    rawSettings && rawSettings.trim()
+      ? (JSON.parse(rawSettings) as Record<string, unknown>)
+      : {};
+  const stored = { ...previous, ...settings };
   const result = await adminJson<{
     metafieldsSet: {
       userErrors: Array<{ message: string }>;
@@ -146,7 +166,7 @@ export async function writeSettings(
         namespace: "$app",
         key: "settings",
         type: "json",
-        value: JSON.stringify(settings),
+        value: JSON.stringify(stored),
       },
     ],
   });

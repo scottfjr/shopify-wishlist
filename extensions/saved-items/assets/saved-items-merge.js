@@ -119,12 +119,18 @@
     state.items = result.items;
     state.count = result.count;
     writeState(state);
+    if (root.SavedItemsUICore && root.SavedItemsUICore.writeState) {
+      root.SavedItemsUICore.writeState(state);
+    }
     clearSubmitted(state.marketKey, storage, submittedRaw, submittedItems);
     if (root.SavedItemsUI && root.SavedItemsUI.applyMergedState) {
       root.SavedItemsUI.applyMergedState(state.items, state.count);
     }
     if (root.SavedItemsPage && root.SavedItemsPage.applyMergedItems) {
       root.SavedItemsPage.applyMergedItems(state.items);
+    }
+    if (root.SavedItemsUICore && root.SavedItemsUICore.noteMerge) {
+      root.SavedItemsUICore.noteMerge(state, submittedItems, result);
     }
   }
 
@@ -155,7 +161,12 @@
   }
 
   function confirmed(result) {
-    if (!result || !Array.isArray(result.items) || !Array.isArray(result.notKept)) {
+    if (
+      !result ||
+      !Array.isArray(result.items) ||
+      !Array.isArray(result.notKept) ||
+      !Array.isArray(result.added)
+    ) {
       return false;
     }
     if (typeof result.count !== "number" || result.count !== result.items.length) {
@@ -166,6 +177,9 @@
     }
     for (var j = 0; j < result.notKept.length; j += 1) {
       if (!confirmedNotKept(result.notKept[j])) return false;
+    }
+    for (var k = 0; k < result.added.length; k += 1) {
+      if (!confirmedItem(result.added[k])) return false;
     }
     return true;
   }

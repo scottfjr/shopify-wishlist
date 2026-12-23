@@ -22,6 +22,11 @@ import {
   recordSavedItemSaved,
 } from "./saved-items-events.server";
 import { idsOnly, isMarketKey, isShopifyResourceId } from "./saved-items-ids";
+import {
+  carouselNamesFromSettings,
+  isAllowedSurface,
+} from "./saved-items-surfaces";
+import { readSettingsDocument } from "./settings.server";
 
 export type ProxyAdminLoader = (
   shop: string,
@@ -145,10 +150,20 @@ function storefrontItem(
   };
 }
 
-function surfaceFrom(body: WriteBody): "pdp" | "saved-page" | "bag" {
-  if (body.surface === "saved-page") return "saved-page";
-  if (body.surface === "bag") return "bag";
-  return "pdp";
+async function extraSurfaces(
+  admin: AdminGraphqlClient,
+  snapshot?: Record<string, unknown>,
+): Promise<string[]> {
+  const raw = snapshot ?? (await readSettingsDocument(admin));
+  return carouselNamesFromSettings(raw);
+}
+
+function surfaceFrom(
+  body: WriteBody,
+  extra: readonly string[] = [],
+): string | null {
+  if (body.surface == null || body.surface === "") return "pdp";
+  return isAllowedSurface(body.surface, extra) ? body.surface : null;
 }
 
 export async function handleSaveRequest(
@@ -182,15 +197,20 @@ export async function handleSaveRequest(
 
   try {
     const admin = await getAdmin(verified.shop);
+    const snapshot = await readSettingsDocument(admin);
     const priceWhenSaved = parsePriceWhenSaved(
       body.priceWhenSaved ?? body.pr,
     );
-    const surface = surfaceFrom(body);
+    const surface = surfaceFrom(body, await extraSurfaces(admin, snapshot));
+    if (!surface) {
+      return jsonError(400, "invalid_request");
+    }
     const result = await addItem(
       admin,
       verified.loggedInCustomerId,
       input.marketKey,
       storefrontItem(input.productId, input.variantId, priceWhenSaved, surface),
+      snapshot,
     );
     const event = {
       productId: input.productId,
@@ -255,6 +275,10 @@ export async function handleRemoveRequest(
 
   try {
     const admin = await getAdmin(verified.shop);
+    const surface = surfaceFrom(body, await extraSurfaces(admin));
+    if (!surface) {
+      return jsonError(400, "invalid_request");
+    }
     const result = await removeItem(
       admin,
       verified.loggedInCustomerId,
@@ -265,7 +289,7 @@ export async function handleRemoveRequest(
       productId: input.productId,
       variantId: result.removed?.v ?? input.variantId,
       marketKey: input.marketKey,
-      surface: surfaceFrom(body),
+      surface,
       priceWhenSaved: result.removed?.pr ?? null,
     });
     return Response.json({
@@ -486,21 +510,26 @@ export async function handleMergeRequest(
     return jsonError(400, "invalid_request");
   }
 
-  const partitioned = partitionGuestItems(payload.items);
-
   try {
     const admin = await getAdmin(verified.shop);
+    const snapshot = await readSettingsDocument(admin);
+    const partitioned = partitionGuestItems(
+      payload.items,
+      await extraSurfaces(admin, snapshot),
+    );
     const result = await mergeGuestList(
       admin,
       verified.loggedInCustomerId,
       marketKey,
       partitioned.valid,
       partitioned.invalid,
+      snapshot,
     );
     return Response.json({
       items: stateItems(result.list),
       count: result.list.length,
       notKept: result.notKept,
+      added: stateItems(result.added),
     });
   } catch (error) {
     logError("saved_items_merge_failed", {

@@ -2,6 +2,8 @@
   "save_item_label": "Save item",
   "save_item_saved": "Saved",
   "save_item_remove": "Remove saved item",
+  "save_item_save_named": "Save {product}",
+  "save_item_remove_named": "Remove {product} from saved items",
   "save_item_unavailable": "Saving is unavailable",
   "save_item_saved_announce": "Item saved",
   "save_item_removed_announce": "Item removed",
