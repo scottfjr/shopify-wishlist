@@ -1038,7 +1038,8 @@ path uses the same verdict.
 
 A batch `STALE_OBJECT` whose `elementIndex` is missing is unattributable:
 the lists are retried individually and unnamed peers are charged nothing.
-A single-list conflict stays capped at three attempts. Any failure while
-waiting for, downloading or parsing a bulk read is one incomplete
-change-log entry with no counts.
+Named indexes in the same response stay charged. A single-list conflict
+stays capped at three attempts. Any failure while waiting for,
+downloading or parsing a bulk read is one incomplete change-log entry
+with no counts.
 

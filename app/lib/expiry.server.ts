@@ -409,21 +409,19 @@ async function writeBatch(
     (error) => error.code === "STALE_OBJECT",
   );
   if (stale.length) {
+    const named = stale
+      .map((error) => error.elementIndex)
+      .filter((index): index is number => typeof index === "number");
     const unattributable = stale.some(
       (error) => typeof error.elementIndex !== "number",
     );
-    if (unattributable) {
-      return {
-        written: false,
-        staleIndexes: batch.length === 1 ? [0] : [],
-      };
+    // A lone unindexed error still belongs to the single list being written.
+    // Named indexes stay charged even when the same response also has an
+    // unindexed error; unnamed peers are charged nothing.
+    if (unattributable && batch.length === 1) {
+      return { written: false, staleIndexes: [0] };
     }
-    return {
-      written: false,
-      staleIndexes: stale
-        .map((error) => error.elementIndex)
-        .filter((index): index is number => typeof index === "number"),
-    };
+    return { written: false, staleIndexes: named };
   }
   throw new Error(
     result.metafieldsSet.userErrors.map((error) => error.message).join("; "),

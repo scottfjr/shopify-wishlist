@@ -186,6 +186,93 @@ describe("round 3 expiry conflicts and reads", () => {
     },
   );
 
+  it.each([
+    {
+      name: "indexed-only",
+      errors: [
+        {
+          code: "STALE_OBJECT",
+          message: "stale",
+          elementIndex: 0,
+          field: ["metafields", "0", "compareDigest"],
+        },
+      ],
+    },
+    {
+      name: "mixed-index",
+      errors: [
+        {
+          code: "STALE_OBJECT",
+          message: "stale",
+          elementIndex: 0,
+          field: ["metafields", "0", "compareDigest"],
+        },
+        {
+          code: "STALE_OBJECT",
+          message: "stale",
+          elementIndex: null,
+          field: ["metafields", "1", "compareDigest"],
+        },
+      ],
+    },
+  ])(
+    "caps the named list at three attempts when the batch response is $name",
+    async ({ errors }) => {
+      const attempts = new Map<string, number>();
+      const admin = expiryAdmin({
+        lists: [
+          {
+            customer: "gid://shopify/Customer/1",
+            key: "list_uk",
+            items: [item("1", "2020-01-01T00:00:00.000Z")],
+          },
+          {
+            customer: "gid://shopify/Customer/2",
+            key: "list_uk",
+            items: [item("2", "2020-01-01T00:00:00.000Z")],
+          },
+        ],
+        attempts,
+        onWrite: (fields) => {
+          if (fields.length > 1) return errors;
+          const key = `${fields[0]?.ownerId}:${fields[0]?.key}`;
+          if (key.startsWith("gid://shopify/Customer/1")) {
+            return [
+              {
+                code: "STALE_OBJECT",
+                message: "stale",
+                elementIndex: 0,
+                field: ["metafields", "0", "compareDigest"],
+              },
+            ];
+          }
+          return [];
+        },
+      });
+      const report = await runExpiry({
+        shop: "shop.myshopify.com",
+        admin,
+        actor: "42",
+        nowMs: NOW,
+        download: async () =>
+          jsonl([
+            {
+              customer: "gid://shopify/Customer/1",
+              key: "list_uk",
+              items: [item("1", "2020-01-01T00:00:00.000Z")],
+            },
+            {
+              customer: "gid://shopify/Customer/2",
+              key: "list_uk",
+              items: [item("2", "2020-01-01T00:00:00.000Z")],
+            },
+          ]),
+      });
+      expect(report).toMatchObject({ itemsRemoved: 1, listsSkipped: 1 });
+      expect(attempts.get("gid://shopify/Customer/1:list_uk")).toBe(3);
+    },
+  );
+
   it("records a failed download or truncated JSONL as one incomplete entry", async () => {
     for (const download of [
       async () => {
