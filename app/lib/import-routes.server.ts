@@ -5,9 +5,11 @@ import {
   takeImportSubmissionSlot,
 } from "./import-auth.server";
 import {
+  callAdmin,
   processImportBatch,
   recordImportBatch,
-  recoverImportBatches,
+  recoverImportBatch,
+  resultsForGet,
   startImportBatch,
   sweepExpiredImportBatches,
   waitForImportIdle,
@@ -87,7 +89,6 @@ export async function handleImportSubmit(
     return Response.json({ error: "unknown_shop" }, { status: 404 });
   }
 
-  await recoverImportBatches(admin);
   await sweepExpiredImportBatches(admin);
   const record = await recordImportBatch(admin, {
     caller: caller.name,
@@ -130,12 +131,12 @@ export async function handleImportRead(
     return Response.json({ error: "unknown_shop" }, { status: 404 });
   }
 
-  await recoverImportBatches(admin);
+  await recoverImportBatch(admin, batchId);
   if (deps.processInline) {
     await waitForImportIdle();
   }
 
-  const record = await readImportBatch(admin, batchId);
+  const record = await readImportBatch(admin, batchId, callAdmin);
   if (!record || record.caller !== caller.name) {
     return Response.json({ error: "not_found" }, { status: 404 });
   }
@@ -147,6 +148,6 @@ export async function handleImportRead(
     caller: record.caller,
     shop: record.shop,
     createdAt: record.createdAt,
-    results: record.results,
+    results: resultsForGet(record),
   });
 }

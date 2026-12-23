@@ -1,6 +1,9 @@
-import { isShopifyResourceId } from "./saved-items-ids";
+import { isMarketKey, isShopifyResourceId } from "./saved-items-ids";
 
 export const MAX_IMPORT_OPERATIONS = 1000;
+export const MAX_IMPORT_RESOURCE_ID_DIGITS = 20;
+
+type ImportResourceType = "Customer" | "Product" | "ProductVariant";
 
 export type ImportAction = "add" | "delete";
 
@@ -48,17 +51,33 @@ export function parseImportInstant(value: unknown): string | null {
   return new Date(ms).toISOString();
 }
 
-function resourceId(value: unknown): string | null {
+function boundedResourceId(value: string): string | null {
+  if (!isShopifyResourceId(value)) return null;
+  if (value.length > MAX_IMPORT_RESOURCE_ID_DIGITS) return null;
+  return value;
+}
+
+function resourceId(
+  value: unknown,
+  type: ImportResourceType,
+): { id: string } | { wrongType: true } | null {
   if (typeof value === "number") {
     if (!Number.isSafeInteger(value) || value < 1) return null;
-    const asString = String(value);
-    return isShopifyResourceId(asString) ? asString : null;
+    const id = boundedResourceId(String(value));
+    return id ? { id } : null;
   }
   if (typeof value === "string" && value.startsWith("gid://shopify/")) {
-    const id = value.slice(value.lastIndexOf("/") + 1);
-    return isShopifyResourceId(id) ? id : null;
+    const match = /^gid:\/\/shopify\/([^/]+)\/([^/]+)$/.exec(value);
+    if (!match) return null;
+    if (match[1] !== type) return { wrongType: true };
+    const id = boundedResourceId(match[2]!);
+    return id ? { id } : null;
   }
-  return isShopifyResourceId(value) ? value : null;
+  if (typeof value === "string") {
+    const id = boundedResourceId(value);
+    return id ? { id } : null;
+  }
+  return null;
 }
 
 export function readShopFromBody(body: unknown): string | null {
@@ -81,6 +100,12 @@ export function validateImportSubmission(
   const shop = readShopFromBody(body);
   if (!shop) {
     return { ok: false, status: 400, error: "missing_shop" };
+  }
+  if (
+    "validateOnly" in record &&
+    typeof record.validateOnly !== "boolean"
+  ) {
+    return { ok: false, status: 400, error: "validateOnly must be a boolean" };
   }
   if (!Array.isArray(record.operations)) {
     return { ok: false, status: 400, error: "invalid_operations" };
@@ -110,11 +135,33 @@ export function validateImportSubmission(
         position,
       };
     }
-    const customerId = resourceId(operation.customerId);
-    const productId = resourceId(operation.productId);
+    const customerId = resourceId(operation.customerId, "Customer");
+    const productId = resourceId(operation.productId, "Product");
+    if (customerId && "wrongType" in customerId) {
+      return {
+        ok: false,
+        status: 400,
+        error: `operation ${position} has a customerId of the wrong resource type`,
+        position,
+      };
+    }
+    if (productId && "wrongType" in productId) {
+      return {
+        ok: false,
+        status: 400,
+        error: `operation ${position} has a productId of the wrong resource type`,
+        position,
+      };
+    }
     const marketKey =
       typeof operation.marketKey === "string" ? operation.marketKey : "";
-    if (!customerId || !productId || !marketKey) {
+    if (
+      !customerId ||
+      !("id" in customerId) ||
+      !productId ||
+      !("id" in productId) ||
+      !isMarketKey(marketKey)
+    ) {
       return {
         ok: false,
         status: 400,
@@ -125,8 +172,16 @@ export function validateImportSubmission(
 
     let variantId: string | null = null;
     if (operation.variantId != null && operation.variantId !== "") {
-      variantId = resourceId(operation.variantId);
-      if (!variantId) {
+      const parsedVariant = resourceId(operation.variantId, "ProductVariant");
+      if (parsedVariant && "wrongType" in parsedVariant) {
+        return {
+          ok: false,
+          status: 400,
+          error: `operation ${position} has a variantId of the wrong resource type`,
+          position,
+        };
+      }
+      if (!parsedVariant || !("id" in parsedVariant)) {
         return {
           ok: false,
           status: 400,
@@ -134,10 +189,11 @@ export function validateImportSubmission(
           position,
         };
       }
+      variantId = parsedVariant.id;
     }
 
     let savedAt: string | null = null;
-    if (operation.savedAt != null && operation.savedAt !== "") {
+    if ("savedAt" in operation && operation.savedAt != null) {
       savedAt = parseImportInstant(operation.savedAt);
       if (!savedAt) {
         return {
@@ -159,9 +215,9 @@ export function validateImportSubmission(
 
     operations.push({
       action: operation.action,
-      customerId,
+      customerId: customerId.id,
       marketKey,
-      productId,
+      productId: productId.id,
       variantId,
       savedAt,
     });

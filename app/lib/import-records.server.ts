@@ -4,13 +4,15 @@ import type { ImportOperation } from "./import-validate.server";
 
 export const IMPORT_BATCH_TYPE = "$app:import_batch";
 export const IMPORT_JSON_CHUNK_BYTES = 100 * 1024;
+export const IMPORT_JSON_CHUNK_FIELDS = 8;
 
 export type ImportOutcome =
   | "added"
   | "already present"
   | "deleted"
   | "not found"
-  | "rejected";
+  | "rejected"
+  | "not processed";
 
 export type ImportReason =
   | "unknown customer"
@@ -46,7 +48,7 @@ export type ImportBatchRecord = {
   itemCount: number;
   operations: ImportOperation[];
   results: ImportItemResult[];
-  progress: { completedGroups: string[] };
+  progress: { completedGroups: string[]; writingGroup: string | null };
 };
 
 const DEFINITION_QUERY = `#graphql
@@ -175,19 +177,30 @@ const FIELD_DEFINITIONS = [
   { key: "status", name: "Status", type: "single_line_text_field", required: true },
   { key: "created_at", name: "Created at", type: "date_time", required: true },
   { key: "item_count", name: "Item count", type: "number_integer" },
-  { key: "results", name: "Results", type: "json" },
-  { key: "results_2", name: "Results 2", type: "json" },
-  { key: "results_3", name: "Results 3", type: "json" },
-  { key: "results_4", name: "Results 4", type: "json" },
+  ...chunkFieldDefinitions("results", "Results"),
   { key: "caller", name: "Caller", type: "single_line_text_field", required: true },
   { key: "shop", name: "Shop", type: "single_line_text_field", required: true },
   { key: "validate_only", name: "Validate only", type: "boolean", required: true },
-  { key: "operations", name: "Operations", type: "json" },
-  { key: "operations_2", name: "Operations 2", type: "json" },
-  { key: "operations_3", name: "Operations 3", type: "json" },
-  { key: "operations_4", name: "Operations 4", type: "json" },
+  ...chunkFieldDefinitions("operations", "Operations"),
   { key: "progress", name: "Progress", type: "json" },
 ];
+
+function chunkFieldDefinitions(
+  prefix: "results" | "operations",
+  label: string,
+): Array<{ key: string; name: string; type: string }> {
+  return chunkKeys(prefix).map((key, index) => ({
+    key,
+    name: index === 0 ? label : `${label} ${index + 1}`,
+    type: "json",
+  }));
+}
+
+export function chunkKeys(prefix: "results" | "operations"): string[] {
+  return Array.from({ length: IMPORT_JSON_CHUNK_FIELDS }, (_, index) =>
+    index === 0 ? prefix : `${prefix}_${index + 1}`,
+  );
+}
 
 function fieldMap(
   fields: Array<{ key: string; value: string | null }>,
@@ -222,8 +235,8 @@ function chunkJson(value: unknown): string[] {
     }
   }
   if (current.length) chunks.push(current);
-  if (chunks.length > 4) {
-    throw new Error("import batch JSON needs more than four fields");
+  if (chunks.length > IMPORT_JSON_CHUNK_FIELDS) {
+    throw new Error("import batch JSON needs more than eight fields");
   }
   return chunks.map((chunk) => JSON.stringify(chunk));
 }
@@ -248,11 +261,7 @@ function chunkFields(
   prefix: "results" | "operations",
   chunks: string[],
 ): Array<{ key: string; value: string }> {
-  const keys =
-    prefix === "results"
-      ? ["results", "results_2", "results_3", "results_4"]
-      : ["operations", "operations_2", "operations_3", "operations_4"];
-  return keys.map((key, index) => ({
+  return chunkKeys(prefix).map((key, index) => ({
     key,
     value: chunks[index] ?? "[]",
   }));
@@ -319,26 +328,24 @@ function parseRecord(node: {
   fields: Array<{ key: string; value: string | null }>;
 }): ImportBatchRecord {
   const fields = fieldMap(node.fields);
-  const operations = readChunks(fields, [
-    "operations",
-    "operations_2",
-    "operations_3",
-    "operations_4",
-  ]) as ImportOperation[];
-  const results = readChunks(fields, [
-    "results",
-    "results_2",
-    "results_3",
-    "results_4",
-  ]) as ImportItemResult[];
-  let progress = { completedGroups: [] as string[] };
+  const operations = readChunks(fields, chunkKeys("operations")) as ImportOperation[];
+  const results = readChunks(fields, chunkKeys("results")) as ImportItemResult[];
+  let progress = {
+    completedGroups: [] as string[],
+    writingGroup: null as string | null,
+  };
   if (fields.progress) {
-    const parsed = JSON.parse(fields.progress) as { completedGroups?: unknown };
+    const parsed = JSON.parse(fields.progress) as {
+      completedGroups?: unknown;
+      writingGroup?: unknown;
+    };
     if (Array.isArray(parsed.completedGroups)) {
       progress = {
         completedGroups: parsed.completedGroups.filter(
           (entry): entry is string => typeof entry === "string",
         ),
+        writingGroup:
+          typeof parsed.writingGroup === "string" ? parsed.writingGroup : null,
       };
     }
   }
@@ -391,7 +398,10 @@ export async function createImportBatch(
         { key: "caller", value: input.caller },
         { key: "shop", value: input.shop },
         { key: "validate_only", value: input.validateOnly ? "true" : "false" },
-        { key: "progress", value: JSON.stringify({ completedGroups: [] }) },
+        {
+          key: "progress",
+          value: JSON.stringify({ completedGroups: [], writingGroup: null }),
+        },
         ...chunkFields("operations", chunkJson(input.operations)),
         ...chunkFields("results", chunkJson([])),
       ],
@@ -415,7 +425,7 @@ export async function createImportBatch(
     itemCount: input.operations.length,
     operations: input.operations,
     results: [],
-    progress: { completedGroups: [] },
+    progress: { completedGroups: [], writingGroup: null },
   };
 }
 

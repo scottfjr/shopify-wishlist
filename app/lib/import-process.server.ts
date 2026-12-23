@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import {
   adminJsonWithCost,
+  throttleStatusFromError,
   waitForReserve,
-  type ThrottleStatus,
 } from "./admin-cost.server";
 import type { AdminGraphqlClient } from "./admin";
 import {
@@ -45,6 +45,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const running = new Set<string>();
 
 let interruptAfterGroups: number | null = null;
+let interruptAfterWrite = false;
 
 export function setImportInterruptAfterGroupsForTests(
   count: number | null,
@@ -52,16 +53,21 @@ export function setImportInterruptAfterGroupsForTests(
   interruptAfterGroups = count;
 }
 
+export function setImportInterruptAfterWriteForTests(enabled: boolean): void {
+  interruptAfterWrite = enabled;
+}
+
 export function resetImportWorkersForTests(): void {
   running.clear();
   interruptAfterGroups = null;
+  interruptAfterWrite = false;
 }
 
 export function importWorkInProgress(): boolean {
   return running.size > 0;
 }
 
-async function callAdmin<T>(
+export async function callAdmin<T>(
   admin: AdminGraphqlClient,
   query: string,
   variables?: Record<string, unknown>,
@@ -72,8 +78,7 @@ async function callAdmin<T>(
       await waitForReserve(result.throttleStatus);
       return result.data;
     } catch (error) {
-      const throttle = (error as { throttleStatus?: ThrottleStatus | null })
-        .throttleStatus;
+      const throttle = throttleStatusFromError(error);
       if (throttle) {
         await waitForReserve({
           ...throttle,
@@ -201,7 +206,7 @@ export function computeImportGroup(
 async function resolveLimit(
   admin: AdminGraphqlClient,
 ): Promise<number | null> {
-  const raw = await readSettingsDocument(admin);
+  const raw = await readSettingsDocument(admin, callAdmin);
   const parsed = parseSettingsDocument(JSON.stringify(raw ?? {}));
   if (
     parsed.damage.document ||
@@ -226,6 +231,7 @@ async function processGroup(
     variants: Map<string, boolean>;
     published: Map<string, boolean>;
   },
+  beforeWrite?: () => Promise<void>,
 ): Promise<ImportItemResult[]> {
   const first = operations[0]!.operation;
   const prepared: Array<{ operation: ImportOperation; index: number }> = [];
@@ -276,6 +282,7 @@ async function processGroup(
     }
 
     try {
+      if (beforeWrite) await beforeWrite();
       const written = await writeCustomerListSnapshot(
         admin,
         stored,
@@ -283,6 +290,9 @@ async function processGroup(
         callAdmin,
       );
       if (written === "written") {
+        if (interruptAfterWrite) {
+          throw new Error("import processing interrupted");
+        }
         return [...early, ...computed.results];
       }
     } catch (error) {
@@ -313,6 +323,42 @@ function orderedResults(results: ImportItemResult[]): ImportItemResult[] {
   return [...results].sort((left, right) => left.index - right.index);
 }
 
+function notProcessed(
+  operation: ImportOperation,
+  index: number,
+): ImportItemResult {
+  return {
+    index,
+    action: operation.action,
+    customerId: operation.customerId,
+    marketKey: operation.marketKey,
+    productId: operation.productId,
+    variantId: operation.variantId,
+    outcome: "not processed",
+  };
+}
+
+export function resultsForGet(record: ImportBatchRecord): ImportItemResult[] {
+  if (record.status === "processing") return orderedResults(record.results);
+  const byIndex = new Map(record.results.map((result) => [result.index, result]));
+  return record.operations.map((operation, index) => {
+    const existing = byIndex.get(index);
+    if (existing) return existing;
+    return notProcessed(operation, index);
+  });
+}
+
+async function failImportBatch(
+  admin: AdminGraphqlClient,
+  record: ImportBatchRecord,
+): Promise<ImportBatchRecord> {
+  record.status = "failed";
+  record.results = resultsForGet(record);
+  record.progress.writingGroup = null;
+  await writeImportBatchProgress(admin, record, callAdmin);
+  return record;
+}
+
 export async function processImportBatch(
   admin: AdminGraphqlClient,
   handle: string,
@@ -327,9 +373,10 @@ export async function processImportBatch(
     if (!record) return null;
     if (record.status !== "processing") return record;
     if (!record.operations.length && record.itemCount > 0) {
-      record.status = "failed";
-      await writeImportBatchProgress(admin, record, callAdmin);
-      return record;
+      return failImportBatch(admin, record);
+    }
+    if (record.progress.writingGroup) {
+      return failImportBatch(admin, record);
     }
 
     let limit: number | null = null;
@@ -342,9 +389,7 @@ export async function processImportBatch(
       });
     }
     if (limit == null) {
-      record.status = "failed";
-      await writeImportBatchProgress(admin, record, callAdmin);
-      return record;
+      return failImportBatch(admin, record);
     }
 
     const markets = await loadMarketPublications(admin, callAdmin);
@@ -375,6 +420,13 @@ export async function processImportBatch(
       ) {
         throw new Error("import processing interrupted");
       }
+      const recorded = new Set(record.results.map((result) => result.index));
+      if (operations.every((entry) => recorded.has(entry.index))) {
+        record.progress.completedGroups.push(key);
+        await writeImportBatchProgress(admin, record, callAdmin);
+        finishedGroups += 1;
+        continue;
+      }
       const results = await processGroup(
         admin,
         operations,
@@ -383,19 +435,25 @@ export async function processImportBatch(
         limit,
         markets,
         caches,
+        async () => {
+          record.progress.writingGroup = key;
+          await writeImportBatchProgress(admin, record, callAdmin);
+        },
       );
       const kept = record.results.filter(
-        (result) => groupKey({
-          action: result.action,
-          customerId: result.customerId ?? "",
-          marketKey: result.marketKey,
-          productId: result.productId,
-          variantId: result.variantId,
-          savedAt: null,
-        }) !== key,
+        (result) =>
+          groupKey({
+            action: result.action,
+            customerId: result.customerId ?? "",
+            marketKey: result.marketKey,
+            productId: result.productId,
+            variantId: result.variantId,
+            savedAt: null,
+          }) !== key,
       );
       record.results = orderedResults([...kept, ...results]);
       record.progress.completedGroups.push(key);
+      record.progress.writingGroup = null;
       await writeImportBatchProgress(admin, record, callAdmin);
       finishedGroups += 1;
     }
@@ -414,27 +472,28 @@ export async function processImportBatch(
   }
 }
 
-export async function recoverImportBatches(
+export async function recoverImportBatch(
   admin: AdminGraphqlClient,
-): Promise<void> {
-  const records = await listImportBatches(admin, callAdmin);
-  for (const record of records) {
-    if (record.status !== "processing") continue;
-    if (running.has(record.handle)) continue;
-    if (!record.operations.length && record.itemCount > 0) {
-      record.status = "failed";
-      await writeImportBatchProgress(admin, record, callAdmin);
-      continue;
+  handle: string,
+): Promise<ImportBatchRecord | null> {
+  const record = await readImportBatch(admin, handle, callAdmin);
+  if (!record) return null;
+  if (record.status !== "processing") return record;
+  if (running.has(record.handle)) return record;
+  if (!record.operations.length && record.itemCount > 0) {
+    return failImportBatch(admin, record);
+  }
+  if (record.progress.writingGroup) {
+    return failImportBatch(admin, record);
+  }
+  try {
+    return (await processImportBatch(admin, record.handle)) ?? record;
+  } catch {
+    const latest = await readImportBatch(admin, record.handle, callAdmin);
+    if (latest && latest.status === "processing") {
+      return failImportBatch(admin, latest);
     }
-    try {
-      await processImportBatch(admin, record.handle);
-    } catch {
-      const latest = await readImportBatch(admin, record.handle, callAdmin);
-      if (latest && latest.status === "processing") {
-        latest.status = "failed";
-        await writeImportBatchProgress(admin, latest, callAdmin);
-      }
-    }
+    return latest;
   }
 }
 
@@ -442,7 +501,7 @@ export async function sweepExpiredImportBatches(
   admin: AdminGraphqlClient,
   nowMs: number = Date.now(),
 ): Promise<void> {
-  const raw = await readSettingsDocument(admin);
+  const raw = await readSettingsDocument(admin, callAdmin);
   const parsed = parseSettingsDocument(JSON.stringify(raw ?? {}));
   const days =
     parsed.damage.importBatchRetentionDays ||

@@ -1162,3 +1162,79 @@ default 30 per hour, overridden by
 `SAVED_ITEMS_IMPORT_RATE_LIMIT_PER_HOUR`. Where that counter lives is
 revisited with the hosting decision (OQ-1).
 
+## D-057 — Import IDs are checked by resource type
+
+Date: 23 Dec 2026
+Status: implemented for Brief #9 fix round 1
+
+Each import ID field accepts a bare numeric ID or a GID of the matching
+resource: Customer, Product, or ProductVariant. A GID of a different
+resource type is a malformed operation: the whole submission is refused
+400 and the operation's position is named. A well-typed ID that does
+not exist stays a per-item rejection. Numeric IDs are capped at 20
+digits, the width of a Shopify 64-bit ID, so a stored result cannot
+grow without bound.
+
+## D-058 — A present validateOnly value must be a boolean
+
+Date: 23 Dec 2026
+Status: implemented for Brief #9 fix round 1
+
+`validateOnly` may be omitted, in which case the batch writes. A present
+value that is not a boolean, including the string `"true"`, is refused
+400. No batch record is created and no list is written.
+
+## D-059 — An empty savedAt is malformed
+
+Date: 23 Dec 2026
+Status: implemented for Brief #9 fix round 1
+
+`savedAt` may be omitted. A present empty or unreadable value refuses
+the whole submission under AC-29 and names the operation's position. It
+is never treated as omitted.
+
+## D-060 — Import market keys use the app's existing key shape
+
+Date: 23 Dec 2026
+Status: implemented for Brief #9 fix round 1
+
+A market key must match `isMarketKey`: letters, digits, `_` or `-`, and
+short enough that `list_<key>` stays within 64 characters. A longer or
+ill-shaped key is a malformed operation and is refused 400. A well-shaped
+key that is not a market on the shop stays a per-item `unknown market`
+rejection.
+
+## D-061 — Import batch JSON uses eight chunk fields
+
+Date: 23 Dec 2026
+Status: implemented for Brief #9 fix round 1
+
+D-054 stored operations and results across at most four 100KB JSON
+fields. Accepted input can exceed that cap, and a GET must return one
+result per accepted operation. `$app:import_batch` now has eight chunk
+fields for operations and eight for results. The definition stays under
+Shopify's 40-field limit. With the validated market-key and ID bounds, a
+1,000-item batch fits well inside that capacity. A write that still
+cannot be chunked fails rather than dropping results.
+
+## D-062 — Recovery does not replay a group whose write may have committed
+
+Date: 23 Dec 2026
+Status: implemented for Brief #9 fix round 1
+
+Before a customer-list write, the batch progress records `writingGroup`.
+After the group result is stored, that marker is cleared. If recovery
+finds `writingGroup` set, it cannot tell whether the write landed, so it
+does not replay the group. The batch is marked `failed` and every
+operation without a stored result is returned as `not processed`. A
+group whose results are already stored is not rewritten.
+
+## D-063 — GET recovers only the batch it reads
+
+Date: 23 Dec 2026
+Status: implemented for Brief #9 fix round 1
+
+`GET /internal/import/batches/<id>` recovers at most that batch. POST
+does not recover other batches, so a new submission can record its
+batch and return an ID while another import is still unfinished.
+

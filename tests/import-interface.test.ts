@@ -7,18 +7,30 @@ import {
 import {
   resetImportWorkersForTests,
   setImportInterruptAfterGroupsForTests,
+  setImportInterruptAfterWriteForTests,
   waitForImportIdle,
 } from "../app/lib/import-process.server";
+import {
+  resetExpiryLocksForTests,
+  runExpiry,
+} from "../app/lib/expiry.server";
+import { Liquid } from "liquidjs";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { action as importSubmitAction } from "../app/routes/internal.import.batches";
+import { loader as importReadLoader } from "../app/routes/internal.import.batches.$id";
 import {
   handleImportRead,
   handleImportSubmit,
 } from "../app/lib/import-routes.server";
 import { handleSchedulerExpiry } from "../app/lib/scheduler-expiry.server";
 import { addItem, type SavedItem } from "../app/lib/saved-items.server";
-import { itemHasExpired } from "../app/lib/expiry.server";
 import { existingDefinitionResponse } from "./definition-mocks";
 
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const SHOP = "sfjr-wishlist-dev.myshopify.com";
+const RESERVE_WAIT_MS = 4500;
 const MARKET = "ukmarket";
 const CALLER = "migrator";
 const SECRET = "import-secret";
@@ -31,6 +43,7 @@ const CREDENTIALS = JSON.stringify({
 afterEach(() => {
   resetImportRateLimitForTests();
   resetImportWorkersForTests();
+  resetExpiryLocksForTests();
   setThrottleSleepForTests(null);
 });
 
@@ -53,6 +66,9 @@ function mockImportAdmin(options?: {
   staleForever?: boolean;
   throttle?: boolean;
   missingSession?: boolean;
+  lowReserveOn?: string;
+  throwThrottleOnce?: boolean;
+  events?: string[];
 }) {
   const customers = new Set(options?.customers ?? ["11", "22"]);
   const lists = new Map<string, { items: SavedItem[]; digest: string }>();
@@ -101,10 +117,19 @@ function mockImportAdmin(options?: {
     "results_2",
     "results_3",
     "results_4",
+    "results_5",
+    "results_6",
+    "results_7",
+    "results_8",
     "operations_2",
     "operations_3",
     "operations_4",
+    "operations_5",
+    "operations_6",
+    "operations_7",
+    "operations_8",
   ];
+  let threwThrottle = false;
 
   const cost = options?.throttle
     ? {
@@ -127,6 +152,35 @@ function mockImportAdmin(options?: {
       const existing = existingDefinitionResponse(query);
       if (existing) return existing;
       const variables = graphqlOptions?.variables ?? {};
+      const low =
+        Boolean(options?.throttle) ||
+        Boolean(options?.lowReserveOn && query.includes(options.lowReserveOn));
+      const callCost = low
+        ? {
+            throttleStatus: {
+              maximumAvailable: 4000,
+              currentlyAvailable: 100,
+              restoreRate: 200,
+            },
+          }
+        : cost;
+      if (query.includes("ImportBatchDefinition")) {
+        options?.events?.push("definition-read");
+      } else if (query.includes("ShopSavedItemsSettings")) {
+        options?.events?.push("settings-read");
+      } else if (query.includes("ImportBatchByHandle")) {
+        options?.events?.push("batch-read");
+      } else {
+        options?.events?.push("admin-call");
+      }
+      if (options?.throwThrottleOnce && !threwThrottle) {
+        threwThrottle = true;
+        const error = new Error("Throttled") as Error & {
+          body: { extensions: { cost: typeof callCost } };
+        };
+        error.body = { extensions: { cost: callCost } };
+        throw error;
+      }
 
       if (query.includes("ImportBatchDefinition")) {
         return Response.json({
@@ -136,7 +190,7 @@ function mockImportAdmin(options?: {
               fieldDefinitions: definitionFields.map((key) => ({ key })),
             },
           },
-          extensions: { cost },
+          extensions: { cost: callCost },
         });
       }
       if (query.includes("EnsureImportBatchDefinition")) {
@@ -147,15 +201,16 @@ function mockImportAdmin(options?: {
               userErrors: [],
             },
           },
-          extensions: { cost },
+          extensions: { cost: callCost },
         });
       }
       if (query.includes("UpdateImportBatchDefinition")) {
-        definitionFields = [
-          ...definitionFields,
-          "results_2",
-          "operations_2",
-        ];
+        const created = (
+          variables.definition as {
+            fieldDefinitions: Array<{ create: { key: string } }>;
+          }
+        ).fieldDefinitions.map((field) => field.create.key);
+        definitionFields = [...definitionFields, ...created];
         return Response.json({
           data: {
             metaobjectDefinitionUpdate: {
@@ -163,7 +218,7 @@ function mockImportAdmin(options?: {
               userErrors: [],
             },
           },
-          extensions: { cost },
+          extensions: { cost: callCost },
         });
       }
       if (query.includes("CreateImportBatch")) {
@@ -182,7 +237,7 @@ function mockImportAdmin(options?: {
               userErrors: [],
             },
           },
-          extensions: { cost },
+          extensions: { cost: callCost },
         });
       }
       if (query.includes("UpdateImportBatch")) {
@@ -195,7 +250,7 @@ function mockImportAdmin(options?: {
         }
         return Response.json({
           data: { metaobjectUpdate: { metaobject: { id }, userErrors: [] } },
-          extensions: { cost },
+          extensions: { cost: callCost },
         });
       }
       if (query.includes("ImportBatchByHandle")) {
@@ -214,7 +269,7 @@ function mockImportAdmin(options?: {
                 }
               : null,
           },
-          extensions: { cost },
+          extensions: { cost: callCost },
         });
       }
       if (query.includes("ImportBatches")) {
@@ -232,7 +287,7 @@ function mockImportAdmin(options?: {
               })),
             },
           },
-          extensions: { cost },
+          extensions: { cost: callCost },
         });
       }
       if (query.includes("DeleteImportBatch")) {
@@ -242,7 +297,7 @@ function mockImportAdmin(options?: {
         }
         return Response.json({
           data: { metaobjectDelete: { deletedId: id, userErrors: [] } },
-          extensions: { cost },
+          extensions: { cost: callCost },
         });
       }
       if (query.includes("ImportMarketsWithCatalogs")) {
@@ -266,14 +321,14 @@ function mockImportAdmin(options?: {
               })),
             },
           },
-          extensions: { cost },
+          extensions: { cost: callCost },
         });
       }
       if (query.includes("ImportCustomer")) {
         const id = String(variables.id).split("/").pop()!;
         return Response.json({
           data: { customer: customers.has(id) ? { id: gid("Customer", id) } : null },
-          extensions: { cost },
+          extensions: { cost: callCost },
         });
       }
       if (query.includes("ImportProductPublished")) {
@@ -289,7 +344,7 @@ function mockImportAdmin(options?: {
                 }
               : null,
           },
-          extensions: { cost },
+          extensions: { cost: callCost },
         });
       }
       if (query.includes("ImportProductVariant")) {
@@ -304,7 +359,7 @@ function mockImportAdmin(options?: {
               ? { id: gid("ProductVariant", id), product: { id: gid("Product", owner) } }
               : null,
           },
-          extensions: { cost },
+          extensions: { cost: callCost },
         });
       }
       if (query.includes("ImportProduct")) {
@@ -316,7 +371,7 @@ function mockImportAdmin(options?: {
               ? { id: gid("Product", id), status: product.status }
               : null,
           },
-          extensions: { cost },
+          extensions: { cost: callCost },
         });
       }
       if (query.includes("SetCustomerSavedItemsList")) {
@@ -330,7 +385,7 @@ function mockImportAdmin(options?: {
                 userErrors: [{ code: "STALE_OBJECT", message: "stale" }],
               },
             },
-            extensions: { cost },
+            extensions: { cost: callCost },
           });
         }
         for (const field of metafields) {
@@ -344,7 +399,7 @@ function mockImportAdmin(options?: {
         }
         return Response.json({
           data: { metafieldsSet: { metafields: [], userErrors: [] } },
-          extensions: { cost },
+          extensions: { cost: callCost },
         });
       }
       if (query.includes("CustomerSavedItemsList")) {
@@ -352,7 +407,7 @@ function mockImportAdmin(options?: {
         if (!customers.has(id)) {
           return Response.json({
             data: { customer: null },
-            extensions: { cost },
+            extensions: { cost: callCost },
           });
         }
         const key = `${id}:${String(variables.key).replace(/^list_/, "")}`;
@@ -366,7 +421,7 @@ function mockImportAdmin(options?: {
                 : null,
             },
           },
-          extensions: { cost },
+          extensions: { cost: callCost },
         });
       }
       if (query.includes("ShopSavedItemsSettings")) {
@@ -380,7 +435,42 @@ function mockImportAdmin(options?: {
               },
             },
           },
-          extensions: { cost },
+          extensions: { cost: callCost },
+        });
+      }
+      if (query.includes("StartSavedItemsExpiryRead")) {
+        return Response.json({
+          data: {
+            bulkOperationRunQuery: {
+              bulkOperation: {
+                id: "gid://shopify/BulkOperation/1",
+                status: "CREATED",
+              },
+              userErrors: [],
+            },
+          },
+          extensions: { cost: callCost },
+        });
+      }
+      if (query.includes("SavedItemsExpiryBulk")) {
+        return Response.json({
+          data: {
+            bulkOperation: {
+              id: "gid://shopify/BulkOperation/1",
+              status: "COMPLETED",
+              errorCode: null,
+              url: "https://example.test/bulk.jsonl",
+            },
+          },
+          extensions: { cost: callCost },
+        });
+      }
+      if (query.includes("CreateSettingsChange")) {
+        return Response.json({
+          data: {
+            metaobjectCreate: { metaobject: { id: "log" }, userErrors: [] },
+          },
+          extensions: { cost: callCost },
         });
       }
       throw new Error(`Unexpected query: ${query}`);
@@ -964,6 +1054,8 @@ describe("import validation reasons", () => {
       { action: "add", marketKey: MARKET, productId: "101" },
       addOp({ savedAt: "not-a-date" }),
       addOp({ savedAt: "2099-01-01T00:00:00Z" }),
+      addOp({ savedAt: "" }),
+      addOp({ productId: "gid://shopify/Customer/101" }),
     ];
     for (const operation of cases) {
       const response = await handleImportSubmit(
@@ -1078,20 +1170,50 @@ describe("validate-only, audit, restart, retention and interplay", () => {
   });
 
   it("AC-24 keeps an imported item until 180 days after import", async () => {
-    const imported: SavedItem = {
-      p: "101",
-      v: null,
-      t: "2024-12-23T00:00:00.000Z",
-      i: "2026-12-23T00:00:00.000Z",
-      s: "import",
-      pr: null,
-    };
-    expect(
-      itemHasExpired(imported, 180, Date.parse("2026-12-23T00:00:00.000Z") + 179 * 86400000),
-    ).toBe(false);
-    expect(
-      itemHasExpired(imported, 180, Date.parse("2026-12-23T00:00:00.000Z") + 181 * 86400000),
-    ).toBe(true);
+    const mock = mockImportAdmin({
+      settings: {
+        savedItemsLimit: 250,
+        retentionDays: 180,
+        expiryEnabled: true,
+        importBatchRetentionDays: 90,
+      },
+    });
+    await submitAndRead(mock, {
+      shop: SHOP,
+      operations: [addOp({ savedAt: "2024-01-01T00:00:00Z" })],
+    });
+    const imported = stored(mock)[0]!;
+    expect(imported.i).toBeTruthy();
+    const importedAt = Date.parse(imported.i!);
+    const download = async () =>
+      [
+        JSON.stringify({ id: "gid://shopify/Customer/11" }),
+        JSON.stringify({
+          key: `list_${MARKET}`,
+          value: JSON.stringify(stored(mock)),
+          compareDigest: "d-11",
+          __parentId: "gid://shopify/Customer/11",
+        }),
+      ].join("\n");
+    const kept = await runExpiry({
+      shop: SHOP,
+      admin: mock.admin,
+      actor: "scheduler",
+      nowMs: importedAt + 179 * 86400000,
+      download,
+    });
+    expect(kept).toMatchObject({ itemsRemoved: 0 });
+    expect(stored(mock)).toHaveLength(1);
+    resetExpiryLocksForTests();
+    const expired = await runExpiry({
+      shop: SHOP,
+      admin: mock.admin,
+      actor: "scheduler",
+      nowMs: importedAt + 181 * 86400000,
+      download,
+    });
+    expect(expired).toMatchObject({ itemsRemoved: 1 });
+    expect(stored(mock)).toHaveLength(0);
   });
 
   it("AC-25 imports into a switched-off market", async () => {
@@ -1107,5 +1229,329 @@ describe("validate-only, audit, restart, retention and interplay", () => {
     });
     expect(batch?.results[0]?.outcome).toBe("added");
     expect(stored(mock)).toHaveLength(1);
+
+    const engine = new Liquid({ strictVariables: false });
+    engine.registerFilter("t", (key: string) =>
+      key === "saved_page_market_off"
+        ? "Saved items isn't available here."
+        : key,
+    );
+    const pageLiquid = readFileSync(
+      join(root, "extensions/saved-items/blocks/saved-items-page.liquid"),
+      "utf8",
+    ).replace(/\{%\s*schema\s*%\}[\s\S]*?\{%\s*endschema\s*%\}/g, "");
+    const context = (enabled: boolean) => ({
+      shop: {
+        metafields: {
+          $app: {
+            settings: {
+              value: { markets: { [MARKET]: { enabled } } },
+            },
+          },
+        },
+      },
+      localization: {
+        market: {
+          metafields: { $app: { saved_items_key: { value: MARKET } } },
+        },
+        country: { iso_code: "GB" },
+        language: { iso_code: "en" },
+      },
+      customer: { id: 11 },
+      routes: { root_url: "/" },
+      request: { locale: { iso_code: "en" } },
+      block: { settings: {} },
+    });
+    const off = await engine.parseAndRender(pageLiquid, context(false));
+    expect(off).toContain("Saved items isn't available here.");
+    expect(off).not.toContain("data-saved-items-page-list");
+    const on = await engine.parseAndRender(pageLiquid, context(true));
+    expect(on).toContain("data-saved-items-page-list");
+    expect(on).not.toContain("Saved items isn't available here.");
+  });
+});
+
+describe("import fix round 1", () => {
+  it("does not replay a delete after the list write commits", async () => {
+    const mock = mockImportAdmin({
+      lists: {
+        [`11:${MARKET}`]: [
+          {
+            p: "101",
+            v: "201",
+            t: "2026-01-01T00:00:00.000Z",
+            i: null,
+            s: "storefront",
+            w: "pdp",
+            pr: null,
+          },
+        ],
+      },
+    });
+    setImportInterruptAfterWriteForTests(true);
+    const submitted = await handleImportSubmit(
+      submitRequest({
+        shop: SHOP,
+        operations: [
+          {
+            action: "delete",
+            customerId: "11",
+            marketKey: MARKET,
+            productId: "101",
+          },
+        ],
+      }),
+      { ...mock.deps, processInline: false },
+    );
+    const { id } = (await submitted.json()) as { id: string };
+    await waitForImportIdle();
+    expect(stored(mock)).toHaveLength(0);
+    await addItem(mock.admin, "11", MARKET, {
+      p: "101",
+      v: "201",
+      t: "2026-12-23T12:00:00.000Z",
+      i: null,
+      s: "storefront",
+      w: "pdp",
+      pr: null,
+    });
+    setImportInterruptAfterWriteForTests(false);
+    const read = await handleImportRead(readRequest(id), id, mock.deps);
+    const batch = (await read.json()) as {
+      status: string;
+      results: Array<{ outcome: string }>;
+    };
+    expect(batch.status).toBe("failed");
+    expect(batch.results[0]?.outcome).toBe("not processed");
+    expect(stored(mock).some((item) => item.p === "101")).toBe(true);
+  });
+
+  it("keeps an added outcome when recovery cannot replay the group", async () => {
+    const mock = mockImportAdmin();
+    setImportInterruptAfterWriteForTests(true);
+    const submitted = await handleImportSubmit(
+      submitRequest({ shop: SHOP, operations: [addOp()] }),
+      { ...mock.deps, processInline: false },
+    );
+    const { id } = (await submitted.json()) as { id: string };
+    await waitForImportIdle();
+    expect(stored(mock)).toHaveLength(1);
+    setImportInterruptAfterWriteForTests(false);
+    const read = await handleImportRead(readRequest(id), id, mock.deps);
+    const batch = (await read.json()) as {
+      status: string;
+      results: Array<{ outcome: string }>;
+    };
+    expect(batch.status).toBe("failed");
+    expect(batch.results[0]?.outcome).toBe("not processed");
+    expect(stored(mock)).toHaveLength(1);
+  });
+
+  it("lists unfinished operations when recovery fails", async () => {
+    const mock = mockImportAdmin();
+    setImportInterruptAfterGroupsForTests(1);
+    const submitted = await handleImportSubmit(
+      submitRequest({
+        shop: SHOP,
+        operations: [addOp(), addOp({ customerId: "22" })],
+      }),
+      { ...mock.deps, processInline: false },
+    );
+    const { id } = (await submitted.json()) as { id: string };
+    await waitForImportIdle();
+    setImportInterruptAfterGroupsForTests(0);
+    const read = await handleImportRead(readRequest(id), id, mock.deps);
+    const batch = (await read.json()) as {
+      status: string;
+      results: Array<{ index: number; outcome: string }>;
+    };
+    expect(batch.status).toBe("failed");
+    expect(batch.results).toHaveLength(2);
+    expect(batch.results[0]?.outcome).toBe("added");
+    expect(batch.results[1]?.outcome).toBe("not processed");
+  });
+
+  it("refuses a Customer GID in productId and writes nothing", async () => {
+    const mock = mockImportAdmin({
+      lists: {
+        [`11:${MARKET}`]: [
+          {
+            p: "101",
+            v: null,
+            t: "2026-01-01T00:00:00.000Z",
+            i: null,
+            s: "storefront",
+            w: "pdp",
+            pr: null,
+          },
+        ],
+      },
+    });
+    const response = await handleImportSubmit(
+      submitRequest({
+        shop: SHOP,
+        operations: [
+          {
+            action: "delete",
+            customerId: "11",
+            marketKey: MARKET,
+            productId: "gid://shopify/Customer/101",
+          },
+        ],
+      }),
+      mock.deps,
+    );
+    expect(response.status).toBe(400);
+    expect(((await response.json()) as { position?: number }).position).toBe(1);
+    expect(stored(mock)).toHaveLength(1);
+    expect(mock.batches.size).toBe(0);
+  });
+
+  it("refuses validateOnly \"true\" and writes nothing", async () => {
+    const mock = mockImportAdmin();
+    const response = await handleImportSubmit(
+      submitRequest({
+        shop: SHOP,
+        validateOnly: "true",
+        operations: [addOp()],
+      }),
+      mock.deps,
+    );
+    expect(response.status).toBe(400);
+    expect(mock.batches.size).toBe(0);
+    expect(stored(mock)).toHaveLength(0);
+  });
+
+  it("refuses an empty savedAt at the named position", async () => {
+    const mock = mockImportAdmin();
+    const response = await handleImportSubmit(
+      submitRequest({
+        shop: SHOP,
+        operations: [addOp(), addOp({ productId: "102", savedAt: "" })],
+      }),
+      mock.deps,
+    );
+    expect(response.status).toBe(400);
+    expect(((await response.json()) as { position?: number }).position).toBe(2);
+    expect(mock.batches.size).toBe(0);
+    expect(mock.writes).toHaveLength(0);
+  });
+
+  it("waits after a low-reserve definition read before the next Admin call", async () => {
+    const events: string[] = [];
+    setThrottleSleepForTests(async (ms) => {
+      events.push(`wait:${ms}`);
+    });
+    const mock = mockImportAdmin({
+      lowReserveOn: "ImportBatchDefinition",
+      events,
+    });
+    await submitAndRead(mock, { shop: SHOP, operations: [addOp()] });
+    const first = events.indexOf("definition-read");
+    const wait = events.indexOf(`wait:${RESERVE_WAIT_MS}`);
+    const next = events.findIndex(
+      (entry, index) => index > first && entry !== `wait:${RESERVE_WAIT_MS}` && !entry.startsWith("wait:"),
+    );
+    expect(first).toBeGreaterThanOrEqual(0);
+    expect(wait).toBeGreaterThan(first);
+    expect(next).toBeGreaterThan(wait);
+  });
+
+  it("retries a thrown GraphQL throttle from the client error body", async () => {
+    const waits: number[] = [];
+    setThrottleSleepForTests(async (ms) => {
+      waits.push(ms);
+    });
+    const mock = mockImportAdmin({ throttle: true, throwThrottleOnce: true });
+    const { batch } = await submitAndRead(mock, {
+      shop: SHOP,
+      operations: [addOp()],
+    });
+    expect(batch?.results[0]?.outcome).toBe("added");
+    expect(waits.length).toBeGreaterThan(0);
+  });
+
+  it("refuses a market key beyond the app's bound", async () => {
+    const mock = mockImportAdmin();
+    const response = await handleImportSubmit(
+      submitRequest({
+        shop: SHOP,
+        operations: [addOp({ marketKey: "x".repeat(300) })],
+      }),
+      mock.deps,
+    );
+    expect(response.status).toBe(400);
+    expect(mock.batches.size).toBe(0);
+  });
+
+  it("returns one result per accepted operation for a 1,000-item unknown-market batch", async () => {
+    const mock = mockImportAdmin();
+    const operations = Array.from({ length: 1000 }, () =>
+      addOp({ marketKey: "no-such-market" }),
+    );
+    const { batch } = await submitAndRead(mock, { shop: SHOP, operations });
+    expect(batch?.status).toBe("complete");
+    expect(batch?.results).toHaveLength(1000);
+    expect(batch?.results.every((row) => row.reason === "unknown market")).toBe(
+      true,
+    );
+  });
+
+  it("recovers only the batch a GET reads and lets a new POST return promptly", async () => {
+    const mock = mockImportAdmin();
+    setImportInterruptAfterGroupsForTests(0);
+    const first = await handleImportSubmit(
+      submitRequest({ shop: SHOP, operations: [addOp()] }),
+      { ...mock.deps, processInline: false },
+    );
+    const second = await handleImportSubmit(
+      submitRequest({
+        shop: SHOP,
+        operations: [addOp({ customerId: "22" })],
+      }),
+      { ...mock.deps, processInline: false },
+    );
+    const firstId = ((await first.json()) as { id: string }).id;
+    const secondId = ((await second.json()) as { id: string }).id;
+    await waitForImportIdle();
+    setImportInterruptAfterGroupsForTests(null);
+    const polled = await handleImportRead(readRequest(firstId), firstId, mock.deps);
+    const firstBatch = (await polled.json()) as { status: string };
+    expect(firstBatch.status).toBe("complete");
+    expect(stored(mock, "22")).toHaveLength(0);
+    const other = mock.batches.get(secondId)!;
+    expect(other.fields.status).toBe("processing");
+
+    setImportInterruptAfterGroupsForTests(0);
+    const started = Date.now();
+    const posted = await handleImportSubmit(
+      submitRequest({ shop: SHOP, operations: [addOp({ productId: "102" })] }),
+      { ...mock.deps, processInline: false },
+    );
+    expect(posted.status).toBe(200);
+    expect(((await posted.json()) as { id?: string }).id).toBeTruthy();
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(mock.batches.get(secondId)!.fields.status).toBe("processing");
+  });
+
+  it("AC-3 refuses a storefront request to the import routes", async () => {
+    const posted = await importSubmitAction({
+      request: new Request("https://app.example/internal/import/batches", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ shop: SHOP, operations: [addOp()] }),
+      }),
+      params: {},
+      context: {},
+    } as never);
+    expect(posted.status).toBe(401);
+    const read = await importReadLoader({
+      request: new Request("https://app.example/internal/import/batches/x", {
+        method: "GET",
+      }),
+      params: { id: "x" },
+      context: {},
+    } as never);
+    expect(read.status).toBe(401);
   });
 });

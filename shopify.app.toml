@@ -103,6 +103,22 @@ type = "json"
 name = "Results 4"
 type = "json"
 
+[metaobjects.app.import_batch.fields.results_5]
+name = "Results 5"
+type = "json"
+
+[metaobjects.app.import_batch.fields.results_6]
+name = "Results 6"
+type = "json"
+
+[metaobjects.app.import_batch.fields.results_7]
+name = "Results 7"
+type = "json"
+
+[metaobjects.app.import_batch.fields.results_8]
+name = "Results 8"
+type = "json"
+
 [metaobjects.app.import_batch.fields.caller]
 name = "Caller"
 type = "single_line_text_field"
@@ -132,6 +148,22 @@ type = "json"
 
 [metaobjects.app.import_batch.fields.operations_4]
 name = "Operations 4"
+type = "json"
+
+[metaobjects.app.import_batch.fields.operations_5]
+name = "Operations 5"
+type = "json"
+
+[metaobjects.app.import_batch.fields.operations_6]
+name = "Operations 6"
+type = "json"
+
+[metaobjects.app.import_batch.fields.operations_7]
+name = "Operations 7"
+type = "json"
+
+[metaobjects.app.import_batch.fields.operations_8]
+name = "Operations 8"
 type = "json"
 
 [metaobjects.app.import_batch.fields.progress]
