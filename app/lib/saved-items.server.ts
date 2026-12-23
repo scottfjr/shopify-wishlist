@@ -25,7 +25,8 @@ export type SavedItem = {
   t: string;
   i: string | null;
   s: string;
-  w: string;
+  // Storefront saves record a surface. Imports have none, so `w` is absent.
+  w?: string;
   pr: SavedItemPrice | null;
 };
 
@@ -213,6 +214,85 @@ export function marketIsWritable(
 ): boolean {
   const parsed = parseSettingsDocument(JSON.stringify(raw));
   return resolveMarketSettings(parsed, marketKey).enabled;
+}
+
+export type CustomerListSnapshot = StoredList;
+
+export async function readCustomerListSnapshot(
+  admin: AdminGraphqlClient,
+  customerId: string,
+  marketKey: string,
+  request: AdminRequest = adminJson,
+): Promise<CustomerListSnapshot | null> {
+  const customerIdGid = customerGid(customerId);
+  const key = listMetafieldKey(marketKey);
+  const data = await request<{
+    customer: {
+      id: string;
+      metafield: { value: string; compareDigest: string } | null;
+    } | null;
+  }>(admin, CUSTOMER_LIST_QUERY, { id: customerIdGid, key });
+
+  if (!data.customer) return null;
+
+  return {
+    customerGid: customerIdGid,
+    key,
+    items: parseList(data.customer.metafield?.value ?? null),
+    compareDigest: data.customer.metafield?.compareDigest ?? null,
+    rawValue: data.customer.metafield?.value ?? null,
+  };
+}
+
+export async function writeCustomerListSnapshot(
+  admin: AdminGraphqlClient,
+  stored: CustomerListSnapshot,
+  items: SavedItem[],
+  request: AdminRequest = adminJson,
+): Promise<"written" | "stale"> {
+  const value = serializeList(items.map(withUtcSavedAt));
+  if (fieldByteSize(value) > FIELD_SIZE_GUARD_BYTES) {
+    logError("saved_items_field_size_refused", {
+      customerId: stored.customerGid,
+      key: stored.key,
+      bytes: fieldByteSize(value),
+      guardBytes: FIELD_SIZE_GUARD_BYTES,
+    });
+    throw new SavedItemsError(
+      `saved-items field would exceed the ${FIELD_SIZE_GUARD_BYTES} byte guard`,
+    );
+  }
+
+  const result = await request<{
+    metafieldsSet: {
+      userErrors: Array<{ code?: string | null; message: string }>;
+    };
+  }>(admin, SET_LIST_MUTATION, {
+    metafields: [
+      {
+        ownerId: stored.customerGid,
+        namespace: LIST_NAMESPACE,
+        key: stored.key,
+        type: "json",
+        value,
+        compareDigest: stored.compareDigest,
+      },
+    ],
+  });
+
+  if (!result.metafieldsSet.userErrors.length) {
+    return "written";
+  }
+  if (isStaleWrite(result.metafieldsSet.userErrors)) {
+    return "stale";
+  }
+  throw new SavedItemsError(
+    result.metafieldsSet.userErrors.map((error) => error.message).join("; "),
+  );
+}
+
+export function serializeSavedItems(items: SavedItem[]): string {
+  return serializeList(items.map(withUtcSavedAt));
 }
 
 async function readStoredList(

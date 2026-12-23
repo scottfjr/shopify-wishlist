@@ -9,8 +9,10 @@ embedded = true
 # Confirmed against shopify.dev access-scope docs on 21 Dec 2026.
 # See docs/decisions.md D-002, D-006 and D-043. write_customers covers
 # point reads and writes of customer metafields. Bulk customer reads
-# declare read_customers.
-scopes = "write_app_proxy,read_markets,read_market_metafields,write_market_metafields,write_metaobjects,write_metaobject_definitions,read_customers,write_customers"
+# declare read_customers. Brief #9 adds read_products and
+# read_publications so an import can check product status and whether
+# Shopify publishes the product on the market catalog.
+scopes = "write_app_proxy,read_markets,read_market_metafields,write_market_metafields,write_metaobjects,write_metaobject_definitions,read_customers,write_customers,read_products,read_publications"
 
 # Storefront /apps/saved-items/* is proxied to this app at /apps/saved-items/*.
 # url is absolute so a linked file keeps a full proxy target. config link
@@ -87,6 +89,53 @@ type = "number_integer"
 
 [metaobjects.app.import_batch.fields.results]
 name = "Results"
+type = "json"
+
+[metaobjects.app.import_batch.fields.results_2]
+name = "Results 2"
+type = "json"
+
+[metaobjects.app.import_batch.fields.results_3]
+name = "Results 3"
+type = "json"
+
+[metaobjects.app.import_batch.fields.results_4]
+name = "Results 4"
+type = "json"
+
+[metaobjects.app.import_batch.fields.caller]
+name = "Caller"
+type = "single_line_text_field"
+required = true
+
+[metaobjects.app.import_batch.fields.shop]
+name = "Shop"
+type = "single_line_text_field"
+required = true
+
+[metaobjects.app.import_batch.fields.validate_only]
+name = "Validate only"
+type = "boolean"
+required = true
+
+[metaobjects.app.import_batch.fields.operations]
+name = "Operations"
+type = "json"
+
+[metaobjects.app.import_batch.fields.operations_2]
+name = "Operations 2"
+type = "json"
+
+[metaobjects.app.import_batch.fields.operations_3]
+name = "Operations 3"
+type = "json"
+
+[metaobjects.app.import_batch.fields.operations_4]
+name = "Operations 4"
+type = "json"
+
+[metaobjects.app.import_batch.fields.progress]
+name = "Progress"
 type = "json"
 
 [webhooks]

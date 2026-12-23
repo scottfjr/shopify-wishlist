@@ -25,6 +25,7 @@ export type SettingsFormInput = {
   unavailableItems: string;
   retentionDays: string;
   expiryEnabled: string;
+  importBatchRetentionDays?: string;
   markets: Record<string, MarketFormValue>;
   tileContainerSelector: string;
   productIdSources: string;
@@ -50,6 +51,7 @@ export type ValidatedSettingsWrite = {
   unavailableItems: UnavailableItemsSetting;
   retentionDays: number;
   expiryEnabled: boolean;
+  importBatchRetentionDays: number;
   markets: Record<string, MarketOverride>;
   markers: Record<string, unknown>;
 };
@@ -200,6 +202,12 @@ export function validateSettingsForm(input: SettingsFormInput): ValidatedSetting
   if (input.expiryEnabled !== "on" && input.expiryEnabled !== "off") {
     throw new SettingsValidationError("Expiry must be on or off");
   }
+  const importBatchRetentionDays = wholeNumber(
+    input.importBatchRetentionDays?.trim()
+      ? input.importBatchRetentionDays
+      : "90",
+    "Import batch retention period",
+  );
 
   const markets: Record<string, MarketOverride> = {};
   for (const [marketKey, market] of Object.entries(input.markets)) {
@@ -251,6 +259,7 @@ export function validateSettingsForm(input: SettingsFormInput): ValidatedSetting
     unavailableItems: input.unavailableItems,
     retentionDays,
     expiryEnabled: input.expiryEnabled === "on",
+    importBatchRetentionDays,
     markets,
     markers,
   };

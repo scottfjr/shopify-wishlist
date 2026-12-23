@@ -267,6 +267,11 @@ function currentComparable(parsed: ParsedSettings): Record<string, unknown> {
       "expiryEnabled",
       DEFAULT_SETTINGS.expiryEnabled,
     ),
+    importBatchRetentionDays: storedOrDefault(
+      raw,
+      "importBatchRetentionDays",
+      DEFAULT_SETTINGS.importBatchRetentionDays,
+    ),
     markets: raw.markets,
     tileContainerSelector: storedOrDefault(
       raw,
@@ -376,6 +381,11 @@ function collectChanges(
     ["unavailableItems", current.unavailableItems, next.unavailableItems],
     ["retentionDays", current.retentionDays, next.retentionDays],
     ["expiryEnabled", current.expiryEnabled, next.expiryEnabled],
+    [
+      "importBatchRetentionDays",
+      current.importBatchRetentionDays,
+      next.importBatchRetentionDays,
+    ],
   ];
   for (const [setting, oldValue, newValue] of globals) {
     if (!sameValue(oldValue, newValue)) {
@@ -472,6 +482,7 @@ function nextDocument(
     unavailableItems: next.unavailableItems,
     retentionDays: next.retentionDays,
     expiryEnabled: next.expiryEnabled,
+    importBatchRetentionDays: next.importBatchRetentionDays,
     ...next.markers,
   };
   if (Object.keys(next.markets).length) stored.markets = next.markets;
