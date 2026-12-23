@@ -53,6 +53,38 @@ const SHOP_SETTINGS_QUERY = `#graphql
   }
 `;
 
+const SETTINGS_DEFINITION_QUERY = `#graphql
+  query ShopSettingsDefinition {
+    metafieldDefinitions(
+      first: 1
+      ownerType: SHOP
+      namespace: "$app"
+      key: "settings"
+    ) {
+      nodes {
+        id
+      }
+    }
+  }
+`;
+
+const CREATE_SETTINGS_DEFINITION_MUTATION = `#graphql
+  mutation CreateShopSettingsDefinition(
+    $definition: MetafieldDefinitionInput!
+  ) {
+    metafieldDefinitionCreate(definition: $definition) {
+      createdDefinition {
+        id
+      }
+      userErrors {
+        field
+        message
+        code
+      }
+    }
+  }
+`;
+
 const SET_SETTINGS_MUTATION = `#graphql
   mutation SetShopSavedItemsSettings($metafields: [MetafieldsSetInput!]!) {
     metafieldsSet(metafields: $metafields) {
@@ -447,12 +479,45 @@ function nextDocument(
   return stored;
 }
 
+async function ensureSettingsDefinition(
+  admin: AdminGraphqlClient,
+): Promise<void> {
+  const existing = await adminJson<{
+    metafieldDefinitions: { nodes: Array<{ id: string }> };
+  }>(admin, SETTINGS_DEFINITION_QUERY);
+  if (existing.metafieldDefinitions.nodes.length > 0) return;
+
+  const created = await adminJson<{
+    metafieldDefinitionCreate: {
+      userErrors: Array<{ code?: string | null; message: string }>;
+    };
+  }>(admin, CREATE_SETTINGS_DEFINITION_MUTATION, {
+    definition: {
+      name: "Saved items settings",
+      namespace: "$app",
+      key: "settings",
+      type: "json",
+      ownerType: "SHOP",
+      description: "App settings document: launch limit and system maximum",
+      access: {
+        admin: "MERCHANT_READ",
+      },
+    },
+  });
+
+  const errors = created.metafieldDefinitionCreate.userErrors;
+  if (!errors.length) return;
+  if (errors.every((error) => error.code === "TAKEN")) return;
+  throw new SettingsWriteError(errors.map((error) => error.message).join("; "));
+}
+
 async function writeShopSettings(
   admin: AdminGraphqlClient,
   shopId: string,
   value: Record<string, unknown>,
   compareDigest: string | null,
 ): Promise<void> {
+  await ensureSettingsDefinition(admin);
   const result = await adminJson<{
     metafieldsSet: {
       userErrors: Array<{ message: string; code?: string | null }>;

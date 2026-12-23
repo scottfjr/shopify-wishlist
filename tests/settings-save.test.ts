@@ -6,6 +6,7 @@ import {
   saveSettings,
 } from "../app/lib/settings.server";
 import { validateSettingsForm, defaultMarkerForm } from "../app/lib/settings-validate";
+import { existingDefinitionResponse } from "./definition-mocks";
 
 function launchWrite() {
   return validateSettingsForm({
@@ -27,6 +28,8 @@ function mockAdmin(options?: {
   const writes: Array<Record<string, unknown>> = [];
   const admin: AdminGraphqlClient = {
     async graphql(query, graphqlOptions) {
+      const existing = existingDefinitionResponse(query);
+      if (existing) return existing;
       if (query.includes("SetShopSavedItemsSettings")) {
         if (options?.failWrite) {
           return Response.json({

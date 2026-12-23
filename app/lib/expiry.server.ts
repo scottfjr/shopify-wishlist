@@ -8,6 +8,7 @@ import { appendChangeLog } from "./change-log.server";
 import { logError, logInfo } from "./log.server";
 import {
   MAX_WRITE_ATTEMPTS,
+  ensureListDefinition,
   type SavedItem,
 } from "./saved-items.server";
 import {
@@ -480,6 +481,10 @@ async function applyPlans(
   let itemsRemoved = 0;
   let listsSkipped = 0;
   const queue = [...planned];
+  const marketKeys = new Set(planned.map((list) => list.marketKey));
+  for (const marketKey of marketKeys) {
+    await ensureListDefinition(admin, marketKey);
+  }
 
   while (queue.length) {
     const batch = queue.splice(0, EXPIRY_WRITE_BATCH);

@@ -9,6 +9,7 @@ import {
   setExpirySleepForTests,
 } from "../app/lib/expiry.server";
 import type { SavedItem } from "../app/lib/saved-items.server";
+import { existingDefinitionResponse } from "./definition-mocks";
 
 afterEach(() => {
   resetExpiryLocksForTests();
@@ -69,6 +70,8 @@ function mockExpiryAdmin(options: {
 
   const admin: AdminGraphqlClient = {
     async graphql(query, graphqlOptions) {
+      const existing = existingDefinitionResponse(query);
+      if (existing) return existing;
       const cost = options.throttle
         ? {
             throttleStatus: {

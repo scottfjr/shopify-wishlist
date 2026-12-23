@@ -4,6 +4,7 @@ import {
   SettingsValidationError,
   writeSettings,
 } from "../app/lib/settings.server";
+import { existingDefinitionResponse } from "./definition-mocks";
 
 function mockShopAdmin(): {
   admin: AdminGraphqlClient;
@@ -12,6 +13,8 @@ function mockShopAdmin(): {
   const writes: Array<Record<string, unknown>> = [];
   const admin: AdminGraphqlClient = {
     async graphql(query, options) {
+      const existing = existingDefinitionResponse(query);
+      if (existing) return existing;
       if (query.includes("SetShopSavedItemsSettings")) {
         const metafields = (options?.variables?.metafields ?? []) as Array<
           Record<string, unknown>
@@ -63,6 +66,8 @@ describe("settings limit validation", () => {
     const writes: Array<Record<string, unknown>> = [];
     const admin: AdminGraphqlClient = {
       async graphql(query, options) {
+        const existing = existingDefinitionResponse(query);
+        if (existing) return existing;
         if (query.includes("SetShopSavedItemsSettings")) {
           const metafields = (options?.variables?.metafields ?? []) as Array<
             Record<string, unknown>

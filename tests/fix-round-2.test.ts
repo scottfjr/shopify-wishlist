@@ -16,6 +16,7 @@ import {
   defaultMarkerForm,
   validateSettingsForm,
 } from "../app/lib/settings-validate";
+import { existingDefinitionResponse } from "./definition-mocks";
 
 const NOW = Date.parse("2026-12-23T00:00:00.000Z");
 const settingsReadsReset = { current: 0 };
@@ -264,6 +265,8 @@ describe("round 2 settings presence and selectors", () => {
     const writes: unknown[] = [];
     const admin: AdminGraphqlClient = {
       async graphql(query, options) {
+        const existing = existingDefinitionResponse(query);
+        if (existing) return existing;
         if (query.includes("SetShopSavedItemsSettings")) {
           writes.push(options?.variables);
           return Response.json({
@@ -324,6 +327,8 @@ describe("round 2 settings presence and selectors", () => {
     const logs: Array<Record<string, unknown>> = [];
     const admin: AdminGraphqlClient = {
       async graphql(query, options) {
+        const existing = existingDefinitionResponse(query);
+        if (existing) return existing;
         if (query.includes("SetShopSavedItemsSettings")) {
           return Response.json({
             data: { metafieldsSet: { metafields: [], userErrors: [] } },
@@ -464,6 +469,8 @@ function expiryAdmin(options: {
   );
   return {
     async graphql(query, graphqlOptions) {
+      const existing = existingDefinitionResponse(query);
+      if (existing) return existing;
       const healthy = {
         throttleStatus: {
           maximumAvailable: 4000,

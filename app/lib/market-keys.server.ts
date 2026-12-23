@@ -47,6 +47,38 @@ const MARKET_KEY_QUERY = `#graphql
   }
 `;
 
+const MARKET_KEY_DEFINITION_QUERY = `#graphql
+  query MarketKeyDefinition {
+    metafieldDefinitions(
+      first: 1
+      ownerType: MARKET
+      namespace: "$app"
+      key: "saved_items_key"
+    ) {
+      nodes {
+        id
+      }
+    }
+  }
+`;
+
+const CREATE_MARKET_KEY_DEFINITION_MUTATION = `#graphql
+  mutation CreateMarketKeyDefinition(
+    $definition: MetafieldDefinitionInput!
+  ) {
+    metafieldDefinitionCreate(definition: $definition) {
+      createdDefinition {
+        id
+      }
+      userErrors {
+        field
+        message
+        code
+      }
+    }
+  }
+`;
+
 const SET_KEYS_MUTATION = `#graphql
   mutation SetMarketSavedItemsKeys($metafields: [MetafieldsSetInput!]!) {
     metafieldsSet(metafields: $metafields) {
@@ -140,10 +172,44 @@ function isStaleWrite(
   );
 }
 
+async function ensureMarketKeyDefinition(
+  admin: AdminGraphqlClient,
+): Promise<void> {
+  const existing = await adminJson<{
+    metafieldDefinitions: { nodes: Array<{ id: string }> };
+  }>(admin, MARKET_KEY_DEFINITION_QUERY);
+  if (existing.metafieldDefinitions.nodes.length > 0) return;
+
+  const created = await adminJson<{
+    metafieldDefinitionCreate: {
+      userErrors: Array<{ code?: string | null; message: string }>;
+    };
+  }>(admin, CREATE_MARKET_KEY_DEFINITION_MUTATION, {
+    definition: {
+      name: "Saved items key",
+      namespace: MARKET_KEY_NAMESPACE,
+      key: MARKET_KEY_METAFIELD,
+      type: "single_line_text_field",
+      ownerType: "MARKET",
+      description: "Opaque key that identifies this market's saved-items list",
+      access: {
+        admin: "MERCHANT_READ",
+        storefront: "PUBLIC_READ",
+      },
+    },
+  });
+
+  const errors = created.metafieldDefinitionCreate.userErrors;
+  if (!errors.length) return;
+  if (errors.every((error) => error.code === "TAKEN")) return;
+  throw new Error(errors.map((error) => error.message).join("; "));
+}
+
 export async function syncMarketKeys(
   admin: AdminGraphqlClient,
 ): Promise<SyncMarketsResult> {
   try {
+    await ensureMarketKeyDefinition(admin);
     const markets = await listMarkets(admin);
     const created: SyncMarketsResult["created"] = [];
     const unchanged: SyncMarketsResult["unchanged"] = [];

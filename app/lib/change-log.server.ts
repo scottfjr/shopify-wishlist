@@ -26,6 +26,31 @@ export type ChangeLogEntry = {
   details: ChangeLogDetails | null;
 };
 
+const DEFINITION_QUERY = `#graphql
+  query SettingsChangeLogDefinition($type: String!) {
+    metaobjectDefinitionByType(type: $type) {
+      id
+    }
+  }
+`;
+
+const CREATE_DEFINITION_MUTATION = `#graphql
+  mutation EnsureSettingsChangeDefinition(
+    $definition: MetaobjectDefinitionCreateInput!
+  ) {
+    metaobjectDefinitionCreate(definition: $definition) {
+      metaobjectDefinition {
+        id
+      }
+      userErrors {
+        field
+        message
+        code
+      }
+    }
+  }
+`;
+
 const CREATE_MUTATION = `#graphql
   mutation CreateSettingsChange($metaobject: MetaobjectCreateInput!) {
     metaobjectCreate(metaobject: $metaobject) {
@@ -69,6 +94,63 @@ function fieldMap(
   return out;
 }
 
+// TOML declares this type, but a store that never received the deploy
+// still has no definition. Check, then create; TAKEN means another
+// request created it first.
+export async function ensureChangeLogDefinition(
+  admin: AdminGraphqlClient,
+): Promise<void> {
+  const existing = await adminJson<{
+    metaobjectDefinitionByType: { id: string } | null;
+  }>(admin, DEFINITION_QUERY, { type: CHANGE_LOG_TYPE });
+  if (existing.metaobjectDefinitionByType?.id) return;
+
+  const created = await adminJson<{
+    metaobjectDefinitionCreate: {
+      userErrors: Array<{ code?: string | null; message: string }>;
+    };
+  }>(admin, CREATE_DEFINITION_MUTATION, {
+    definition: {
+      type: CHANGE_LOG_TYPE,
+      name: "Settings change",
+      description: "Append-only settings change log entry",
+      access: {
+        admin: "MERCHANT_READ",
+      },
+      fieldDefinitions: [
+        {
+          key: "occurred_at",
+          name: "Occurred at",
+          type: "date_time",
+          required: true,
+        },
+        {
+          key: "actor",
+          name: "Actor",
+          type: "single_line_text_field",
+          required: true,
+        },
+        {
+          key: "summary",
+          name: "Summary",
+          type: "single_line_text_field",
+          required: true,
+        },
+        {
+          key: "details",
+          name: "Details",
+          type: "json",
+        },
+      ],
+    },
+  });
+
+  const errors = created.metaobjectDefinitionCreate.userErrors;
+  if (!errors.length) return;
+  if (errors.every((error) => error.code === "TAKEN")) return;
+  throw new Error(errors.map((error) => error.message).join("; "));
+}
+
 export async function appendChangeLog(
   admin: AdminGraphqlClient,
   entry: {
@@ -78,6 +160,7 @@ export async function appendChangeLog(
     occurredAt?: string;
   },
 ): Promise<void> {
+  await ensureChangeLogDefinition(admin);
   const occurredAt = entry.occurredAt ?? new Date().toISOString();
   const result = await adminJson<{
     metaobjectCreate: {
@@ -104,6 +187,7 @@ export async function appendChangeLog(
 export async function listChangeLog(
   admin: AdminGraphqlClient,
 ): Promise<ChangeLogEntry[]> {
+  await ensureChangeLogDefinition(admin);
   const entries: ChangeLogEntry[] = [];
   let cursor: string | null = null;
   let hasNextPage = true;

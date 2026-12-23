@@ -1055,3 +1055,20 @@ floor disagreed with Chromium. The app is internal and
 custom-distributed, so requiring a current Node is acceptable.
 `engine-strict` stays on. CI runs a clean `npm ci` on Node 22.22.2.
 
+## D-050 — Definitions are ensured on the path that uses them
+
+Date: 23 Dec 2026
+Status: implemented for Brief #8 fix round 5
+
+A settings save writes the change log before the settings document.
+The live store had no `$app:settings_change` definition, so the first
+save failed and applied nothing. Before the change log is read or
+written, the app checks for that metaobject definition and creates it
+when it is missing. A `TAKEN` create is success. The same ensure-on-use
+check now runs for the shop settings metafield, the market saved-items
+key, and each customer list metafield, on the path that writes them.
+`$app:import_batch` is declared in TOML and unused by current code, so
+it has no runtime path to ensure. The declared scopes already include
+`write_metaobject_definitions`; creating the definition needs no extra
+owner step.
+

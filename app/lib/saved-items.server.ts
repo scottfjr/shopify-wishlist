@@ -242,7 +242,7 @@ async function readStoredList(
   };
 }
 
-async function ensureListDefinition(
+export async function ensureListDefinition(
   admin: AdminGraphqlClient,
   marketKey: string,
 ): Promise<void> {
@@ -339,6 +339,7 @@ async function mutateList(
   marketKey: string,
   mutate: (items: SavedItem[]) => { items: SavedItem[]; removed: SavedItem | null },
 ): Promise<AddItemResult> {
+  await ensureListDefinition(admin, marketKey);
   let lastError: unknown;
   for (let attempt = 1; attempt <= MAX_WRITE_ATTEMPTS; attempt += 1) {
     const stored = await readStoredList(admin, customerId, marketKey);
@@ -396,7 +397,6 @@ export async function addItem(
   item: SavedItem,
   settingsSnapshot?: Record<string, unknown>,
 ): Promise<AddItemResult> {
-  await ensureListDefinition(admin, marketKey);
   const limit = await configuredLimit(admin, settingsSnapshot);
 
   const saved = withUtcSavedAt(item);

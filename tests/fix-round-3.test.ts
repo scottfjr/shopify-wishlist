@@ -13,6 +13,7 @@ import {
   validateSettingsForm,
 } from "../app/lib/settings-validate";
 import { isValidSelector } from "../app/lib/selector.server";
+import { existingDefinitionResponse } from "./definition-mocks";
 
 const NOW = Date.parse("2026-12-23T00:00:00.000Z");
 
@@ -346,6 +347,8 @@ function expiryAdmin(options: {
   );
   return {
     async graphql(query, graphqlOptions) {
+      const existing = existingDefinitionResponse(query);
+      if (existing) return existing;
       const healthy = {
         throttleStatus: {
           maximumAvailable: 4000,
