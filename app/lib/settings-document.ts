@@ -11,6 +11,7 @@ export const DEFAULT_SETTINGS = {
   unavailableItems: "show" as const,
   retentionDays: 365,
   expiryEnabled: true,
+  importBatchRetentionDays: 90,
 };
 
 export const MARKER_DEFAULTS = {
@@ -97,6 +98,7 @@ export type SettingsDamage = {
   unavailableItems: boolean;
   retentionDays: boolean;
   expiryEnabled: boolean;
+  importBatchRetentionDays: boolean;
   markers: boolean;
   footprint: boolean;
   markets: Record<
@@ -118,6 +120,7 @@ export type ParsedSettings = {
   unavailableItems: UnavailableItemsSetting | null;
   retentionDays: number | null;
   expiryEnabled: boolean | null;
+  importBatchRetentionDays: number | null;
   markets: Record<string, MarketOverride>;
 };
 
@@ -145,6 +148,7 @@ function emptyDamage(): SettingsDamage {
     unavailableItems: false,
     retentionDays: false,
     expiryEnabled: false,
+    importBatchRetentionDays: false,
     markers: false,
     footprint: false,
     markets: {},
@@ -269,6 +273,7 @@ export function parseSettingsDocument(rawValue: string | null): ParsedSettings {
       unavailableItems: DEFAULT_SETTINGS.unavailableItems,
       retentionDays: DEFAULT_SETTINGS.retentionDays,
       expiryEnabled: DEFAULT_SETTINGS.expiryEnabled,
+      importBatchRetentionDays: DEFAULT_SETTINGS.importBatchRetentionDays,
       markets: {},
     };
   }
@@ -320,6 +325,14 @@ export function parseSettingsDocument(rawValue: string | null): ParsedSettings {
     () => {
       damage.expiryEnabled = true;
       logError("settings_damaged", { setting: "expiryEnabled" });
+    },
+  );
+  const importBatchRetentionDays = parseRetention(
+    raw.importBatchRetentionDays,
+    DEFAULT_SETTINGS.importBatchRetentionDays,
+    () => {
+      damage.importBatchRetentionDays = true;
+      logError("settings_damaged", { setting: "importBatchRetentionDays" });
     },
   );
 
@@ -407,6 +420,7 @@ export function parseSettingsDocument(rawValue: string | null): ParsedSettings {
       (damage.unavailableItems ? DEFAULT_SETTINGS.unavailableItems : null),
     retentionDays,
     expiryEnabled,
+    importBatchRetentionDays,
     markets,
   };
 }
@@ -416,6 +430,7 @@ function damagedDocument(damage: SettingsDamage): ParsedSettings {
   damage.unavailableItems = true;
   damage.retentionDays = true;
   damage.expiryEnabled = true;
+  damage.importBatchRetentionDays = true;
   damage.markers = true;
   damage.footprint = true;
   return {
@@ -426,6 +441,7 @@ function damagedDocument(damage: SettingsDamage): ParsedSettings {
     unavailableItems: DEFAULT_SETTINGS.unavailableItems,
     retentionDays: null,
     expiryEnabled: null,
+    importBatchRetentionDays: null,
     markets: {},
   };
 }
@@ -437,6 +453,7 @@ export function settingsAreDamaged(damage: SettingsDamage): boolean {
     damage.unavailableItems ||
     damage.retentionDays ||
     damage.expiryEnabled ||
+    damage.importBatchRetentionDays ||
     damage.markers ||
     damage.footprint
   ) {

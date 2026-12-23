@@ -16,40 +16,74 @@ export type AdminCostPayload<T> = {
 
 const RESERVE_FRACTION = 0.25;
 
+type CostExtensions = {
+  cost?: {
+    throttleStatus?: {
+      maximumAvailable?: number;
+      currentlyAvailable?: number;
+      restoreRate?: number;
+    };
+  };
+};
+
+function readThrottleStatus(
+  extensions: CostExtensions | undefined,
+): ThrottleStatus | null {
+  const throttle = extensions?.cost?.throttleStatus;
+  if (
+    throttle &&
+    typeof throttle.maximumAvailable === "number" &&
+    typeof throttle.currentlyAvailable === "number" &&
+    typeof throttle.restoreRate === "number"
+  ) {
+    return {
+      maximumAvailable: throttle.maximumAvailable,
+      currentlyAvailable: throttle.currentlyAvailable,
+      restoreRate: throttle.restoreRate,
+    };
+  }
+  return null;
+}
+
+export function throttleStatusFromError(error: unknown): ThrottleStatus | null {
+  if (!error || typeof error !== "object") return null;
+  const record = error as {
+    throttleStatus?: ThrottleStatus | null;
+    body?: { extensions?: CostExtensions };
+    extensions?: CostExtensions;
+  };
+  if (record.throttleStatus) return record.throttleStatus;
+  return (
+    readThrottleStatus(record.body?.extensions) ??
+    readThrottleStatus(record.extensions)
+  );
+}
+
 export async function adminJsonWithCost<T>(
   admin: AdminGraphqlClient,
   query: string,
   variables?: Record<string, unknown>,
 ): Promise<AdminCostPayload<T>> {
-  const response = await admin.graphql(
-    query,
-    variables ? { variables } : undefined,
-  );
-  const payload = (await response.json()) as {
+  let payload: {
     data?: T;
     errors?: unknown;
-    extensions?: {
-      cost?: {
-        throttleStatus?: {
-          maximumAvailable?: number;
-          currentlyAvailable?: number;
-          restoreRate?: number;
-        };
-      };
-    };
+    extensions?: CostExtensions;
   };
-  const throttle = payload.extensions?.cost?.throttleStatus;
-  const throttleStatus =
-    throttle &&
-    typeof throttle.maximumAvailable === "number" &&
-    typeof throttle.currentlyAvailable === "number" &&
-    typeof throttle.restoreRate === "number"
-      ? {
-          maximumAvailable: throttle.maximumAvailable,
-          currentlyAvailable: throttle.currentlyAvailable,
-          restoreRate: throttle.restoreRate,
-        }
-      : null;
+  try {
+    const response = await admin.graphql(
+      query,
+      variables ? { variables } : undefined,
+    );
+    payload = (await response.json()) as typeof payload;
+  } catch (error) {
+    const throttleStatus = throttleStatusFromError(error);
+    const wrapped = (
+      error instanceof Error ? error : new Error(String(error))
+    ) as Error & { throttleStatus?: ThrottleStatus | null };
+    wrapped.throttleStatus = throttleStatus;
+    throw wrapped;
+  }
+  const throttleStatus = readThrottleStatus(payload.extensions);
 
   const message = shopifyErrorMessage(payload.errors);
   if (message) {

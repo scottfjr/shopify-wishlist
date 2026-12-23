@@ -56,4 +56,20 @@ describe("app proxy configuration", () => {
       ).toBe(true);
     }
   });
+
+  it("keeps the import routes off the storefront proxy", () => {
+    const toml = readFileSync(join(root, "shopify.app.toml"), "utf8");
+    expect(toml).toMatch(/read_products/);
+    expect(toml).toMatch(/read_publications/);
+    expect(toml).not.toMatch(/internal\/import/);
+    expect(
+      existsSync(join(root, "app/routes/internal.import.batches.tsx")),
+    ).toBe(true);
+    expect(
+      existsSync(join(root, "app/routes/internal.import.batches.$id.tsx")),
+    ).toBe(true);
+    expect(
+      existsSync(join(root, "app/routes/apps.saved-items.internal.tsx")),
+    ).toBe(false);
+  });
 });

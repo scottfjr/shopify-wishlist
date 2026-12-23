@@ -1085,3 +1085,304 @@ follows them, now go through the same cost-aware handling as the rest
 of the run, including the incomplete-report path. Shopper writes keep
 the plain request helper.
 
+## D-052 — Import scopes include read_publications
+
+Date: 23 Dec 2026
+Status: decided (Scott, 23 Dec 2026)
+
+Brief #9 expected one new scope, `read_products`. Current Shopify docs
+make the market-availability check a publication check:
+`Product.publishedOnPublication` against the market catalog's
+publication, and that field requires `read_publications`.
+`publishedInContext` takes a country, not a market key, and also needs
+`read_publications`. The app therefore declares `read_products` and
+`read_publications`. Scott re-approves the development-store
+installation for both scopes when the branch is deployed.
+
+A market catalog with no publication leaves availability to the sales
+channel, as Shopify documents. In that case an ACTIVE product is
+treated as sold in the market. Draft and archived products are still
+`product not sold in that market`. A sold-out ACTIVE product is
+accepted.
+
+## D-053 — Import GET names the shop in a header
+
+Date: 23 Dec 2026
+Status: decided (Scott, 23 Dec 2026)
+
+`GET /internal/import/batches/<id>` names the shop in
+`X-Saved-Items-Shop`, not in a query string. A missing header is refused
+400. A shop with no stored offline session is refused 404. That mirrors
+the POST body's shop handling. AC-4 covers both routes.
+
+## D-054 — Import batch record shape
+
+Date: 23 Dec 2026
+Status: implemented for Brief #9
+
+`$app:import_batch` keeps the Brief #1 header fields and adds `caller`,
+`shop`, `validate_only`, `operations` and `progress`. Operations and
+per-item results are JSON arrays, chunked across at most four fields
+when a value would exceed 100KB, under Shopify's 128KB JSON field
+limit. GET reassembles every item result. The public batch ID is the
+metaobject handle. Customer IDs sit on each result so Brief #11 can
+clear them without breaking the record. The definition is ensured, and
+missing fields added, on the path that writes a batch.
+
+Malformed operations name their 1-based position. A GET or POST for a
+shop recovers any batch still marked `processing` and not running in
+this process: it resumes from stored progress, or marks the batch
+`failed` when the stored operations cannot be read. Import writes go
+through the storage layer's compare-and-swap, one customer-and-market
+group at a time, with the expiry run's 25% throttle reserve. A damaged
+saved-items limit fails the batch without writing lists.
+
+## D-055 — Import batch retention is a shop setting
+
+Date: 23 Dec 2026
+Status: implemented for Brief #9
+
+`importBatchRetentionDays` lives on the shop settings document, default
+90. It is edited on the admin settings screen and change-logged like
+the other globals. A sweep on each authenticated submission deletes
+batch records older than that period. The sweep is not a route, so no
+caller can edit or delete a batch through the interface.
+
+## D-056 — Import credentials and rate limit
+
+Date: 23 Dec 2026
+Status: implemented for Brief #9
+
+`SAVED_ITEMS_IMPORT_CREDENTIALS` is a JSON map of caller name to one
+secret or an array of secrets. Comparison is constant time. The caller
+is identified by which configured secret matches the Bearer token.
+Import credentials and `SAVED_ITEMS_SCHEDULER_SECRET` are not
+interchangeable. The submission counter is in process, keyed by caller,
+default 30 per hour, overridden by
+`SAVED_ITEMS_IMPORT_RATE_LIMIT_PER_HOUR`. Where that counter lives is
+revisited with the hosting decision (OQ-1).
+
+## D-057 — Import IDs are checked by resource type
+
+Date: 23 Dec 2026
+Status: implemented for Brief #9 fix round 1
+
+Each import ID field accepts a bare numeric ID or a GID of the matching
+resource: Customer, Product, or ProductVariant. A GID of a different
+resource type is a malformed operation: the whole submission is refused
+400 and the operation's position is named. A well-typed ID that does
+not exist stays a per-item rejection. Numeric IDs are capped at 20
+digits, the width of a Shopify 64-bit ID, so a stored result cannot
+grow without bound.
+
+## D-058 — A present validateOnly value must be a boolean
+
+Date: 23 Dec 2026
+Status: implemented for Brief #9 fix round 1
+
+`validateOnly` may be omitted, in which case the batch writes. A present
+value that is not a boolean, including the string `"true"`, is refused
+400. No batch record is created and no list is written.
+
+## D-059 — An empty savedAt is malformed
+
+Date: 23 Dec 2026
+Status: implemented for Brief #9 fix round 1
+
+`savedAt` may be omitted. A present empty or unreadable value refuses
+the whole submission under AC-29 and names the operation's position. It
+is never treated as omitted.
+
+## D-060 — Import market keys use the app's existing key shape
+
+Date: 23 Dec 2026
+Status: implemented for Brief #9 fix round 1
+
+A market key must match `isMarketKey`: letters, digits, `_` or `-`, and
+short enough that `list_<key>` stays within 64 characters. A longer or
+ill-shaped key is a malformed operation and is refused 400. A well-shaped
+key that is not a market on the shop stays a per-item `unknown market`
+rejection.
+
+## D-061 — Import batch JSON uses eight chunk fields
+
+Date: 23 Dec 2026
+Status: implemented for Brief #9 fix round 1
+
+D-054 stored operations and results across at most four 100KB JSON
+fields. Accepted input can exceed that cap, and a GET must return one
+result per accepted operation. `$app:import_batch` now has eight chunk
+fields for operations and eight for results. The definition stays under
+Shopify's 40-field limit. With the validated market-key and ID bounds, a
+1,000-item batch fits well inside that capacity. A write that still
+cannot be chunked fails rather than dropping results.
+
+## D-062 — Recovery does not replay a group whose write may have committed
+
+Date: 23 Dec 2026
+Status: implemented for Brief #9 fix round 1
+
+Before a customer-list write, the batch progress records `writingGroup`.
+After the group result is stored, that marker is cleared. If recovery
+finds `writingGroup` set, it cannot tell whether the write landed, so it
+does not replay the group. The batch is marked `failed` and every
+operation without a stored result is returned as `not processed`. A
+group whose results are already stored is not rewritten.
+
+## D-063 — GET recovers only the batch it reads
+
+Date: 23 Dec 2026
+Status: implemented for Brief #9 fix round 1
+
+`GET /internal/import/batches/<id>` recovers at most that batch. POST
+does not recover other batches, so a new submission can record its
+batch and return an ID while another import is still unfinished.
+
+## D-064 — Recovery re-reads before failing a batch
+
+Date: 23 Dec 2026
+Status: superseded by D-067
+
+A GET can hold a stale snapshot whose `writingGroup` marker is set
+while the worker finishes and records `complete`. Failing from that
+snapshot would overwrite recorded outcomes. Before persisting `failed`,
+the app re-reads the batch and stands down if the record has advanced:
+status changed, marker moved, or results or completed groups recorded.
+A worker still running in this process also stands down. Recorded
+outcomes are never overwritten by recovery. The re-read can itself be
+delayed, so D-067 makes the fail write conditional.
+
+## D-065 — GET checks batch ownership before recovery
+
+Date: 23 Dec 2026
+Status: implemented for Brief #9 fix round 2
+
+A GET from a caller who does not own the batch is a pure not-found. The
+route reads the record and checks `caller` before any recovery. A
+refused read does not resume, fail, or write that batch. Recovery
+remains the owning caller's GET.
+
+## D-066 — Present nulls on import fields
+
+Date: 23 Dec 2026
+Status: implemented for Brief #9 fix round 2
+
+A present null is accepted only where the field's domain includes null.
+`variantId: null` is the product-only marker, the same as omitting the
+field. Every other operation field treats a present null as malformed:
+`action`, `customerId`, `marketKey`, `productId`, and `savedAt`. The
+whole submission is refused 400 and the operation's position is named.
+`savedAt: null` is not an omission. Top-level `validateOnly: null` is
+already refused as a non-boolean.
+
+## D-067 — Batch progress writes use metafield compare-and-swap
+
+Date: 23 Dec 2026
+Status: superseded by D-068
+
+The Admin API this app calls (`2026-07`) supports compare-and-swap on
+metafields, not on metaobjects. Each import batch therefore keeps a
+shop metafield in `$app` whose key is the batch handle. Every progress
+or status write, including the fail transition, sets that metafield
+with the `compareDigest` from the read the decision used, then updates
+the metaobject only if the digest still matches. If the record has
+advanced, the write does not land and the poll returns the record as
+it now stands. A recovery write never overwrites a batch record that
+has advanced past the state it was computed from. Guarding only a
+version token left the following metaobject update unconditional, so
+D-068 moves the visible state itself onto the metafields.
+
+## D-068 — Visible batch state is one metafield compare-and-swap
+
+Date: 23 Dec 2026
+Status: implemented for Brief #9 fix round 4
+
+Status, progress and results are stored in shop metafields keyed from
+the batch handle, chunked at the same 100KB boundary as the metaobject
+fields. One `metafieldsSet` writes all of those fields, each with the
+`compareDigest` from the read the write was computed from. GET reads
+that metafield state. The metaobject keeps the immutable submission
+and is not updated for progress. A writer whose digests are stale
+changes nothing. If creating those metafields fails after the
+metaobject exists, the submission deletes the metaobject so a retry
+does not strand a `processing` record; a later submission also
+recovers any version-less `processing` record it can still enumerate.
+Retention deletes the metafields first and the metaobject last, and
+counts the batch gone only when both parts are confirmed deleted.
+D-069 adds lifecycle markers, list-write fencing, and cheaper
+submission enumeration on top of this shape.
+
+## D-069 — Batch lifecycle markers, fencing, and bounded submission reads
+
+Date: 23 Dec 2026
+Status: implemented for Brief #9 fix round 5
+
+Absence of state metafields is not a submission snapshot. A creating
+marker is written before the metaobject, and a deleting marker is
+written before retention removes state. GET treats a deleting or
+version-less batch as not found, and recovery never rebuilds a batch
+from the immutable metaobject. Cleanup may delete only a record that
+is still version-less and unprocessed, verified by re-reading at
+delete time. Losing the create comparison adopts the batch that now
+exists. If the first state write may have committed, the creator
+reads the record back and adopts it when state is present. Before a
+worker writes a customer list, it re-reads the batch and stops unless
+the generation and `writingGroup` marker still match. A submission
+lists metaobjects and the shop `$app` metafield index, and fully
+reads only batches that still need cleanup.
+D-070 replaces the list-write re-read, the 60-second creation
+window, and the unconditional cleanup delete.
+
+## D-070 — Conditional group writes, cleanup claims, and post-commit housekeeping
+
+Date: 23 Dec 2026
+Status: implemented for Brief #9 fix round 6
+
+A customer-list write for an import group and the batch generation
+advance land in one atomic `metafieldsSet`. Admin API `2026-07`
+documents that mutation as atomic, able to set metafields on more
+than one owner, and able to compare-and-swap each field with
+`compareDigest`. The write includes the customer list digest and
+every batch-state digest from the generation the group was computed
+under. If another writer has advanced the batch, the mutation
+returns `STALE_OBJECT` and changes neither the list nor the batch.
+A re-read before the list write is not used as the fence.
+
+`metaobjectDelete` in `2026-07` takes only an id, and
+`metafieldsDelete` takes only identifiers. Cleanup therefore claims
+an unstarted batch with a create-only `metafieldsSet`
+(`compareDigest: null`) on the version fields and the deleting
+marker. That claim lands only while those fields are still absent.
+A batch that has gained state makes the claim fail and is left
+alone. After a successful claim the metaobject can be deleted; the
+claimed version fields stay as a tombstone so a delayed creator
+cannot recreate state with `compareDigest: null`. Age is not treated
+as evidence that a creation was abandoned.
+
+Once the first state write has committed, deleting the creating
+marker is housekeeping. A timeout is logged and left for a later
+sweep. The submission still returns the batch id and starts the
+worker. A later submission treats a creating marker together with
+committed state as a batch to adopt and recover.
+
+D-071 distinguishes the retention marker from the cleanup claim
+and retries creating-marker deletion on every later observer.
+
+## D-071 — Retention deletion and cleanup claims stay on separate finish paths
+
+Date: 23 Dec 2026
+Status: implemented for Brief #9 fix round 7
+
+The `_x` marker stores `deleting` for retention and `abandoned` for
+a cleanup claim. Those values are read as different states. Cleanup
+may finish only an abandoned claim on a batch that never held
+results, and that finish may keep the tombstone fields. A batch that
+has held results is deleted only by retention, which removes the
+fields and the metaobject and confirms both gone.
+
+Any path that observes committed state still carrying a creating
+marker clears that marker. Adoption and completion both do this. A
+failed clear is logged and left for the next observer. A completed
+batch is not fully re-read on later submissions once the marker is
+gone.
+

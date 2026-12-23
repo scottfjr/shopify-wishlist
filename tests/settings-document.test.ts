@@ -17,6 +17,7 @@ describe("settings document defaults and damage", () => {
     expect(parsed.unavailableItems).toBe("show");
     expect(parsed.retentionDays).toBe(365);
     expect(parsed.expiryEnabled).toBe(true);
+    expect(parsed.importBatchRetentionDays).toBe(90);
     expect(resolveMarketSettings(parsed, "uk").enabled).toBe(true);
     expect(settingsAreDamaged(parsed.damage)).toBe(false);
   });

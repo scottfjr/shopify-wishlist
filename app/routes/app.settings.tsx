@@ -113,6 +113,10 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       stored.parsed.retentionDays ?? DEFAULT_SETTINGS.retentionDays,
     ),
     expiryEnabled: stored.parsed.expiryEnabled === false ? "off" : "on",
+    importBatchRetentionDays: String(
+      stored.parsed.importBatchRetentionDays ??
+        DEFAULT_SETTINGS.importBatchRetentionDays,
+    ),
     markets: markets
       .filter((market) => market.key)
       .map((market) => {
@@ -156,6 +160,7 @@ function readForm(form: FormData): SettingsFormInput {
     unavailableItems: String(form.get("unavailableItems") ?? ""),
     retentionDays: String(form.get("retentionDays") ?? ""),
     expiryEnabled: String(form.get("expiryEnabled") ?? ""),
+    importBatchRetentionDays: String(form.get("importBatchRetentionDays") ?? ""),
     markets,
     tileContainerSelector: String(form.get("tileContainerSelector") ?? ""),
     productIdSources: String(form.get("productIdSources") ?? ""),
@@ -273,6 +278,13 @@ export default function SettingsPage() {
               <option value="on">On</option>
               <option value="off">Off</option>
             </select>
+          </label>
+          <label>
+            Import batch retention in days
+            <input
+              name="importBatchRetentionDays"
+              defaultValue={data.importBatchRetentionDays}
+            />
           </label>
         </s-section>
 

@@ -123,12 +123,21 @@ export class SettingsWriteError extends Error {
   }
 }
 
-async function readShop(admin: AdminGraphqlClient): Promise<{
+type SettingsRequest = <T>(
+  admin: AdminGraphqlClient,
+  query: string,
+  variables?: Record<string, unknown>,
+) => Promise<T>;
+
+async function readShop(
+  admin: AdminGraphqlClient,
+  request: SettingsRequest = adminJson,
+): Promise<{
   shopId: string;
   rawSettings: string | null;
   compareDigest: string | null;
 }> {
-  const data = await adminJson<{
+  const data = await request<{
     shop: {
       id: string;
       metafield: { value: string; compareDigest: string } | null;
@@ -143,8 +152,9 @@ async function readShop(admin: AdminGraphqlClient): Promise<{
 
 export async function readStoredSettings(
   admin: AdminGraphqlClient,
+  request: SettingsRequest = adminJson,
 ): Promise<StoredSettings> {
-  const current = await readShop(admin);
+  const current = await readShop(admin, request);
   return {
     ...current,
     parsed: parseSettingsDocument(current.rawSettings),
@@ -189,8 +199,9 @@ export async function readSettings(
 
 export async function readSettingsDocument(
   admin: AdminGraphqlClient,
+  request: SettingsRequest = adminJson,
 ): Promise<Record<string, unknown>> {
-  const current = await readStoredSettings(admin);
+  const current = await readStoredSettings(admin, request);
   if (current.parsed.absent) return { ...DEFAULT_SETTINGS };
   if (current.parsed.damage.document) {
     throw new SettingsValidationError("settings document is damaged");
@@ -266,6 +277,11 @@ function currentComparable(parsed: ParsedSettings): Record<string, unknown> {
       raw,
       "expiryEnabled",
       DEFAULT_SETTINGS.expiryEnabled,
+    ),
+    importBatchRetentionDays: storedOrDefault(
+      raw,
+      "importBatchRetentionDays",
+      DEFAULT_SETTINGS.importBatchRetentionDays,
     ),
     markets: raw.markets,
     tileContainerSelector: storedOrDefault(
@@ -376,6 +392,11 @@ function collectChanges(
     ["unavailableItems", current.unavailableItems, next.unavailableItems],
     ["retentionDays", current.retentionDays, next.retentionDays],
     ["expiryEnabled", current.expiryEnabled, next.expiryEnabled],
+    [
+      "importBatchRetentionDays",
+      current.importBatchRetentionDays,
+      next.importBatchRetentionDays,
+    ],
   ];
   for (const [setting, oldValue, newValue] of globals) {
     if (!sameValue(oldValue, newValue)) {
@@ -472,6 +493,7 @@ function nextDocument(
     unavailableItems: next.unavailableItems,
     retentionDays: next.retentionDays,
     expiryEnabled: next.expiryEnabled,
+    importBatchRetentionDays: next.importBatchRetentionDays,
     ...next.markers,
   };
   if (Object.keys(next.markets).length) stored.markets = next.markets;

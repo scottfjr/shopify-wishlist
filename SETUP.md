@@ -103,8 +103,9 @@ After the app is installed:
 
 1. Open the embedded admin home and click **Sync markets**.
    Settings, the change log, and expiry live on the app's Settings,
-   Change log, and Expiry pages. After adding `read_customers`, accept
-   the permissions update on the development store. Enable bulk
+   Change log, and Expiry pages. After adding `read_customers`,
+   `read_products` or `read_publications`, accept the permissions
+   update on the development store. Enable bulk
    queries in the Dev Dashboard: Apps → the app → Settings → Access
    requests → Bulk queries → Enable bulk queries.
 2. In the theme editor, add the **Save item** app block to the
@@ -170,6 +171,15 @@ The scheduler expiry route is `POST /scheduler/expiry`. Set
 `SAVED_ITEMS_SCHEDULER_SECRET` in the environment and send it as
 `Authorization: Bearer <secret>` with JSON `{ "shop": "<shop>.myshopify.com" }`.
 An unset secret disables the route.
+
+The import routes are `POST /internal/import/batches` and
+`GET /internal/import/batches/<id>`. They are not on the app proxy.
+Set `SAVED_ITEMS_IMPORT_CREDENTIALS` to a JSON map of caller name to
+its secrets, and send the caller's secret as
+`Authorization: Bearer <secret>`. POST names the shop in the JSON
+body. GET names the shop in `X-Saved-Items-Shop`. An unset map
+refuses every call. These credentials are not the scheduler secret.
+`SAVED_ITEMS_IMPORT_RATE_LIMIT_PER_HOUR` defaults to 30.
 
 The load test reads the offline Admin API token from `prisma/dev.sqlite`,
 Session id `offline_sfjr-wishlist-dev.myshopify.com`, written by
