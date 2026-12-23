@@ -26,7 +26,8 @@ import {
   carouselNamesFromSettings,
   isAllowedSurface,
 } from "./saved-items-surfaces";
-import { readSettingsDocument } from "./settings.server";
+import { readSettingsDocument, readStoredSettings } from "./settings.server";
+import { resolveMarketSettings } from "./settings-document";
 
 export type ProxyAdminLoader = (
   shop: string,
@@ -73,6 +74,47 @@ function queryStringFrom(request: Request): string {
 
 function jsonError(status: number, error: string): Response {
   return Response.json({ error }, { status });
+}
+
+async function readWriteSettings(admin: AdminGraphqlClient) {
+  return readStoredSettings(admin);
+}
+
+function snapshotFrom(
+  stored: Awaited<ReturnType<typeof readStoredSettings>>,
+): Record<string, unknown> {
+  return stored.parsed.absent
+    ? {
+        savedItemsLimit: 250,
+        systemMax: 500,
+        unavailableItems: "show",
+      }
+    : stored.parsed.raw;
+}
+
+async function marketWriteGuard(
+  admin: AdminGraphqlClient,
+  marketKey: string,
+  stored?: Awaited<ReturnType<typeof readStoredSettings>>,
+): Promise<Response | null> {
+  const current = stored ?? (await readWriteSettings(admin));
+  const resolved = resolveMarketSettings(current.parsed, marketKey);
+  if (!resolved.enabled) {
+    return jsonError(409, "market_off");
+  }
+  return null;
+}
+
+async function limitWriteGuard(
+  admin: AdminGraphqlClient,
+  stored?: Awaited<ReturnType<typeof readStoredSettings>>,
+): Promise<{ snapshot: Record<string, unknown> } | Response> {
+  const current = stored ?? (await readWriteSettings(admin));
+  const resolved = resolveMarketSettings(current.parsed, "unused");
+  if (resolved.limitDamaged) {
+    return jsonError(409, "settings_damaged");
+  }
+  return { snapshot: snapshotFrom(current) };
 }
 
 function parseWriteInput(body: WriteBody):
@@ -197,7 +239,12 @@ export async function handleSaveRequest(
 
   try {
     const admin = await getAdmin(verified.shop);
-    const snapshot = await readSettingsDocument(admin);
+    const stored = await readWriteSettings(admin);
+    const marketOff = await marketWriteGuard(admin, input.marketKey, stored);
+    if (marketOff) return marketOff;
+    const limit = await limitWriteGuard(admin, stored);
+    if (limit instanceof Response) return limit;
+    const snapshot = limit.snapshot;
     const priceWhenSaved = parsePriceWhenSaved(
       body.priceWhenSaved ?? body.pr,
     );
@@ -275,6 +322,8 @@ export async function handleRemoveRequest(
 
   try {
     const admin = await getAdmin(verified.shop);
+    const marketOff = await marketWriteGuard(admin, input.marketKey);
+    if (marketOff) return marketOff;
     const surface = surfaceFrom(body, await extraSurfaces(admin));
     if (!surface) {
       return jsonError(400, "invalid_request");
@@ -380,11 +429,17 @@ export async function handleSeedRequest(
 
   try {
     const admin = await getAdmin(verified.shop);
+    const stored = await readWriteSettings(admin);
+    const marketOff = await marketWriteGuard(admin, marketKey, stored);
+    if (marketOff) return marketOff;
+    const limit = await limitWriteGuard(admin, stored);
+    if (limit instanceof Response) return limit;
     const result = await addItem(
       admin,
       verified.loggedInCustomerId,
       marketKey,
       storefrontItem(productId, variantId, null),
+      limit.snapshot,
     );
     return Response.json({
       customerId: verified.loggedInCustomerId,
@@ -431,6 +486,8 @@ export async function handleSizeRequest(
 
   try {
     const admin = await getAdmin(verified.shop);
+    const marketOff = await marketWriteGuard(admin, input.marketKey);
+    if (marketOff) return marketOff;
     const list = await changeVariant(
       admin,
       verified.loggedInCustomerId,
@@ -512,7 +569,17 @@ export async function handleMergeRequest(
 
   try {
     const admin = await getAdmin(verified.shop);
-    const snapshot = await readSettingsDocument(admin);
+    const stored = await readStoredSettings(admin);
+    const resolved = resolveMarketSettings(stored.parsed, marketKey);
+    if (!resolved.enabled) {
+      return Response.json({ marketOff: true });
+    }
+    if (resolved.limitDamaged) {
+      return jsonError(409, "settings_damaged");
+    }
+    const snapshot = stored.parsed.absent
+      ? await readSettingsDocument(admin)
+      : stored.parsed.raw;
     const partitioned = partitionGuestItems(
       payload.items,
       await extraSurfaces(admin, snapshot),

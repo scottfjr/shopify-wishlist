@@ -38,8 +38,8 @@
   }
 
   function pixels(value, fallback) {
-    value = Number(value);
-    return value >= 1 ? value : fallback;
+    if (value === undefined) return fallback;
+    return value >= 1 && value === Math.floor(value) ? value : 0;
   }
 
   function validSurface(value) {
@@ -66,20 +66,38 @@
     }
     if (!stored || typeof stored !== "object") stored = {};
     var out = {};
+    var markersDamaged = false;
+    var footprintDamaged = false;
     for (var key in DEFAULTS) {
       if (key === "productIdSources" || key === "surfaceRules") continue;
       if (key === "heartFootprintWidth" || key === "heartFootprintHeight") {
+        if (stored[key] !== undefined && pixels(stored[key], 0) === 0) footprintDamaged = true;
         out[key] = pixels(stored[key], DEFAULTS[key]);
         continue;
       }
-      out[key] = text(stored[key], DEFAULTS[key]);
+      if (stored[key] !== undefined && (typeof stored[key] !== "string" || !stored[key].trim())) {
+        markersDamaged = true;
+      }
+      out[key] = stored[key] === undefined ? DEFAULTS[key] : text(stored[key], "");
+    }
+    if (stored.productIdSources !== undefined && !Array.isArray(stored.productIdSources)) {
+      markersDamaged = true;
+    }
+    if (stored.surfaceRules !== undefined && !Array.isArray(stored.surfaceRules)) {
+      markersDamaged = true;
     }
     out.productIdSources = Array.isArray(stored.productIdSources)
       ? stored.productIdSources
-      : DEFAULTS.productIdSources;
+      : stored.productIdSources === undefined
+        ? DEFAULTS.productIdSources
+        : [];
     out.surfaceRules = Array.isArray(stored.surfaceRules)
       ? cleanRules(stored.surfaceRules)
-      : DEFAULTS.surfaceRules;
+      : stored.surfaceRules === undefined
+        ? DEFAULTS.surfaceRules
+        : [];
+    out.markersDamaged = markersDamaged;
+    out.footprintDamaged = footprintDamaged;
     return out;
   }
 
@@ -267,38 +285,6 @@
     return best || "tile";
   }
 
-  function cleanName(value) {
-    return value ? String(value).replace(/\s+/g, " ").trim() : "";
-  }
-
-  function productName(tile, config) {
-    try {
-      var marked = descendantMatch(tile, "[data-saved-items-name]", config);
-      if (marked) {
-        var fromMarker = cleanName(
-          marked.getAttribute("data-saved-items-name") || marked.textContent,
-        );
-        if (fromMarker) return fromMarker;
-      }
-      var own = cleanName(tile.getAttribute("data-saved-items-name"));
-      if (own) return own;
-      var link = tile.matches("a[href]") ? tile : ownMatch(tile, "a[href]", config);
-      if (link) {
-        var fromLink = cleanName(link.textContent);
-        if (fromLink) return fromLink;
-      }
-      if (config.tileNameSelector) {
-        var named = ownMatch(tile, config.tileNameSelector, config);
-        if (named) {
-          return cleanName(named.getAttribute("data-saved-items-name") || named.textContent);
-        }
-      }
-    } catch (error) {
-      return "";
-    }
-    return "";
-  }
-
   root.SavedItemsTilesConfig = {
     defaults: DEFAULTS,
     validSurface: validSurface,
@@ -306,8 +292,8 @@
     identifyProduct: identifyProduct,
     tilePrice: tilePrice,
     classifySurface: classifySurface,
-    productName: productName,
     ownMatch: ownMatch,
+    descendantMatch: descendantMatch,
     splitSelectors: splitSelectors,
   };
 })(typeof window !== "undefined" ? window : global);

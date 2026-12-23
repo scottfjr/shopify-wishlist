@@ -5,6 +5,24 @@
   if settings_value.unavailableItems == "hide"
     assign unavailable_items = "hide"
   endif
+  if settings_value.unavailableItems != blank and settings_value.unavailableItems != "show" and settings_value.unavailableItems != "hide"
+    assign unavailable_items = "show"
+  endif
+  assign market_unavailable = settings_value.markets[market_key].unavailableItems
+  if market_unavailable == "hide"
+    assign unavailable_items = "hide"
+  elsif market_unavailable == "show"
+    assign unavailable_items = "show"
+  elsif market_unavailable != blank
+    assign unavailable_items = "show"
+  endif
+  assign market_enabled = true
+  if market_key != blank and settings_value.markets[market_key].enabled == false
+    assign market_enabled = false
+  endif
+  if market_key != blank and settings_value.markets[market_key].enabled != blank and settings_value.markets[market_key].enabled != true and settings_value.markets[market_key].enabled != false
+    assign market_enabled = false
+  endif
   assign empty_link = block.settings.empty_link
   if empty_link == blank
     assign empty_link = routes.root_url
@@ -53,6 +71,8 @@
   <h1 class="saved-items-page__heading">{{ heading }}</h1>
   {%- if market_key == blank -%}
     <p class="saved-items-page__status">{{ "save_item_unavailable" | t }}</p>
+  {%- elsif market_enabled == false -%}
+    <p class="saved-items-page__status" data-saved-items-market-off>{{ "saved_page_market_off" | t }}</p>
   {%- else -%}
     <p class="saved-items-page__status" data-saved-items-page-status hidden></p>
     <div data-saved-items-page-list></div>

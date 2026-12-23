@@ -13,6 +13,13 @@
   assign variant_input_selector = block.settings.variant_input_selector | default: '[name="id"]'
   assign settings_value = shop.metafields["$app"].settings.value
   assign product_id_selector = settings_value.formProductIdSelector | default: '[name="product-id"]'
+  assign market_enabled = true
+  if market_key != blank and settings_value.markets[market_key].enabled == false
+    assign market_enabled = false
+  endif
+  if market_key != blank and settings_value.markets[market_key].enabled != blank and settings_value.markets[market_key].enabled != true and settings_value.markets[market_key].enabled != false
+    assign market_enabled = false
+  endif
   assign label_save = block.settings.label_save
   if label_save == blank
     assign label_save = "save_item_label" | t
@@ -34,7 +41,7 @@
   data-surface="pdp"
   style="--saved-items-color: {{ block.settings.button_color }}; --saved-items-saved-color: {{ block.settings.saved_color }};"
 >
-  {%- if market_key != blank -%}
+  {%- if market_key != blank and market_enabled -%}
     <button
       type="button"
       class="saved-items-block__button"
@@ -44,7 +51,7 @@
       <span data-saved-items-label>{{ label_save }}</span>
     </button>
     <p class="saved-items-block__status" data-saved-items-status hidden></p>
-  {%- else -%}
+  {%- elsif market_key == blank -%}
     <p class="saved-items-block__meta">{{ "save_item_unavailable" | t }}</p>
   {%- endif -%}
   <script type="application/json" data-saved-items-prices>

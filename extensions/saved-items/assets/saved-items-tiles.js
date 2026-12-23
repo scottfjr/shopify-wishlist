@@ -170,7 +170,7 @@
       );
       return;
     }
-    var name = cfgApi.productName(tile, config);
+    var name = dom.productName(tile, config);
     var surface = cfgApi.classifySurface(tile, config);
     var saved = api.hasProduct(currentItems(state, storage), identity.id);
     var strings = (state && state.strings) || {};
@@ -225,6 +225,12 @@
     try {
       var state = core ? core.readState() : null;
       var storage = root.localStorage;
+      if (!state || !state.savingAvailable || config.markersDamaged) {
+        var existing = document.querySelectorAll("[data-saved-items-tile-control],[data-saved-items-quickview-control]");
+        for (var drop = 0; drop < existing.length; drop += 1) dropControl(existing[drop]);
+        if (core && state) core.writeCount(state, storage);
+        return;
+      }
       var tiles = tileNodes();
       var i;
       for (i = 0; i < tiles.length; i += 1) attachTile(tiles[i], state, storage);
@@ -248,8 +254,10 @@
 
   function applyFootprint() {
     var style = document.documentElement.style;
-    style.setProperty("--saved-items-heart-width", config.heartFootprintWidth + "px");
-    style.setProperty("--saved-items-heart-height", config.heartFootprintHeight + "px");
+    var width = config.footprintDamaged ? 0 : config.heartFootprintWidth;
+    var height = config.footprintDamaged ? 0 : config.heartFootprintHeight;
+    style.setProperty("--saved-items-heart-width", width + "px");
+    style.setProperty("--saved-items-heart-height", height + "px");
   }
 
   function start() {

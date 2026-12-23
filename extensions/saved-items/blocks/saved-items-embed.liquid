@@ -24,6 +24,14 @@
     assign heart_height = settings_value.heartFootprintHeight
   endif
 
+  assign market_enabled = true
+  if market_key != blank and settings_value.markets[market_key].enabled == false
+    assign market_enabled = false
+  endif
+  if market_key != blank and settings_value.markets[market_key].enabled != blank and settings_value.markets[market_key].enabled != true and settings_value.markets[market_key].enabled != false
+    assign market_enabled = false
+  endif
+
   assign list_key = "list_" | append: market_key
   assign saved_list = blank
   if signed_in and resolution_failed == false
@@ -63,7 +71,8 @@
       ],
       "count": {% if signed_in and saved_list != blank %}{{ saved_list.size }}{% else %}0{% endif %},
       "limit": {{ saved_limit | json }},
-      "savingAvailable": {% if resolution_failed %}false{% else %}true{% endif %},
+      "savingAvailable": {% if resolution_failed or market_enabled == false %}false{% else %}true{% endif %},
+      "marketEnabled": {% if market_enabled %}true{% else %}false{% endif %},
       "resolutionFailed": {% if resolution_failed %}true{% else %}false{% endif %},
       "proxyPath": {{ block.settings.proxy_path | default: "/apps/saved-items" | json }},
       "strings": {

@@ -1,5 +1,13 @@
 {%- liquid
   assign market_key = localization.market.metafields["$app"].saved_items_key.value
+  assign settings_value = shop.metafields["$app"].settings.value
+  assign market_enabled = true
+  if market_key != blank and settings_value.markets[market_key].enabled == false
+    assign market_enabled = false
+  endif
+  if market_key != blank and settings_value.markets[market_key].enabled != blank and settings_value.markets[market_key].enabled != true and settings_value.markets[market_key].enabled != false
+    assign market_enabled = false
+  endif
   assign line_selector = block.settings.line_selector | default: "#main-cart-items .cart-item"
   assign line_key_selector = block.settings.line_key_selector | default: "[data-quantity-line-key], a[href*='/cart/change']"
   assign label_move = block.settings.label_move_to_saved
@@ -18,6 +26,9 @@
 >
   {%- if market_key == blank -%}
     <p class="saved-items-block__meta">{{ "save_item_unavailable" | t }}</p>
+  {%- endif -%}
+  {%- if market_enabled == false -%}
+    <span hidden data-saved-items-market-off></span>
   {%- endif -%}
   <script type="application/json" data-saved-items-cart-lines>
     [

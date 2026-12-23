@@ -13,6 +13,7 @@
   "save_item_merge_not_kept": "Some items were not kept because the list is full: {products}.",
   "save_item_merge_invalid": "Some items could not be merged: {products}.",
   "saved_page_heading": "Saved items",
+  "saved_page_market_off": "Saved items isn't available here.",
   "saved_page_remove": "Remove",
   "saved_page_size": "Size",
   "saved_page_empty": "You have no saved items.",

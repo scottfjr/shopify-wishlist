@@ -1,11 +1,10 @@
 import { adminJson, type AdminGraphqlClient } from "./admin";
 import { logError } from "./log.server";
 import {
-  DEFAULT_SETTINGS,
-  SYSTEM_MAX,
-  readSettings,
-  validateSettings,
-} from "./settings.server";
+  parseSettingsDocument,
+  resolveMarketSettings,
+} from "./settings-document";
+import { SYSTEM_MAX, readSettingsDocument } from "./settings.server";
 
 export const LIST_NAMESPACE = "$app";
 export const FIELD_SIZE_GUARD_BYTES = 120 * 1024;
@@ -189,18 +188,15 @@ function serializeList(items: SavedItem[]): string {
 }
 
 function limitFromDocument(raw: Record<string, unknown>): number {
-  const validated = validateSettings({
-    savedItemsLimit: Number(
-      raw.savedItemsLimit ?? DEFAULT_SETTINGS.savedItemsLimit,
-    ),
-    systemMax:
-      raw.systemMax == null ? undefined : Number(raw.systemMax),
-    unavailableItems:
-      raw.unavailableItems === undefined
-        ? undefined
-        : (raw.unavailableItems as "show" | "hide"),
-  });
-  return Math.min(validated.savedItemsLimit, SYSTEM_MAX);
+  const parsed = parseSettingsDocument(JSON.stringify(raw ?? {}));
+  if (
+    parsed.damage.document ||
+    parsed.damage.savedItemsLimit ||
+    parsed.savedItemsLimit == null
+  ) {
+    throw new SavedItemsError("saved-items limit is damaged");
+  }
+  return Math.min(parsed.savedItemsLimit, SYSTEM_MAX);
 }
 
 async function configuredLimit(
@@ -208,12 +204,15 @@ async function configuredLimit(
   snapshot?: Record<string, unknown>,
 ): Promise<number> {
   if (snapshot) return limitFromDocument(snapshot);
-  const settings = await readSettings(admin);
-  const validated = validateSettings({
-    savedItemsLimit: settings.savedItemsLimit,
-    systemMax: settings.systemMax,
-  });
-  return Math.min(validated.savedItemsLimit, SYSTEM_MAX);
+  return limitFromDocument(await readSettingsDocument(admin));
+}
+
+export function marketIsWritable(
+  raw: Record<string, unknown>,
+  marketKey: string,
+): boolean {
+  const parsed = parseSettingsDocument(JSON.stringify(raw));
+  return resolveMarketSettings(parsed, marketKey).enabled;
 }
 
 async function readStoredList(
