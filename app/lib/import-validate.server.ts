@@ -127,6 +127,14 @@ export function validateImportSubmission(
       };
     }
     const operation = raw as Record<string, unknown>;
+    if (operation.action == null) {
+      return {
+        ok: false,
+        status: 400,
+        error: `operation ${position} is missing a required field`,
+        position,
+      };
+    }
     if (operation.action !== "add" && operation.action !== "delete") {
       return {
         ok: false,
@@ -171,7 +179,12 @@ export function validateImportSubmission(
     }
 
     let variantId: string | null = null;
-    if (operation.variantId != null && operation.variantId !== "") {
+    // Null is the product-only marker. An omitted field means the same.
+    if (
+      "variantId" in operation &&
+      operation.variantId != null &&
+      operation.variantId !== ""
+    ) {
       const parsedVariant = resourceId(operation.variantId, "ProductVariant");
       if (parsedVariant && "wrongType" in parsedVariant) {
         return {
@@ -193,7 +206,7 @@ export function validateImportSubmission(
     }
 
     let savedAt: string | null = null;
-    if ("savedAt" in operation && operation.savedAt != null) {
+    if ("savedAt" in operation) {
       savedAt = parseImportInstant(operation.savedAt);
       if (!savedAt) {
         return {

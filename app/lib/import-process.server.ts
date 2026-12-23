@@ -348,15 +348,39 @@ export function resultsForGet(record: ImportBatchRecord): ImportItemResult[] {
   });
 }
 
+function recordHasAdvanced(
+  snapshot: ImportBatchRecord,
+  latest: ImportBatchRecord,
+): boolean {
+  if (latest.status !== snapshot.status) return true;
+  if (latest.progress.writingGroup !== snapshot.progress.writingGroup) {
+    return true;
+  }
+  if (latest.results.length !== snapshot.results.length) return true;
+  if (
+    latest.progress.completedGroups.length !==
+    snapshot.progress.completedGroups.length
+  ) {
+    return true;
+  }
+  return false;
+}
+
 async function failImportBatch(
   admin: AdminGraphqlClient,
-  record: ImportBatchRecord,
+  snapshot: ImportBatchRecord,
 ): Promise<ImportBatchRecord> {
-  record.status = "failed";
-  record.results = resultsForGet(record);
-  record.progress.writingGroup = null;
-  await writeImportBatchProgress(admin, record, callAdmin);
-  return record;
+  const latest = await readImportBatch(admin, snapshot.handle, callAdmin);
+  if (!latest) return snapshot;
+  if (latest.status !== "processing") return latest;
+  if (running.has(latest.handle)) return latest;
+  if (recordHasAdvanced(snapshot, latest)) return latest;
+
+  latest.status = "failed";
+  latest.results = resultsForGet(latest);
+  latest.progress.writingGroup = null;
+  await writeImportBatchProgress(admin, latest, callAdmin);
+  return latest;
 }
 
 export async function processImportBatch(

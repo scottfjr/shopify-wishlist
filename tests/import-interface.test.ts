@@ -69,6 +69,10 @@ function mockImportAdmin(options?: {
   lowReserveOn?: string;
   throwThrottleOnce?: boolean;
   events?: string[];
+  pauseListWrite?: Promise<void>;
+  onListWritePaused?: () => void;
+  delayBatchRead?: Promise<void>;
+  onBatchReadCaptured?: () => void;
 }) {
   const customers = new Set(options?.customers ?? ["11", "22"]);
   const lists = new Map<string, { items: SavedItem[]; digest: string }>();
@@ -130,6 +134,7 @@ function mockImportAdmin(options?: {
     "operations_8",
   ];
   let threwThrottle = false;
+  let delayedBatchReads = 0;
 
   const cost = options?.throttle
     ? {
@@ -256,19 +261,23 @@ function mockImportAdmin(options?: {
       if (query.includes("ImportBatchByHandle")) {
         const handle = (variables.handle as { handle: string }).handle;
         const record = batches.get(handle);
+        const snapshot = record
+          ? {
+              id: record.id,
+              handle: record.handle,
+              fields: Object.entries(record.fields).map(([key, value]) => ({
+                key,
+                value,
+              })),
+            }
+          : null;
+        if (delayedBatchReads > 0 && options?.delayBatchRead) {
+          delayedBatchReads -= 1;
+          options.onBatchReadCaptured?.();
+          await options.delayBatchRead;
+        }
         return Response.json({
-          data: {
-            metaobjectByHandle: record
-              ? {
-                  id: record.id,
-                  handle: record.handle,
-                  fields: Object.entries(record.fields).map(([key, value]) => ({
-                    key,
-                    value,
-                  })),
-                }
-              : null,
-          },
+          data: { metaobjectByHandle: snapshot },
           extensions: { cost: callCost },
         });
       }
@@ -375,6 +384,10 @@ function mockImportAdmin(options?: {
         });
       }
       if (query.includes("SetCustomerSavedItemsList")) {
+        if (options?.pauseListWrite) {
+          options.onListWritePaused?.();
+          await options.pauseListWrite;
+        }
         const metafields = (variables.metafields ?? []) as Array<
           Record<string, unknown>
         >;
@@ -489,7 +502,18 @@ function mockImportAdmin(options?: {
         options?.missingSession || shop !== SHOP ? null : admin,
       processInline: true,
     },
+    armBatchReadDelay() {
+      delayedBatchReads = 1;
+    },
   };
+}
+
+async function waitUntil(predicate: () => boolean): Promise<void> {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error("timed out waiting for test condition");
 }
 
 function submitRequest(
@@ -1055,6 +1079,7 @@ describe("import validation reasons", () => {
       addOp({ savedAt: "not-a-date" }),
       addOp({ savedAt: "2099-01-01T00:00:00Z" }),
       addOp({ savedAt: "" }),
+      addOp({ savedAt: null }),
       addOp({ productId: "gid://shopify/Customer/101" }),
     ];
     for (const operation of cases) {
@@ -1532,6 +1557,102 @@ describe("import fix round 1", () => {
     expect(((await posted.json()) as { id?: string }).id).toBeTruthy();
     expect(Date.now() - started).toBeLessThan(1000);
     expect(mock.batches.get(secondId)!.fields.status).toBe("processing");
+  });
+
+  it("does not fail a batch that completed while a poll read was delayed", async () => {
+    let releaseWrite: () => void = () => undefined;
+    let releaseRead: () => void = () => undefined;
+    let writePaused = false;
+    let readCaptured = false;
+    const mock = mockImportAdmin({
+      pauseListWrite: new Promise<void>((resolve) => {
+        releaseWrite = resolve;
+      }),
+      onListWritePaused: () => {
+        writePaused = true;
+      },
+      delayBatchRead: new Promise<void>((resolve) => {
+        releaseRead = resolve;
+      }),
+      onBatchReadCaptured: () => {
+        readCaptured = true;
+      },
+    });
+    const submitted = await handleImportSubmit(
+      submitRequest({ shop: SHOP, operations: [addOp()] }),
+      { ...mock.deps, processInline: false },
+    );
+    const { id } = (await submitted.json()) as { id: string };
+    await waitUntil(() => writePaused);
+    mock.armBatchReadDelay();
+    const polling = handleImportRead(readRequest(id), id, {
+      ...mock.deps,
+      processInline: false,
+    });
+    await waitUntil(() => readCaptured);
+    releaseWrite();
+    await waitForImportIdle();
+    expect(mock.batches.get(id)?.fields.status).toBe("complete");
+    releaseRead();
+    const read = await polling;
+    const batch = (await read.json()) as {
+      status: string;
+      results: Array<{ outcome: string }>;
+    };
+    expect(batch.status).toBe("complete");
+    expect(batch.results[0]?.outcome).toBe("added");
+    expect(mock.batches.get(id)?.fields.status).toBe("complete");
+    expect(JSON.parse(mock.batches.get(id)!.fields.results!)[0].outcome).toBe(
+      "added",
+    );
+    expect(stored(mock)).toHaveLength(1);
+  });
+
+  it("does not recover another caller's interrupted batch", async () => {
+    const mock = mockImportAdmin();
+    setImportInterruptAfterGroupsForTests(0);
+    const submitted = await handleImportSubmit(
+      submitRequest({ shop: SHOP, operations: [addOp()] }),
+      { ...mock.deps, processInline: false },
+    );
+    const { id } = (await submitted.json()) as { id: string };
+    await waitForImportIdle();
+    setImportInterruptAfterGroupsForTests(null);
+    expect(mock.batches.get(id)?.fields.status).toBe("processing");
+    expect(stored(mock)).toHaveLength(0);
+    const other = await handleImportRead(
+      readRequest(id, { token: "other-secret" }),
+      id,
+      mock.deps,
+    );
+    expect(other.status).toBe(404);
+    expect(mock.batches.get(id)?.fields.status).toBe("processing");
+    expect(stored(mock)).toHaveLength(0);
+  });
+
+  it("refuses a present null savedAt at the named position", async () => {
+    const mock = mockImportAdmin();
+    const response = await handleImportSubmit(
+      submitRequest({
+        shop: SHOP,
+        operations: [addOp(), addOp({ customerId: "22", savedAt: null })],
+      }),
+      mock.deps,
+    );
+    expect(response.status).toBe(400);
+    expect(((await response.json()) as { position?: number }).position).toBe(2);
+    expect(mock.batches.size).toBe(0);
+    expect(mock.writes).toHaveLength(0);
+  });
+
+  it("accepts a null variantId as a product-only item", async () => {
+    const mock = mockImportAdmin();
+    const { batch } = await submitAndRead(mock, {
+      shop: SHOP,
+      operations: [addOp({ variantId: null })],
+    });
+    expect(batch?.results[0]?.outcome).toBe("added");
+    expect(stored(mock)[0]?.v).toBeNull();
   });
 
   it("AC-3 refuses a storefront request to the import routes", async () => {

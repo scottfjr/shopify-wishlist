@@ -1238,3 +1238,39 @@ Status: implemented for Brief #9 fix round 1
 does not recover other batches, so a new submission can record its
 batch and return an ID while another import is still unfinished.
 
+## D-064 — Recovery re-reads before failing a batch
+
+Date: 23 Dec 2026
+Status: implemented for Brief #9 fix round 2
+
+A GET can hold a stale snapshot whose `writingGroup` marker is set
+while the worker finishes and records `complete`. Failing from that
+snapshot would overwrite recorded outcomes. Before persisting `failed`,
+the app re-reads the batch and stands down if the record has advanced:
+status changed, marker moved, or results or completed groups recorded.
+A worker still running in this process also stands down. Recorded
+outcomes are never overwritten by recovery.
+
+## D-065 — GET checks batch ownership before recovery
+
+Date: 23 Dec 2026
+Status: implemented for Brief #9 fix round 2
+
+A GET from a caller who does not own the batch is a pure not-found. The
+route reads the record and checks `caller` before any recovery. A
+refused read does not resume, fail, or write that batch. Recovery
+remains the owning caller's GET.
+
+## D-066 — Present nulls on import fields
+
+Date: 23 Dec 2026
+Status: implemented for Brief #9 fix round 2
+
+A present null is accepted only where the field's domain includes null.
+`variantId: null` is the product-only marker, the same as omitting the
+field. Every other operation field treats a present null as malformed:
+`action`, `customerId`, `marketKey`, `productId`, and `savedAt`. The
+whole submission is refused 400 and the operation's position is named.
+`savedAt: null` is not an omission. Top-level `validateOnly: null` is
+already refused as a non-boolean.
+

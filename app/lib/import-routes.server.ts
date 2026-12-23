@@ -131,6 +131,11 @@ export async function handleImportRead(
     return Response.json({ error: "unknown_shop" }, { status: 404 });
   }
 
+  const existing = await readImportBatch(admin, batchId, callAdmin);
+  if (!existing || existing.caller !== caller.name) {
+    return Response.json({ error: "not_found" }, { status: 404 });
+  }
+
   await recoverImportBatch(admin, batchId);
   if (deps.processInline) {
     await waitForImportIdle();
