@@ -1072,3 +1072,16 @@ it has no runtime path to ensure. The declared scopes already include
 `write_metaobject_definitions`; creating the definition needs no extra
 owner step.
 
+## D-051 — Expiry definition checks use the run's cost handling
+
+Date: 23 Dec 2026
+Status: implemented for Brief #8 fix round 6
+
+The expiry run already waits when a response leaves the bucket under
+the 25% reserve. The definition lookups and creates added in fix round
+5 used plain Admin requests, so a low bucket on those responses did
+not delay the next call. Those checks, and the change-log write that
+follows them, now go through the same cost-aware handling as the rest
+of the run, including the incomplete-report path. Shopper writes keep
+the plain request helper.
+

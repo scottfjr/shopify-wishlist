@@ -97,15 +97,22 @@ function fieldMap(
 // TOML declares this type, but a store that never received the deploy
 // still has no definition. Check, then create; TAKEN means another
 // request created it first.
+export type AdminRequest = <T>(
+  admin: AdminGraphqlClient,
+  query: string,
+  variables?: Record<string, unknown>,
+) => Promise<T>;
+
 export async function ensureChangeLogDefinition(
   admin: AdminGraphqlClient,
+  request: AdminRequest = adminJson,
 ): Promise<void> {
-  const existing = await adminJson<{
+  const existing = await request<{
     metaobjectDefinitionByType: { id: string } | null;
   }>(admin, DEFINITION_QUERY, { type: CHANGE_LOG_TYPE });
   if (existing.metaobjectDefinitionByType?.id) return;
 
-  const created = await adminJson<{
+  const created = await request<{
     metaobjectDefinitionCreate: {
       userErrors: Array<{ code?: string | null; message: string }>;
     };
@@ -159,10 +166,11 @@ export async function appendChangeLog(
     details: ChangeLogDetails;
     occurredAt?: string;
   },
+  request: AdminRequest = adminJson,
 ): Promise<void> {
-  await ensureChangeLogDefinition(admin);
+  await ensureChangeLogDefinition(admin, request);
   const occurredAt = entry.occurredAt ?? new Date().toISOString();
-  const result = await adminJson<{
+  const result = await request<{
     metaobjectCreate: {
       userErrors: Array<{ message: string }>;
     };

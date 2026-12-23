@@ -242,12 +242,19 @@ async function readStoredList(
   };
 }
 
+export type AdminRequest = <T>(
+  admin: AdminGraphqlClient,
+  query: string,
+  variables?: Record<string, unknown>,
+) => Promise<T>;
+
 export async function ensureListDefinition(
   admin: AdminGraphqlClient,
   marketKey: string,
+  request: AdminRequest = adminJson,
 ): Promise<void> {
   const key = listMetafieldKey(marketKey);
-  const existing = await adminJson<{
+  const existing = await request<{
     metafieldDefinitions: { nodes: Array<{ id: string }> };
   }>(admin, LIST_DEFINITION_QUERY, { key });
 
@@ -255,7 +262,7 @@ export async function ensureListDefinition(
     return;
   }
 
-  const created = await adminJson<{
+  const created = await request<{
     metafieldDefinitionCreate: {
       userErrors: Array<{ code?: string | null; message: string }>;
     };

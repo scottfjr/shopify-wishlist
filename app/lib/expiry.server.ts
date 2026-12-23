@@ -483,7 +483,7 @@ async function applyPlans(
   const queue = [...planned];
   const marketKeys = new Set(planned.map((list) => list.marketKey));
   for (const marketKey of marketKeys) {
-    await ensureListDefinition(admin, marketKey);
+    await ensureListDefinition(admin, marketKey, callAdmin);
   }
 
   while (queue.length) {
@@ -630,35 +630,43 @@ export async function runExpiry(input: {
       itemsRemoved: applied.itemsRemoved,
       listsSkipped: skipped + applied.listsSkipped,
     };
-    await appendChangeLog(input.admin, {
-      actor: input.actor,
-      summary: "Expiry run",
-      details: {
-        setting: "expiry_run",
-        market: null,
-        oldValue: null,
-        newValue: report,
-        status: "expiry_run",
-        report,
+    await appendChangeLog(
+      input.admin,
+      {
+        actor: input.actor,
+        summary: "Expiry run",
+        details: {
+          setting: "expiry_run",
+          market: null,
+          oldValue: null,
+          newValue: report,
+          status: "expiry_run",
+          report,
+        },
       },
-    });
+      callAdmin,
+    );
     logInfo("expiry_run_completed", { ...report });
     return report;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     logError("expiry_run_failed", { error: message });
     if (error instanceof BulkReadIncomplete) {
-      await appendChangeLog(input.admin, {
-        actor: input.actor,
-        summary: "Expiry run incomplete",
-        details: {
-          setting: "expiry_run",
-          market: null,
-          oldValue: null,
-          newValue: null,
-          status: "expiry_incomplete",
+      await appendChangeLog(
+        input.admin,
+        {
+          actor: input.actor,
+          summary: "Expiry run incomplete",
+          details: {
+            setting: "expiry_run",
+            market: null,
+            oldValue: null,
+            newValue: null,
+            status: "expiry_incomplete",
+          },
         },
-      });
+        callAdmin,
+      );
       return { incomplete: true };
     }
     throw error;
