@@ -206,6 +206,20 @@ async function readBulkLists(
   admin: AdminGraphqlClient,
   download: (url: string) => Promise<string> = defaultDownload,
 ): Promise<{ customersScanned: number; lists: ListRecord[] }> {
+  try {
+    return await readBulkListsOrThrow(admin, download);
+  } catch (error) {
+    if (error instanceof BulkReadIncomplete) throw error;
+    throw new BulkReadIncomplete(
+      error instanceof Error ? error.message : "Bulk read failed",
+    );
+  }
+}
+
+async function readBulkListsOrThrow(
+  admin: AdminGraphqlClient,
+  download: (url: string) => Promise<string>,
+): Promise<{ customersScanned: number; lists: ListRecord[] }> {
   const started = await callAdmin<{
     bulkOperationRunQuery: {
       bulkOperation: { id: string; status: string } | null;
@@ -256,20 +270,32 @@ async function readBulkLists(
     return { customersScanned: 0, lists: [] };
   }
 
-  const jsonl = await download(url);
+  let jsonl: string;
+  try {
+    jsonl = await download(url);
+  } catch (error) {
+    throw new BulkReadIncomplete(
+      error instanceof Error ? error.message : "Bulk result download failed",
+    );
+  }
   const customers = new Set<string>();
   const lists: ListRecord[] = [];
   const pending = new Map<string, ListRecord[]>();
 
   for (const line of jsonl.split("\n")) {
     if (!line.trim()) continue;
-    const row = JSON.parse(line) as {
+    let row: {
       id?: string;
       key?: string;
       value?: string;
       compareDigest?: string;
       __parentId?: string;
     };
+    try {
+      row = JSON.parse(line) as typeof row;
+    } catch {
+      throw new BulkReadIncomplete("Bulk result could not be parsed");
+    }
     if (row.id && !row.__parentId && row.id.includes("/Customer/")) {
       customers.add(row.id);
       pending.set(row.id, []);
@@ -298,7 +324,7 @@ async function readBulkLists(
 async function defaultDownload(url: string): Promise<string> {
   const response = await fetch(url);
   if (!response.ok) {
-    throw new Error(`Bulk result download failed: ${response.status}`);
+    throw new BulkReadIncomplete(`Bulk result download failed: ${response.status}`);
   }
   return response.text();
 }
@@ -383,12 +409,20 @@ async function writeBatch(
     (error) => error.code === "STALE_OBJECT",
   );
   if (stale.length) {
-    const named = stale
-      .map((error) => error.elementIndex)
-      .filter((index): index is number => typeof index === "number");
+    const unattributable = stale.some(
+      (error) => typeof error.elementIndex !== "number",
+    );
+    if (unattributable) {
+      return {
+        written: false,
+        staleIndexes: batch.length === 1 ? [0] : [],
+      };
+    }
     return {
       written: false,
-      staleIndexes: named.length ? named : batch.map((_, index) => index),
+      staleIndexes: stale
+        .map((error) => error.elementIndex)
+        .filter((index): index is number => typeof index === "number"),
     };
   }
   throw new Error(

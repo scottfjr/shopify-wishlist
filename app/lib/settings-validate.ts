@@ -4,12 +4,12 @@ import {
   SELECTOR_KEYS,
   SYSTEM_MAX,
   SettingsValidationError,
-  isValidSelector,
   type MarketOverride,
   type ProductIdSource,
   type SurfaceRule,
   type UnavailableItemsSetting,
 } from "./settings-document";
+import { isValidSelector } from "./selector.server";
 
 const SURFACE_TOKEN = /^[a-z][a-z0-9-]{0,63}$/;
 

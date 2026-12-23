@@ -311,7 +311,9 @@ describe("expiry boundary, incomplete reads, preview and retries", () => {
     });
     expect(report).toMatchObject({ itemsRemoved: 1, listsSkipped: 1 });
     expect(attempts.get("gid://shopify/Customer/1:list_uk")).toBe(2);
-    expect(attempts.get("gid://shopify/Customer/2:list_uk")).toBe(3);
+    // The batch error named no index, so the lists are isolated. Customer 2
+    // then uses its own three attempts; the unattributed batch write is extra.
+    expect(attempts.get("gid://shopify/Customer/2:list_uk")).toBe(4);
   });
 });
 

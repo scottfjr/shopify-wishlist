@@ -408,7 +408,7 @@ describe("round 2 settings presence and selectors", () => {
     } finally {
       await browser.close();
     }
-  });
+  }, 60_000);
 });
 
 function adminLists() {

@@ -1022,3 +1022,23 @@ override is distinct from an absent field. A batch `STALE_OBJECT` is
 charged only to the `elementIndex` values the mutation names. A present
 non-object market entry is damage in the resolver and in Liquid.
 
+## D-048 — Selector validation uses jsdom querySelector
+
+Date: 23 Dec 2026
+Status: implemented for Brief #8 fix round 3
+
+Save-time selector checks call `querySelector` in jsdom, the maintained
+Selectors engine already used to match browser behaviour. A hand-written
+parser and `css-selector-parser` both disagreed with Chromium on nested
+`:has` and other review cases. jsdom is a production dependency because
+the admin save path and the stored-settings damage check run on the
+server. `@types/jsdom` is a development dependency for TypeScript. The
+parity test compares the server verdict with Chromium, and the save
+path uses the same verdict.
+
+A batch `STALE_OBJECT` whose `elementIndex` is missing is unattributable:
+the lists are retried individually and unnamed peers are charged nothing.
+A single-list conflict stays capped at three attempts. Any failure while
+waiting for, downloading or parsing a bulk read is one incomplete
+change-log entry with no counts.
+
