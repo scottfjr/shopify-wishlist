@@ -1,0 +1,503 @@
+import { randomUUID } from "node:crypto";
+import {
+  adminJsonWithCost,
+  waitForReserve,
+  type ThrottleStatus,
+} from "./admin-cost.server";
+import type { AdminGraphqlClient } from "./admin";
+import {
+  loadMarketPublications,
+  rejectAddReason,
+  rejectDeleteReason,
+} from "./import-catalog.server";
+import {
+  createImportBatch,
+  deleteImportBatch,
+  listImportBatches,
+  readImportBatch,
+  writeImportBatchProgress,
+  type ImportBatchRecord,
+  type ImportItemResult,
+  type ImportReason,
+} from "./import-records.server";
+import type { ImportOperation } from "./import-validate.server";
+import { logError } from "./log.server";
+import {
+  FIELD_SIZE_GUARD_BYTES,
+  MAX_WRITE_ATTEMPTS,
+  SavedItemsError,
+  ensureListDefinition,
+  fieldByteSize,
+  readCustomerListSnapshot,
+  serializeSavedItems,
+  writeCustomerListSnapshot,
+  type SavedItem,
+} from "./saved-items.server";
+import {
+  SYSTEM_MAX,
+  parseSettingsDocument,
+  resolveMarketSettings,
+} from "./settings-document";
+import { readSettingsDocument } from "./settings.server";
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+const running = new Set<string>();
+
+let interruptAfterGroups: number | null = null;
+
+export function setImportInterruptAfterGroupsForTests(
+  count: number | null,
+): void {
+  interruptAfterGroups = count;
+}
+
+export function resetImportWorkersForTests(): void {
+  running.clear();
+  interruptAfterGroups = null;
+}
+
+export function importWorkInProgress(): boolean {
+  return running.size > 0;
+}
+
+async function callAdmin<T>(
+  admin: AdminGraphqlClient,
+  query: string,
+  variables?: Record<string, unknown>,
+): Promise<T> {
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    try {
+      const result = await adminJsonWithCost<T>(admin, query, variables);
+      await waitForReserve(result.throttleStatus);
+      return result.data;
+    } catch (error) {
+      const throttle = (error as { throttleStatus?: ThrottleStatus | null })
+        .throttleStatus;
+      if (throttle) {
+        await waitForReserve({
+          ...throttle,
+          currentlyAvailable: 0,
+        });
+        continue;
+      }
+      throw error;
+    }
+  }
+  throw new Error("Admin API stayed throttled");
+}
+
+function groupKey(operation: ImportOperation): string {
+  return `${operation.customerId}:${operation.marketKey}`;
+}
+
+function rejected(
+  operation: ImportOperation,
+  index: number,
+  reason: ImportReason,
+): ImportItemResult {
+  return {
+    index,
+    action: operation.action,
+    customerId: operation.customerId,
+    marketKey: operation.marketKey,
+    productId: operation.productId,
+    variantId: operation.variantId,
+    outcome: "rejected",
+    reason,
+    retryable: reason === "concurrent modification",
+  };
+}
+
+function outcome(
+  operation: ImportOperation,
+  index: number,
+  value: ImportItemResult["outcome"],
+): ImportItemResult {
+  return {
+    index,
+    action: operation.action,
+    customerId: operation.customerId,
+    marketKey: operation.marketKey,
+    productId: operation.productId,
+    variantId: operation.variantId,
+    outcome: value,
+  };
+}
+
+function findProduct(items: SavedItem[], productId: string): number {
+  return items.findIndex((entry) => entry.p === productId);
+}
+
+function findVariant(
+  items: SavedItem[],
+  productId: string,
+  variantId: string,
+): number {
+  return items.findIndex(
+    (entry) => entry.p === productId && entry.v === variantId,
+  );
+}
+
+export function computeImportGroup(
+  current: SavedItem[],
+  operations: Array<{ operation: ImportOperation; index: number }>,
+  importTime: string,
+  limit: number,
+): { items: SavedItem[]; results: ImportItemResult[]; write: boolean } {
+  const next = current.map((entry) => ({ ...entry }));
+  const results: ImportItemResult[] = new Array(operations.length);
+
+  for (let i = 0; i < operations.length; i += 1) {
+    const { operation, index } = operations[i]!;
+    if (operation.action !== "delete") continue;
+    const match =
+      operation.variantId == null
+        ? findProduct(next, operation.productId)
+        : findVariant(next, operation.productId, operation.variantId);
+    if (match < 0) {
+      results[i] = outcome(operation, index, "not found");
+    } else {
+      next.splice(match, 1);
+      results[i] = outcome(operation, index, "deleted");
+    }
+  }
+
+  for (let i = 0; i < operations.length; i += 1) {
+    const { operation, index } = operations[i]!;
+    if (operation.action !== "add") continue;
+    if (findProduct(next, operation.productId) >= 0) {
+      results[i] = outcome(operation, index, "already present");
+      continue;
+    }
+    next.push({
+      p: operation.productId,
+      v: operation.variantId,
+      t: operation.savedAt ?? importTime,
+      i: importTime,
+      s: "import",
+      pr: null,
+    });
+    results[i] = outcome(operation, index, "added");
+  }
+
+  const serialized = serializeSavedItems(next);
+  const overLimit = next.length > Math.min(limit, SYSTEM_MAX);
+  const overGuard = fieldByteSize(serialized) > FIELD_SIZE_GUARD_BYTES;
+  if (overLimit || overGuard) {
+    return {
+      items: current,
+      write: false,
+      results: operations.map(({ operation, index }) =>
+        rejected(operation, index, "limit reached"),
+      ),
+    };
+  }
+
+  const unchanged = serializeSavedItems(current) === serialized;
+  return { items: next, results, write: !unchanged };
+}
+
+async function resolveLimit(
+  admin: AdminGraphqlClient,
+): Promise<number | null> {
+  const raw = await readSettingsDocument(admin);
+  const parsed = parseSettingsDocument(JSON.stringify(raw ?? {}));
+  if (
+    parsed.damage.document ||
+    parsed.damage.savedItemsLimit ||
+    parsed.savedItemsLimit == null
+  ) {
+    return null;
+  }
+  return Math.min(parsed.savedItemsLimit, SYSTEM_MAX);
+}
+
+async function processGroup(
+  admin: AdminGraphqlClient,
+  operations: Array<{ operation: ImportOperation; index: number }>,
+  validateOnly: boolean,
+  importTime: string,
+  limit: number,
+  markets: Awaited<ReturnType<typeof loadMarketPublications>>,
+  caches: {
+    customers: Map<string, boolean>;
+    products: Map<string, { id: string; status: string } | null>;
+    variants: Map<string, boolean>;
+    published: Map<string, boolean>;
+  },
+): Promise<ImportItemResult[]> {
+  const first = operations[0]!.operation;
+  const prepared: Array<{ operation: ImportOperation; index: number }> = [];
+  const early: ImportItemResult[] = [];
+
+  for (const entry of operations) {
+    const reason =
+      entry.operation.action === "add"
+        ? await rejectAddReason(admin, entry.operation, markets, caches, callAdmin)
+        : await rejectDeleteReason(admin, entry.operation, markets, {
+            customers: caches.customers,
+          }, callAdmin);
+    if (reason) {
+      early.push(rejected(entry.operation, entry.index, reason));
+    } else {
+      prepared.push(entry);
+    }
+  }
+
+  if (!prepared.length) return early;
+
+  await ensureListDefinition(admin, first.marketKey, callAdmin);
+
+  for (let attempt = 1; attempt <= MAX_WRITE_ATTEMPTS; attempt += 1) {
+    const stored = await readCustomerListSnapshot(
+      admin,
+      first.customerId,
+      first.marketKey,
+      callAdmin,
+    );
+    if (!stored) {
+      return [
+        ...early,
+        ...prepared.map(({ operation, index }) =>
+          rejected(operation, index, "unknown customer"),
+        ),
+      ];
+    }
+
+    const computed = computeImportGroup(
+      stored.items,
+      prepared,
+      importTime,
+      limit,
+    );
+    if (!computed.write || validateOnly) {
+      return [...early, ...computed.results];
+    }
+
+    try {
+      const written = await writeCustomerListSnapshot(
+        admin,
+        stored,
+        computed.items,
+        callAdmin,
+      );
+      if (written === "written") {
+        return [...early, ...computed.results];
+      }
+    } catch (error) {
+      if (
+        error instanceof SavedItemsError &&
+        error.message.includes("byte guard")
+      ) {
+        return [
+          ...early,
+          ...prepared.map(({ operation, index }) =>
+            rejected(operation, index, "limit reached"),
+          ),
+        ];
+      }
+      throw error;
+    }
+  }
+
+  return [
+    ...early,
+    ...prepared.map(({ operation, index }) =>
+      rejected(operation, index, "concurrent modification"),
+    ),
+  ];
+}
+
+function orderedResults(results: ImportItemResult[]): ImportItemResult[] {
+  return [...results].sort((left, right) => left.index - right.index);
+}
+
+export async function processImportBatch(
+  admin: AdminGraphqlClient,
+  handle: string,
+): Promise<ImportBatchRecord | null> {
+  const workerKey = handle;
+  if (running.has(workerKey)) {
+    return readImportBatch(admin, handle, callAdmin);
+  }
+  running.add(workerKey);
+  try {
+    const record = await readImportBatch(admin, handle, callAdmin);
+    if (!record) return null;
+    if (record.status !== "processing") return record;
+    if (!record.operations.length && record.itemCount > 0) {
+      record.status = "failed";
+      await writeImportBatchProgress(admin, record, callAdmin);
+      return record;
+    }
+
+    let limit: number | null = null;
+    try {
+      limit = await resolveLimit(admin);
+    } catch (error) {
+      logError("import_batch_settings_unreadable", {
+        handle,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    if (limit == null) {
+      record.status = "failed";
+      await writeImportBatchProgress(admin, record, callAdmin);
+      return record;
+    }
+
+    const markets = await loadMarketPublications(admin, callAdmin);
+    const caches = {
+      customers: new Map<string, boolean>(),
+      products: new Map<string, { id: string; status: string } | null>(),
+      variants: new Map<string, boolean>(),
+      published: new Map<string, boolean>(),
+    };
+    const importTime = new Date().toISOString();
+    const groups = new Map<
+      string,
+      Array<{ operation: ImportOperation; index: number }>
+    >();
+    record.operations.forEach((operation, index) => {
+      const key = groupKey(operation);
+      const list = groups.get(key) ?? [];
+      list.push({ operation, index });
+      groups.set(key, list);
+    });
+
+    let finishedGroups = 0;
+    for (const [key, operations] of groups) {
+      if (record.progress.completedGroups.includes(key)) continue;
+      if (
+        interruptAfterGroups != null &&
+        finishedGroups >= interruptAfterGroups
+      ) {
+        throw new Error("import processing interrupted");
+      }
+      const results = await processGroup(
+        admin,
+        operations,
+        record.validateOnly,
+        importTime,
+        limit,
+        markets,
+        caches,
+      );
+      const kept = record.results.filter(
+        (result) => groupKey({
+          action: result.action,
+          customerId: result.customerId ?? "",
+          marketKey: result.marketKey,
+          productId: result.productId,
+          variantId: result.variantId,
+          savedAt: null,
+        }) !== key,
+      );
+      record.results = orderedResults([...kept, ...results]);
+      record.progress.completedGroups.push(key);
+      await writeImportBatchProgress(admin, record, callAdmin);
+      finishedGroups += 1;
+    }
+
+    record.status = "complete";
+    await writeImportBatchProgress(admin, record, callAdmin);
+    return record;
+  } catch (error) {
+    logError("import_batch_processing_failed", {
+      handle,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    throw error;
+  } finally {
+    running.delete(workerKey);
+  }
+}
+
+export async function recoverImportBatches(
+  admin: AdminGraphqlClient,
+): Promise<void> {
+  const records = await listImportBatches(admin, callAdmin);
+  for (const record of records) {
+    if (record.status !== "processing") continue;
+    if (running.has(record.handle)) continue;
+    if (!record.operations.length && record.itemCount > 0) {
+      record.status = "failed";
+      await writeImportBatchProgress(admin, record, callAdmin);
+      continue;
+    }
+    try {
+      await processImportBatch(admin, record.handle);
+    } catch {
+      const latest = await readImportBatch(admin, record.handle, callAdmin);
+      if (latest && latest.status === "processing") {
+        latest.status = "failed";
+        await writeImportBatchProgress(admin, latest, callAdmin);
+      }
+    }
+  }
+}
+
+export async function sweepExpiredImportBatches(
+  admin: AdminGraphqlClient,
+  nowMs: number = Date.now(),
+): Promise<void> {
+  const raw = await readSettingsDocument(admin);
+  const parsed = parseSettingsDocument(JSON.stringify(raw ?? {}));
+  const days =
+    parsed.damage.importBatchRetentionDays ||
+    parsed.importBatchRetentionDays == null
+      ? 90
+      : parsed.importBatchRetentionDays;
+  const records = await listImportBatches(admin, callAdmin);
+  for (const record of records) {
+    const created = Date.parse(record.createdAt);
+    if (Number.isNaN(created)) continue;
+    if (nowMs - created > days * DAY_MS) {
+      await deleteImportBatch(admin, record.metaobjectId, callAdmin);
+    }
+  }
+}
+
+export async function recordImportBatch(
+  admin: AdminGraphqlClient,
+  input: {
+    caller: string;
+    shop: string;
+    validateOnly: boolean;
+    operations: ImportOperation[];
+  },
+): Promise<ImportBatchRecord> {
+  return createImportBatch(
+    admin,
+    {
+      handle: `imp-${randomUUID()}`,
+      caller: input.caller,
+      shop: input.shop,
+      validateOnly: input.validateOnly,
+      createdAt: new Date().toISOString(),
+      operations: input.operations,
+    },
+    callAdmin,
+  );
+}
+
+export function startImportBatch(
+  admin: AdminGraphqlClient,
+  handle: string,
+): void {
+  void processImportBatch(admin, handle).catch((error) => {
+    logError("import_batch_background_failed", {
+      handle,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  });
+}
+
+export async function waitForImportIdle(): Promise<void> {
+  while (running.size > 0) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+export { resolveMarketSettings };
