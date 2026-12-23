@@ -1,6 +1,18 @@
 import { adminJson, type AdminGraphqlClient } from "./admin";
-import type { AdminRequest } from "./saved-items.server";
+import type {
+  AdminRequest,
+  CustomerListSnapshot,
+  SavedItem,
+} from "./saved-items.server";
+import {
+  FIELD_SIZE_GUARD_BYTES,
+  LIST_NAMESPACE,
+  SavedItemsError,
+  fieldByteSize,
+  serializeSavedItems,
+} from "./saved-items.server";
 import type { ImportOperation } from "./import-validate.server";
+import { logError } from "./log.server";
 
 export const IMPORT_BATCH_TYPE = "$app:import_batch";
 export const IMPORT_BATCH_VERSION_NAMESPACE = "$app";
@@ -36,8 +48,6 @@ export type ImportItemResult = {
 };
 
 export type ImportBatchStatus = "processing" | "complete" | "failed";
-
-export const IMPORT_CREATE_ABANDON_MS = 60_000;
 
 export type ImportBatchRecord = {
   id: string;
@@ -284,6 +294,40 @@ const DELETE_MARKER_MUTATION = `#graphql
 
 const SET_VERSION_MUTATION = `#graphql
   mutation SetImportBatchVersion($metafields: [MetafieldsSetInput!]!) {
+    metafieldsSet(metafields: $metafields) {
+      metafields {
+        key
+        value
+        compareDigest
+      }
+      userErrors {
+        field
+        message
+        code
+      }
+    }
+  }
+`;
+
+const SET_GROUP_MUTATION = `#graphql
+  mutation SetImportGroupWrite($metafields: [MetafieldsSetInput!]!) {
+    metafieldsSet(metafields: $metafields) {
+      metafields {
+        key
+        namespace
+        compareDigest
+      }
+      userErrors {
+        field
+        message
+        code
+      }
+    }
+  }
+`;
+
+const CLAIM_MUTATION = `#graphql
+  mutation ClaimAbandonedImportBatch($metafields: [MetafieldsSetInput!]!) {
     metafieldsSet(metafields: $metafields) {
       metafields {
         key
@@ -745,6 +789,28 @@ async function deleteMarkers(
   }
 }
 
+async function releaseCreatingMarker(
+  admin: AdminGraphqlClient,
+  record: Pick<ImportBatchRecord, "shopId" | "handle">,
+  request: AdminRequest,
+): Promise<void> {
+  // State is already committed. A leftover creating marker is housekeeping
+  // for a later sweep, and must not fail the submission.
+  try {
+    await deleteMarkers(
+      admin,
+      record,
+      [creatingFieldKey(record.handle)],
+      request,
+    );
+  } catch (error) {
+    logError("import_batch_creating_marker_delete_failed", {
+      handle: record.handle,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
 async function writeBatchVersion(
   admin: AdminGraphqlClient,
   record: ImportBatchRecord,
@@ -868,7 +934,8 @@ export async function createImportBatch(
     if (created === "stale") {
       const existing = await readImportBatch(admin, record.handle, request);
       if (existing?.hasVersion && !existing.deleting) {
-        await deleteMarkers(admin, record, [creatingFieldKey(record.handle)], request);
+        await releaseCreatingMarker(admin, record, request);
+        existing.creatingAt = null;
         return existing;
       }
       throw new Error("import batch version was not created");
@@ -876,13 +943,14 @@ export async function createImportBatch(
   } catch (error) {
     const existing = await readImportBatch(admin, record.handle, request);
     if (existing?.hasVersion && !existing.deleting) {
-      await deleteMarkers(admin, record, [creatingFieldKey(record.handle)], request);
+      await releaseCreatingMarker(admin, record, request);
+      existing.creatingAt = null;
       return existing;
     }
     await deleteUnstartedImportBatch(admin, record, request);
     throw error;
   }
-  await deleteMarkers(admin, record, [creatingFieldKey(record.handle)], request);
+  await releaseCreatingMarker(admin, record, request);
   record.creatingAt = null;
   return record;
 }
@@ -923,6 +991,65 @@ export async function writeImportBatchProgress(
   // updates status, progress and results together, and only if every
   // digest still matches the read this write was computed from.
   return writeBatchVersion(admin, record, request);
+}
+
+export async function writeImportGroupCommit(
+  admin: AdminGraphqlClient,
+  record: ImportBatchRecord,
+  stored: CustomerListSnapshot,
+  items: SavedItem[],
+  request: AdminRequest = adminJson,
+): Promise<"written" | "stale"> {
+  const value = serializeSavedItems(items);
+  if (fieldByteSize(value) > FIELD_SIZE_GUARD_BYTES) {
+    throw new SavedItemsError(
+      `saved-items field would exceed the ${FIELD_SIZE_GUARD_BYTES} byte guard`,
+    );
+  }
+  record.progress.generation += 1;
+  const metafields = [
+    {
+      ownerId: stored.customerGid,
+      namespace: LIST_NAMESPACE,
+      key: stored.key,
+      type: "json",
+      value,
+      compareDigest: stored.compareDigest,
+    },
+    ...visibleMetafields(record),
+  ];
+  const result = await request<{
+    metafieldsSet: {
+      metafields: Array<{
+        key: string;
+        namespace?: string | null;
+        compareDigest: string;
+      } | null> | null;
+      userErrors: Array<{ code?: string | null; message: string }>;
+    };
+  }>(admin, SET_GROUP_MUTATION, { metafields });
+  if (!result.metafieldsSet.userErrors.length) {
+    const keys = versionFieldKeys(record.handle);
+    const digestKeys = ["status", "progress", ...chunkKeys("results")];
+    for (const field of result.metafieldsSet.metafields ?? []) {
+      if (!field) continue;
+      const index = keys.indexOf(field.key);
+      if (index >= 0) {
+        record.compareDigests[digestKeys[index]!] = field.compareDigest;
+      }
+    }
+    record.hasVersion = true;
+    return "written";
+  }
+  record.progress.generation -= 1;
+  if (
+    result.metafieldsSet.userErrors.some((error) => error.code === "STALE_OBJECT")
+  ) {
+    return "stale";
+  }
+  throw new Error(
+    result.metafieldsSet.userErrors.map((error) => error.message).join("; "),
+  );
 }
 
 export async function listImportBatches(
@@ -1005,34 +1132,126 @@ export async function listImportBatchStateIndex(
   return index;
 }
 
-export async function deleteUnstartedImportBatch(
+function abandonedClaimMetafields(
+  record: Pick<ImportBatchRecord, "shopId" | "handle">,
+): Array<{
+  ownerId: string;
+  namespace: string;
+  key: string;
+  type: string;
+  value: string;
+  compareDigest: null;
+}> {
+  const keys = versionFieldKeys(record.handle);
+  return [
+    {
+      ownerId: record.shopId,
+      namespace: IMPORT_BATCH_VERSION_NAMESPACE,
+      key: keys[0]!,
+      type: "single_line_text_field",
+      value: "failed",
+      compareDigest: null,
+    },
+    {
+      ownerId: record.shopId,
+      namespace: IMPORT_BATCH_VERSION_NAMESPACE,
+      key: keys[1]!,
+      type: "json",
+      value: JSON.stringify({
+        completedGroups: [],
+        writingGroup: null,
+        generation: 0,
+      }),
+      compareDigest: null,
+    },
+    ...keys.slice(2).map((key) => ({
+      ownerId: record.shopId,
+      namespace: IMPORT_BATCH_VERSION_NAMESPACE,
+      key,
+      type: "json",
+      value: "[]",
+      compareDigest: null,
+    })),
+    {
+      ownerId: record.shopId,
+      namespace: IMPORT_BATCH_VERSION_NAMESPACE,
+      key: deletingFieldKey(record.handle),
+      type: "single_line_text_field",
+      value: "abandoned",
+      compareDigest: null,
+    },
+  ];
+}
+
+async function finishAbandonedImportBatch(
   admin: AdminGraphqlClient,
   record: Pick<ImportBatchRecord, "metaobjectId" | "handle" | "shopId">,
-  request: AdminRequest = adminJson,
-): Promise<ImportBatchRecord | null> {
-  const latest = await readImportBatch(admin, record.handle, request);
-  if (!latest) return null;
-  if (latest.hasVersion || latest.deleting) return latest;
-  const again = await readImportBatch(admin, record.handle, request);
-  if (!again) return null;
-  if (again.hasVersion || again.deleting) return again;
+  request: AdminRequest,
+): Promise<void> {
+  // The claim already made the version fields exist, so a delayed creator
+  // cannot recreate them. Keep those tombstones after the metaobject goes.
   const result = await request<{
     metaobjectDelete: {
       userErrors: Array<{ message: string }>;
     };
-  }>(admin, DELETE_MUTATION, { id: again.metaobjectId });
+  }>(admin, DELETE_MUTATION, { id: record.metaobjectId });
   if (result.metaobjectDelete.userErrors.length) {
     throw new Error(
       result.metaobjectDelete.userErrors.map((error) => error.message).join("; "),
     );
   }
-  await deleteMarkers(
-    admin,
-    again,
-    [creatingFieldKey(again.handle), deletingFieldKey(again.handle)],
-    request,
-  );
+  try {
+    await deleteMarkers(
+      admin,
+      record,
+      [creatingFieldKey(record.handle)],
+      request,
+    );
+  } catch (error) {
+    logError("import_batch_creating_marker_delete_failed", {
+      handle: record.handle,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+export async function deleteUnstartedImportBatch(
+  admin: AdminGraphqlClient,
+  record: Pick<ImportBatchRecord, "metaobjectId" | "handle" | "shopId">,
+  request: AdminRequest = adminJson,
+): Promise<ImportBatchRecord | null> {
+  // Claim with compareDigest null on the version fields. That write lands
+  // only while the batch is still version-less. A creator that already
+  // committed state makes this mutation fail and change nothing.
+  const claimed = await request<{
+    metafieldsSet: {
+      userErrors: Array<{ code?: string | null; message: string }>;
+    };
+  }>(admin, CLAIM_MUTATION, {
+    metafields: abandonedClaimMetafields(record),
+  });
+  if (claimed.metafieldsSet.userErrors.length) {
+    if (
+      claimed.metafieldsSet.userErrors.some(
+        (error) => error.code === "STALE_OBJECT",
+      )
+    ) {
+      return readImportBatch(admin, record.handle, request);
+    }
+    throw new Error(
+      claimed.metafieldsSet.userErrors.map((error) => error.message).join("; "),
+    );
+  }
+  await finishAbandonedImportBatch(admin, record, request);
   return null;
+}
+
+export async function finishClaimedImportBatch(
+  admin: AdminGraphqlClient,
+  record: Pick<ImportBatchRecord, "metaobjectId" | "handle" | "shopId">,
+  request: AdminRequest = adminJson,
+): Promise<void> {
+  await finishAbandonedImportBatch(admin, record, request);
 }
 
 export async function deleteImportBatch(

@@ -91,7 +91,10 @@ export async function handleImportSubmit(
   }
 
   await sweepExpiredImportBatches(admin);
-  await resolveVersionlessImportBatches(admin);
+  const adopted = await resolveVersionlessImportBatches(admin);
+  for (const handle of adopted) {
+    startImportBatch(admin, handle);
+  }
   const record = await recordImportBatch(admin, {
     caller: caller.name,
     shop: validated.submission.shop,

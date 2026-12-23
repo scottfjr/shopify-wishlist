@@ -14,11 +14,12 @@ import {
   createImportBatch,
   deleteImportBatch,
   deleteUnstartedImportBatch,
-  IMPORT_CREATE_ABANDON_MS,
+  finishClaimedImportBatch,
   listImportBatches,
   listImportBatchStateIndex,
   readImportBatch,
   writeImportBatchProgress,
+  writeImportGroupCommit,
   type ImportBatchRecord,
   type ImportItemResult,
   type ImportReason,
@@ -33,7 +34,7 @@ import {
   fieldByteSize,
   readCustomerListSnapshot,
   serializeSavedItems,
-  writeCustomerListSnapshot,
+  type CustomerListSnapshot,
   type SavedItem,
 } from "./saved-items.server";
 import {
@@ -235,8 +236,12 @@ async function processGroup(
     published: Map<string, boolean>;
   },
   beforeWrite?: () => Promise<void>,
-  assertWritable?: () => Promise<void>,
-): Promise<ImportItemResult[]> {
+  commitWrite?: (
+    stored: CustomerListSnapshot,
+    items: SavedItem[],
+    results: ImportItemResult[],
+  ) => Promise<"written" | "stale">,
+): Promise<{ results: ImportItemResult[]; checkpointed: boolean }> {
   const first = operations[0]!.operation;
   const prepared: Array<{ operation: ImportOperation; index: number }> = [];
   const early: ImportItemResult[] = [];
@@ -255,7 +260,7 @@ async function processGroup(
     }
   }
 
-  if (!prepared.length) return early;
+  if (!prepared.length) return { results: early, checkpointed: false };
 
   await ensureListDefinition(admin, first.marketKey, callAdmin);
 
@@ -267,12 +272,15 @@ async function processGroup(
       callAdmin,
     );
     if (!stored) {
-      return [
-        ...early,
-        ...prepared.map(({ operation, index }) =>
-          rejected(operation, index, "unknown customer"),
-        ),
-      ];
+      return {
+        results: [
+          ...early,
+          ...prepared.map(({ operation, index }) =>
+            rejected(operation, index, "unknown customer"),
+          ),
+        ],
+        checkpointed: false,
+      };
     }
 
     const computed = computeImportGroup(
@@ -282,46 +290,56 @@ async function processGroup(
       limit,
     );
     if (!computed.write || validateOnly) {
-      return [...early, ...computed.results];
+      return { results: [...early, ...computed.results], checkpointed: false };
     }
 
     try {
       if (beforeWrite) await beforeWrite();
-      if (assertWritable) await assertWritable();
-      const written = await writeCustomerListSnapshot(
-        admin,
+      if (!commitWrite) {
+        throw new Error("import group write is missing its batch commit");
+      }
+      const written = await commitWrite(
         stored,
         computed.items,
-        callAdmin,
+        [...early, ...computed.results],
       );
       if (written === "written") {
         if (interruptAfterWrite) {
           throw new Error("import processing interrupted");
         }
-        return [...early, ...computed.results];
+        return {
+          results: [...early, ...computed.results],
+          checkpointed: false,
+        };
       }
     } catch (error) {
       if (
         error instanceof SavedItemsError &&
         error.message.includes("byte guard")
       ) {
-        return [
-          ...early,
-          ...prepared.map(({ operation, index }) =>
-            rejected(operation, index, "limit reached"),
-          ),
-        ];
+        return {
+          results: [
+            ...early,
+            ...prepared.map(({ operation, index }) =>
+              rejected(operation, index, "limit reached"),
+            ),
+          ],
+          checkpointed: false,
+        };
       }
       throw error;
     }
   }
 
-  return [
-    ...early,
-    ...prepared.map(({ operation, index }) =>
-      rejected(operation, index, "concurrent modification"),
-    ),
-  ];
+  return {
+    results: [
+      ...early,
+      ...prepared.map(({ operation, index }) =>
+        rejected(operation, index, "concurrent modification"),
+      ),
+    ],
+    checkpointed: false,
+  };
 }
 
 function orderedResults(results: ImportItemResult[]): ImportItemResult[] {
@@ -471,7 +489,18 @@ export async function processImportBatch(
         finishedGroups += 1;
         continue;
       }
-      const results = await processGroup(
+      const kept = record.results.filter(
+        (result) =>
+          groupKey({
+            action: result.action,
+            customerId: result.customerId ?? "",
+            marketKey: result.marketKey,
+            productId: result.productId,
+            variantId: result.variantId,
+            savedAt: null,
+          }) !== key,
+      );
+      const grouped = await processGroup(
         admin,
         operations,
         record.validateOnly,
@@ -490,36 +519,36 @@ export async function processImportBatch(
             throw new Error("import batch changed during write");
           }
         },
-        async () => {
-          const latest = await readImportBatch(admin, record.handle, callAdmin);
-          if (
-            !latest ||
-            latest.deleting ||
-            !latest.hasVersion ||
-            latest.status !== "processing" ||
-            latest.progress.generation !== record.progress.generation ||
-            latest.progress.writingGroup !== key
-          ) {
-            throw new Error("import batch changed during write");
+        async (stored, items) => {
+          const written = await writeImportGroupCommit(
+            admin,
+            record,
+            stored,
+            items,
+            callAdmin,
+          );
+          if (written === "stale") {
+            const latest = await readImportBatch(admin, record.handle, callAdmin);
+            if (
+              !latest ||
+              latest.deleting ||
+              latest.status !== "processing" ||
+              latest.progress.generation !== record.progress.generation
+            ) {
+              throw new Error("import batch changed during write");
+            }
+            record.compareDigests = latest.compareDigests;
           }
+          return written;
         },
       );
-      const kept = record.results.filter(
-        (result) =>
-          groupKey({
-            action: result.action,
-            customerId: result.customerId ?? "",
-            marketKey: result.marketKey,
-            productId: result.productId,
-            variantId: result.variantId,
-            savedAt: null,
-          }) !== key,
-      );
-      record.results = orderedResults([...kept, ...results]);
-      record.progress.completedGroups.push(key);
-      record.progress.writingGroup = null;
-      const persisted = await persistImportBatch(admin, record);
-      if (persisted !== record) return persisted;
+      if (!grouped.checkpointed) {
+        record.results = orderedResults([...kept, ...grouped.results]);
+        record.progress.completedGroups.push(key);
+        record.progress.writingGroup = null;
+        const persisted = await persistImportBatch(admin, record);
+        if (persisted !== record) return persisted;
+      }
       finishedGroups += 1;
     }
 
@@ -571,22 +600,28 @@ export async function recoverImportBatch(
 
 export async function resolveVersionlessImportBatches(
   admin: AdminGraphqlClient,
-  nowMs: number = Date.now(),
-): Promise<void> {
+): Promise<string[]> {
+  const adopted: string[] = [];
   const records = await listImportBatches(admin, callAdmin);
   const index = await listImportBatchStateIndex(admin, callAdmin);
   for (const listed of records) {
     const state = index.get(listed.handle);
-    if (state?.status || state?.deleting) continue;
-    const creatingAt = state?.creatingAt ? Date.parse(state.creatingAt) : NaN;
-    if (!Number.isNaN(creatingAt) && nowMs - creatingAt < IMPORT_CREATE_ABANDON_MS) {
+    if (state?.deleting && state.status) {
+      await finishClaimedImportBatch(admin, listed, callAdmin);
       continue;
     }
+    if (state?.deleting) continue;
+    if (state?.status && state.creatingAt) {
+      adopted.push(listed.handle);
+      continue;
+    }
+    if (state?.status) continue;
     if (running.has(listed.handle)) continue;
     const record = await readImportBatch(admin, listed.handle, callAdmin);
     if (!record || record.hasVersion || record.deleting) continue;
     await deleteUnstartedImportBatch(admin, record, callAdmin);
   }
+  return adopted;
 }
 
 export async function sweepExpiredImportBatches(

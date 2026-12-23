@@ -1330,4 +1330,38 @@ worker writes a customer list, it re-reads the batch and stops unless
 the generation and `writingGroup` marker still match. A submission
 lists metaobjects and the shop `$app` metafield index, and fully
 reads only batches that still need cleanup.
+D-070 replaces the list-write re-read, the 60-second creation
+window, and the unconditional cleanup delete.
+
+## D-070 — Conditional group writes, cleanup claims, and post-commit housekeeping
+
+Date: 23 Dec 2026
+Status: implemented for Brief #9 fix round 6
+
+A customer-list write for an import group and the batch generation
+advance land in one atomic `metafieldsSet`. Admin API `2026-07`
+documents that mutation as atomic, able to set metafields on more
+than one owner, and able to compare-and-swap each field with
+`compareDigest`. The write includes the customer list digest and
+every batch-state digest from the generation the group was computed
+under. If another writer has advanced the batch, the mutation
+returns `STALE_OBJECT` and changes neither the list nor the batch.
+A re-read before the list write is not used as the fence.
+
+`metaobjectDelete` in `2026-07` takes only an id, and
+`metafieldsDelete` takes only identifiers. Cleanup therefore claims
+an unstarted batch with a create-only `metafieldsSet`
+(`compareDigest: null`) on the version fields and the deleting
+marker. That claim lands only while those fields are still absent.
+A batch that has gained state makes the claim fail and is left
+alone. After a successful claim the metaobject can be deleted; the
+claimed version fields stay as a tombstone so a delayed creator
+cannot recreate state with `compareDigest: null`. Age is not treated
+as evidence that a creation was abandoned.
+
+Once the first state write has committed, deleting the creating
+marker is housekeeping. A timeout is logged and left for a later
+sweep. The submission still returns the batch id and starts the
+worker. A later submission treats a creating marker together with
+committed state as a batch to adopt and recover.
 
