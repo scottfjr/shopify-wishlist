@@ -83,6 +83,12 @@ export function resolveRenderedMarketKey(
   };
 }
 
+export async function listMarketKeys(
+  admin: AdminGraphqlClient,
+): Promise<MarketKeyRecord[]> {
+  return listMarkets(admin);
+}
+
 async function listMarkets(admin: AdminGraphqlClient): Promise<MarketKeyRecord[]> {
   const markets: MarketKeyRecord[] = [];
   let cursor: string | null = null;
