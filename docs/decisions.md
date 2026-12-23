@@ -1043,3 +1043,15 @@ stays capped at three attempts. Any failure while waiting for,
 downloading or parsing a bulk read is one incomplete change-log entry
 with no counts.
 
+## D-049 — Node floor raised to jsdom 31's declared range
+
+Date: 23 Dec 2026
+Status: implemented for Brief #8 fix round 4
+
+The supported Node range is `^22.22.2 || ^24.15.0 || >=26.0.0`. jsdom
+31 is the selector engine that matches Chromium on the parity corpus,
+and it declares that range. Older engines that install on the previous
+floor disagreed with Chromium. The app is internal and
+custom-distributed, so requiring a current Node is acceptable.
+`engine-strict` stays on. CI runs a clean `npm ci` on Node 22.22.2.
+

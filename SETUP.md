@@ -43,9 +43,9 @@ to each app's selected repositories, never all repositories:
 
 ## Local tooling
 
-- [ ] Node.js 22.20+ or 24.5+ (this scaffold's engine range). On the
-      Windows PC: `winget install --id OpenJS.NodeJS.LTS -e`, then reopen
-      PowerShell and check `node --version`.
+- [ ] Node.js `^22.22.2 || ^24.15.0 || >=26.0.0` (this scaffold's engine
+      range). On the Windows PC: `winget install --id OpenJS.NodeJS.LTS -e`,
+      then reopen PowerShell and check `node --version`.
 - [ ] Shopify AI Toolkit / Dev MCP connected to the builder, so agents
       work from live Shopify docs and API schemas instead of guessing
       (shopify.dev/docs). Least-privilege default for this project:
