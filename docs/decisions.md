@@ -1085,3 +1085,80 @@ follows them, now go through the same cost-aware handling as the rest
 of the run, including the incomplete-report path. Shopper writes keep
 the plain request helper.
 
+## D-052 — Import scopes include read_publications
+
+Date: 23 Dec 2026
+Status: decided (Scott, 23 Dec 2026)
+
+Brief #9 expected one new scope, `read_products`. Current Shopify docs
+make the market-availability check a publication check:
+`Product.publishedOnPublication` against the market catalog's
+publication, and that field requires `read_publications`.
+`publishedInContext` takes a country, not a market key, and also needs
+`read_publications`. The app therefore declares `read_products` and
+`read_publications`. Scott re-approves the development-store
+installation for both scopes when the branch is deployed.
+
+A market catalog with no publication leaves availability to the sales
+channel, as Shopify documents. In that case an ACTIVE product is
+treated as sold in the market. Draft and archived products are still
+`product not sold in that market`. A sold-out ACTIVE product is
+accepted.
+
+## D-053 — Import GET names the shop in a header
+
+Date: 23 Dec 2026
+Status: decided (Scott, 23 Dec 2026)
+
+`GET /internal/import/batches/<id>` names the shop in
+`X-Saved-Items-Shop`, not in a query string. A missing header is refused
+400. A shop with no stored offline session is refused 404. That mirrors
+the POST body's shop handling. AC-4 covers both routes.
+
+## D-054 — Import batch record shape
+
+Date: 23 Dec 2026
+Status: implemented for Brief #9
+
+`$app:import_batch` keeps the Brief #1 header fields and adds `caller`,
+`shop`, `validate_only`, `operations` and `progress`. Operations and
+per-item results are JSON arrays, chunked across at most four fields
+when a value would exceed 100KB, under Shopify's 128KB JSON field
+limit. GET reassembles every item result. The public batch ID is the
+metaobject handle. Customer IDs sit on each result so Brief #11 can
+clear them without breaking the record. The definition is ensured, and
+missing fields added, on the path that writes a batch.
+
+Malformed operations name their 1-based position. A GET or POST for a
+shop recovers any batch still marked `processing` and not running in
+this process: it resumes from stored progress, or marks the batch
+`failed` when the stored operations cannot be read. Import writes go
+through the storage layer's compare-and-swap, one customer-and-market
+group at a time, with the expiry run's 25% throttle reserve. A damaged
+saved-items limit fails the batch without writing lists.
+
+## D-055 — Import batch retention is a shop setting
+
+Date: 23 Dec 2026
+Status: implemented for Brief #9
+
+`importBatchRetentionDays` lives on the shop settings document, default
+90. It is edited on the admin settings screen and change-logged like
+the other globals. A sweep on each authenticated submission deletes
+batch records older than that period. The sweep is not a route, so no
+caller can edit or delete a batch through the interface.
+
+## D-056 — Import credentials and rate limit
+
+Date: 23 Dec 2026
+Status: implemented for Brief #9
+
+`SAVED_ITEMS_IMPORT_CREDENTIALS` is a JSON map of caller name to one
+secret or an array of secrets. Comparison is constant time. The caller
+is identified by which configured secret matches the Bearer token.
+Import credentials and `SAVED_ITEMS_SCHEDULER_SECRET` are not
+interchangeable. The submission counter is in process, keyed by caller,
+default 30 per hour, overridden by
+`SAVED_ITEMS_IMPORT_RATE_LIMIT_PER_HOUR`. Where that counter lives is
+revisited with the hosting decision (OQ-1).
+

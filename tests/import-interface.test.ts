@@ -1,0 +1,1111 @@
+import { afterEach, describe, expect, it } from "vitest";
+import type { AdminGraphqlClient } from "../app/lib/admin";
+import { setThrottleSleepForTests } from "../app/lib/admin-cost.server";
+import {
+  resetImportRateLimitForTests,
+} from "../app/lib/import-auth.server";
+import {
+  resetImportWorkersForTests,
+  setImportInterruptAfterGroupsForTests,
+  waitForImportIdle,
+} from "../app/lib/import-process.server";
+import {
+  handleImportRead,
+  handleImportSubmit,
+} from "../app/lib/import-routes.server";
+import { handleSchedulerExpiry } from "../app/lib/scheduler-expiry.server";
+import { addItem, type SavedItem } from "../app/lib/saved-items.server";
+import { itemHasExpired } from "../app/lib/expiry.server";
+import { existingDefinitionResponse } from "./definition-mocks";
+
+const SHOP = "sfjr-wishlist-dev.myshopify.com";
+const MARKET = "ukmarket";
+const CALLER = "migrator";
+const SECRET = "import-secret";
+const NEXT_SECRET = "import-secret-next";
+const CREDENTIALS = JSON.stringify({
+  [CALLER]: [SECRET, NEXT_SECRET],
+  other: ["other-secret"],
+});
+
+afterEach(() => {
+  resetImportRateLimitForTests();
+  resetImportWorkersForTests();
+  setThrottleSleepForTests(null);
+});
+
+type ProductRow = {
+  status: string;
+  publications: Set<string>;
+  variants: Set<string>;
+};
+
+function gid(kind: string, id: string) {
+  return `gid://shopify/${kind}/${id}`;
+}
+
+function mockImportAdmin(options?: {
+  customers?: string[];
+  lists?: Record<string, SavedItem[]>;
+  products?: Record<string, ProductRow>;
+  markets?: Array<{ key: string; publicationId: string | null }>;
+  settings?: Record<string, unknown>;
+  staleForever?: boolean;
+  throttle?: boolean;
+  missingSession?: boolean;
+}) {
+  const customers = new Set(options?.customers ?? ["11", "22"]);
+  const lists = new Map<string, { items: SavedItem[]; digest: string }>();
+  for (const [key, items] of Object.entries(options?.lists ?? {})) {
+    lists.set(key, { items: items.map((item) => ({ ...item })), digest: `d-${key}` });
+  }
+  const products = new Map(
+    Object.entries(
+      options?.products ?? {
+        "101": {
+          status: "ACTIVE",
+          publications: new Set(["pub-uk"]),
+          variants: new Set(["201", "202"]),
+        },
+        "102": {
+          status: "ACTIVE",
+          publications: new Set(["pub-uk"]),
+          variants: new Set(["301"]),
+        },
+      },
+    ),
+  );
+  const markets = options?.markets ?? [{ key: MARKET, publicationId: "pub-uk" }];
+  const settings = options?.settings ?? {
+    savedItemsLimit: 250,
+    retentionDays: 180,
+    expiryEnabled: true,
+    importBatchRetentionDays: 90,
+  };
+  const batches = new Map<
+    string,
+    { id: string; handle: string; fields: Record<string, string> }
+  >();
+  const writes: Array<Record<string, unknown>> = [];
+  let batchSeq = 1;
+  let definitionFields = [
+    "status",
+    "created_at",
+    "item_count",
+    "results",
+    "caller",
+    "shop",
+    "validate_only",
+    "operations",
+    "progress",
+    "results_2",
+    "results_3",
+    "results_4",
+    "operations_2",
+    "operations_3",
+    "operations_4",
+  ];
+
+  const cost = options?.throttle
+    ? {
+        throttleStatus: {
+          maximumAvailable: 4000,
+          currentlyAvailable: 100,
+          restoreRate: 200,
+        },
+      }
+    : {
+        throttleStatus: {
+          maximumAvailable: 4000,
+          currentlyAvailable: 3900,
+          restoreRate: 200,
+        },
+      };
+
+  const admin: AdminGraphqlClient = {
+    async graphql(query, graphqlOptions) {
+      const existing = existingDefinitionResponse(query);
+      if (existing) return existing;
+      const variables = graphqlOptions?.variables ?? {};
+
+      if (query.includes("ImportBatchDefinition")) {
+        return Response.json({
+          data: {
+            metaobjectDefinitionByType: {
+              id: "gid://shopify/MetaobjectDefinition/9",
+              fieldDefinitions: definitionFields.map((key) => ({ key })),
+            },
+          },
+          extensions: { cost },
+        });
+      }
+      if (query.includes("EnsureImportBatchDefinition")) {
+        return Response.json({
+          data: {
+            metaobjectDefinitionCreate: {
+              metaobjectDefinition: { id: "gid://shopify/MetaobjectDefinition/9" },
+              userErrors: [],
+            },
+          },
+          extensions: { cost },
+        });
+      }
+      if (query.includes("UpdateImportBatchDefinition")) {
+        definitionFields = [
+          ...definitionFields,
+          "results_2",
+          "operations_2",
+        ];
+        return Response.json({
+          data: {
+            metaobjectDefinitionUpdate: {
+              metaobjectDefinition: { id: "gid://shopify/MetaobjectDefinition/9" },
+              userErrors: [],
+            },
+          },
+          extensions: { cost },
+        });
+      }
+      if (query.includes("CreateImportBatch")) {
+        const metaobject = variables.metaobject as {
+          handle: string;
+          fields: Array<{ key: string; value: string }>;
+        };
+        const fields: Record<string, string> = {};
+        for (const field of metaobject.fields) fields[field.key] = field.value;
+        const id = `gid://shopify/Metaobject/${batchSeq++}`;
+        batches.set(metaobject.handle, { id, handle: metaobject.handle, fields });
+        return Response.json({
+          data: {
+            metaobjectCreate: {
+              metaobject: { id, handle: metaobject.handle },
+              userErrors: [],
+            },
+          },
+          extensions: { cost },
+        });
+      }
+      if (query.includes("UpdateImportBatch")) {
+        const id = String(variables.id);
+        const record = [...batches.values()].find((entry) => entry.id === id);
+        const fields = (variables.metaobject as { fields: Array<{ key: string; value: string }> })
+          .fields;
+        if (record) {
+          for (const field of fields) record.fields[field.key] = field.value;
+        }
+        return Response.json({
+          data: { metaobjectUpdate: { metaobject: { id }, userErrors: [] } },
+          extensions: { cost },
+        });
+      }
+      if (query.includes("ImportBatchByHandle")) {
+        const handle = (variables.handle as { handle: string }).handle;
+        const record = batches.get(handle);
+        return Response.json({
+          data: {
+            metaobjectByHandle: record
+              ? {
+                  id: record.id,
+                  handle: record.handle,
+                  fields: Object.entries(record.fields).map(([key, value]) => ({
+                    key,
+                    value,
+                  })),
+                }
+              : null,
+          },
+          extensions: { cost },
+        });
+      }
+      if (query.includes("ImportBatches")) {
+        return Response.json({
+          data: {
+            metaobjects: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [...batches.values()].map((record) => ({
+                id: record.id,
+                handle: record.handle,
+                fields: Object.entries(record.fields).map(([key, value]) => ({
+                  key,
+                  value,
+                })),
+              })),
+            },
+          },
+          extensions: { cost },
+        });
+      }
+      if (query.includes("DeleteImportBatch")) {
+        const id = String(variables.id);
+        for (const [handle, record] of batches) {
+          if (record.id === id) batches.delete(handle);
+        }
+        return Response.json({
+          data: { metaobjectDelete: { deletedId: id, userErrors: [] } },
+          extensions: { cost },
+        });
+      }
+      if (query.includes("ImportMarketsWithCatalogs")) {
+        return Response.json({
+          data: {
+            markets: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: markets.map((market, index) => ({
+                id: gid("Market", String(index + 1)),
+                metafield: { value: market.key },
+                catalogs: {
+                  nodes: [
+                    {
+                      status: "ACTIVE",
+                      publication: market.publicationId
+                        ? { id: market.publicationId }
+                        : null,
+                    },
+                  ],
+                },
+              })),
+            },
+          },
+          extensions: { cost },
+        });
+      }
+      if (query.includes("ImportCustomer")) {
+        const id = String(variables.id).split("/").pop()!;
+        return Response.json({
+          data: { customer: customers.has(id) ? { id: gid("Customer", id) } : null },
+          extensions: { cost },
+        });
+      }
+      if (query.includes("ImportProductPublished")) {
+        const id = String(variables.id).split("/").pop()!;
+        const product = products.get(id);
+        return Response.json({
+          data: {
+            product: product
+              ? {
+                  publishedOnPublication: product.publications.has(
+                    String(variables.publicationId),
+                  ),
+                }
+              : null,
+          },
+          extensions: { cost },
+        });
+      }
+      if (query.includes("ImportProductVariant")) {
+        const id = String(variables.id).split("/").pop()!;
+        let owner: string | null = null;
+        for (const [productId, product] of products) {
+          if (product.variants.has(id)) owner = productId;
+        }
+        return Response.json({
+          data: {
+            productVariant: owner
+              ? { id: gid("ProductVariant", id), product: { id: gid("Product", owner) } }
+              : null,
+          },
+          extensions: { cost },
+        });
+      }
+      if (query.includes("ImportProduct")) {
+        const id = String(variables.id).split("/").pop()!;
+        const product = products.get(id);
+        return Response.json({
+          data: {
+            product: product
+              ? { id: gid("Product", id), status: product.status }
+              : null,
+          },
+          extensions: { cost },
+        });
+      }
+      if (query.includes("SetCustomerSavedItemsList")) {
+        const metafields = (variables.metafields ?? []) as Array<
+          Record<string, unknown>
+        >;
+        if (options?.staleForever) {
+          return Response.json({
+            data: {
+              metafieldsSet: {
+                userErrors: [{ code: "STALE_OBJECT", message: "stale" }],
+              },
+            },
+            extensions: { cost },
+          });
+        }
+        for (const field of metafields) {
+          writes.push(field);
+          const customerId = String(field.ownerId).split("/").pop()!;
+          const marketKey = String(field.key).replace(/^list_/, "");
+          lists.set(`${customerId}:${marketKey}`, {
+            items: JSON.parse(String(field.value)) as SavedItem[],
+            digest: `d-next-${writes.length}`,
+          });
+        }
+        return Response.json({
+          data: { metafieldsSet: { metafields: [], userErrors: [] } },
+          extensions: { cost },
+        });
+      }
+      if (query.includes("CustomerSavedItemsList")) {
+        const id = String(variables.id).split("/").pop()!;
+        if (!customers.has(id)) {
+          return Response.json({
+            data: { customer: null },
+            extensions: { cost },
+          });
+        }
+        const key = `${id}:${String(variables.key).replace(/^list_/, "")}`;
+        const stored = lists.get(key);
+        return Response.json({
+          data: {
+            customer: {
+              id: gid("Customer", id),
+              metafield: stored
+                ? { value: JSON.stringify(stored.items), compareDigest: stored.digest }
+                : null,
+            },
+          },
+          extensions: { cost },
+        });
+      }
+      if (query.includes("ShopSavedItemsSettings")) {
+        return Response.json({
+          data: {
+            shop: {
+              id: gid("Shop", "1"),
+              metafield: {
+                value: JSON.stringify(settings),
+                compareDigest: "settings",
+              },
+            },
+          },
+          extensions: { cost },
+        });
+      }
+      throw new Error(`Unexpected query: ${query}`);
+    },
+  };
+
+  return {
+    admin,
+    lists,
+    writes,
+    batches,
+    products,
+    deps: {
+      credentials: CREDENTIALS,
+      adminFromShop: async (shop: string) =>
+        options?.missingSession || shop !== SHOP ? null : admin,
+      processInline: true,
+    },
+  };
+}
+
+function submitRequest(
+  body: unknown,
+  token: string | null = SECRET,
+) {
+  const headers: Record<string, string> = { "content-type": "application/json" };
+  if (token) headers.authorization = `Bearer ${token}`;
+  return new Request("https://app.example/internal/import/batches", {
+    method: "POST",
+    headers,
+    body: JSON.stringify(body),
+  });
+}
+
+function readRequest(
+  id: string,
+  options: { token?: string | null; shop?: string | null } = {},
+) {
+  const headers: Record<string, string> = {};
+  if (options.token !== null) {
+    headers.authorization = `Bearer ${options.token ?? SECRET}`;
+  }
+  if (options.shop !== null) {
+    headers["x-saved-items-shop"] = options.shop ?? SHOP;
+  }
+  return new Request(`https://app.example/internal/import/batches/${id}`, {
+    method: "GET",
+    headers,
+  });
+}
+
+function addOp(
+  extras: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return {
+    action: "add",
+    customerId: "11",
+    marketKey: MARKET,
+    productId: "101",
+    ...extras,
+  };
+}
+
+async function submitAndRead(
+  mock: ReturnType<typeof mockImportAdmin>,
+  body: unknown,
+  token = SECRET,
+) {
+  const submitted = await handleImportSubmit(submitRequest(body, token), mock.deps);
+  const payload = (await submitted.json()) as { id?: string };
+  if (!payload.id) return { submitted, payload, batch: null };
+  const read = await handleImportRead(readRequest(payload.id), payload.id, mock.deps);
+  return {
+    submitted,
+    payload,
+    batch: (await read.json()) as {
+      status: string;
+      validateOnly: boolean;
+      caller: string;
+      shop: string;
+      createdAt: string;
+      results: Array<Record<string, unknown>>;
+    },
+  };
+}
+
+function stored(mock: ReturnType<typeof mockImportAdmin>, customer = "11") {
+  return mock.lists.get(`${customer}:${MARKET}`)?.items ?? [];
+}
+
+describe("import authentication and routes", () => {
+  it("AC-1 refuses missing, unknown and wrong credentials on both routes", async () => {
+    const mock = mockImportAdmin();
+    for (const token of [null, "nope"]) {
+      const posted = await handleImportSubmit(
+        submitRequest({ shop: SHOP, operations: [addOp()] }, token),
+        mock.deps,
+      );
+      expect(posted.status).toBe(401);
+      const read = await handleImportRead(
+        readRequest("missing", { token }),
+        "missing",
+        mock.deps,
+      );
+      expect(read.status).toBe(401);
+    }
+    expect(mock.writes).toHaveLength(0);
+    expect(mock.batches.size).toBe(0);
+  });
+
+  it("AC-2 fails closed when no credentials are configured", async () => {
+    const mock = mockImportAdmin();
+    const posted = await handleImportSubmit(
+      submitRequest({ shop: SHOP, operations: [addOp()] }),
+      { ...mock.deps, credentials: "" },
+    );
+    expect(posted.status).toBe(401);
+  });
+
+  it("AC-4 refuses a missing shop, unknown shop, and oversized batch", async () => {
+    const mock = mockImportAdmin();
+    expect(
+      (await handleImportSubmit(submitRequest({ operations: [] }), mock.deps)).status,
+    ).toBe(400);
+    expect(
+      (
+        await handleImportSubmit(
+          submitRequest({ shop: "missing.myshopify.com", operations: [] }),
+          mock.deps,
+        )
+      ).status,
+    ).toBe(404);
+    expect(
+      (
+        await handleImportRead(readRequest("x", { shop: null }), "x", mock.deps)
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await handleImportRead(
+          readRequest("x", { shop: "missing.myshopify.com" }),
+          "x",
+          { ...mock.deps, adminFromShop: async () => null },
+        )
+      ).status,
+    ).toBe(404);
+    const tooMany = Array.from({ length: 1001 }, () => addOp());
+    expect(
+      (
+        await handleImportSubmit(
+          submitRequest({ shop: SHOP, operations: tooMany }),
+          mock.deps,
+        )
+      ).status,
+    ).toBe(400);
+    expect(mock.batches.size).toBe(0);
+  });
+
+  it("AC-5 rate limits one caller without affecting another", async () => {
+    const mock = mockImportAdmin();
+    const deps = { ...mock.deps, rateLimit: 1 };
+    const body = { shop: SHOP, operations: [] };
+    expect((await handleImportSubmit(submitRequest(body), deps)).status).toBe(200);
+    expect((await handleImportSubmit(submitRequest(body), deps)).status).toBe(429);
+    expect(
+      (await handleImportSubmit(submitRequest(body, "other-secret"), deps)).status,
+    ).toBe(200);
+  });
+
+  it("AC-27 refuses crossed scheduler and import credentials", async () => {
+    const mock = mockImportAdmin();
+    const importCall = await handleImportSubmit(
+      submitRequest({ shop: SHOP, operations: [] }, "scheduler-secret"),
+      mock.deps,
+    );
+    expect(importCall.status).toBe(401);
+    const scheduler = await handleSchedulerExpiry(
+      new Request("https://app.example/scheduler/expiry", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${SECRET}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ shop: SHOP }),
+      }),
+      "scheduler-secret",
+    );
+    expect(scheduler.status).toBe(401);
+  });
+
+  it("AC-28 accepts both rotation secrets, then only the new one", async () => {
+    const mock = mockImportAdmin();
+    const body = { shop: SHOP, operations: [] };
+    expect(
+      (await handleImportSubmit(submitRequest(body, SECRET), mock.deps)).status,
+    ).toBe(200);
+    expect(
+      (await handleImportSubmit(submitRequest(body, NEXT_SECRET), mock.deps)).status,
+    ).toBe(200);
+    const rotated = {
+      ...mock.deps,
+      credentials: JSON.stringify({ [CALLER]: [NEXT_SECRET] }),
+    };
+    expect(
+      (await handleImportSubmit(submitRequest(body, SECRET), rotated)).status,
+    ).toBe(401);
+    expect(
+      (await handleImportSubmit(submitRequest(body, NEXT_SECRET), rotated)).status,
+    ).toBe(200);
+  });
+});
+
+describe("import adds, deletes and limits", () => {
+  it("AC-6 stores the original saved date, import time, source and no price", async () => {
+    const mock = mockImportAdmin({
+      lists: {
+        [`11:${MARKET}`]: [
+          {
+            p: "102",
+            v: null,
+            t: "2026-06-01T00:00:00.000Z",
+            i: null,
+            s: "storefront",
+            w: "pdp",
+            pr: null,
+          },
+        ],
+      },
+    });
+    const { batch } = await submitAndRead(mock, {
+      shop: SHOP,
+      operations: [addOp({ savedAt: "2024-01-02T03:04:05+00:00", variantId: "201" })],
+    });
+    expect(batch?.results[0]?.outcome).toBe("added");
+    const items = stored(mock);
+    const imported = items.find((item) => item.p === "101");
+    expect(imported?.t).toBe("2024-01-02T03:04:05.000Z");
+    expect(imported?.i).toBeTruthy();
+    expect(imported?.s).toBe("import");
+    expect(imported?.pr).toBeNull();
+    expect(imported?.w).toBeUndefined();
+    expect(imported?.v).toBe("201");
+  });
+
+  it("AC-7 uses the import time when no saved date is supplied", async () => {
+    const mock = mockImportAdmin();
+    await submitAndRead(mock, { shop: SHOP, operations: [addOp()] });
+    const item = stored(mock)[0]!;
+    expect(item.t).toBe(item.i);
+  });
+
+  it("AC-8 stores a product-only item or the named variant", async () => {
+    const mock = mockImportAdmin();
+    await submitAndRead(mock, {
+      shop: SHOP,
+      operations: [addOp(), addOp({ productId: "102", variantId: "301" })],
+    });
+    expect(stored(mock).find((item) => item.p === "101")?.v).toBeNull();
+    expect(stored(mock).find((item) => item.p === "102")?.v).toBe("301");
+  });
+
+  it("AC-9 re-running reports already present and never overwrites", async () => {
+    const mock = mockImportAdmin();
+    const body = {
+      shop: SHOP,
+      operations: [addOp({ variantId: "201", savedAt: "2024-01-01T00:00:00Z" })],
+    };
+    await submitAndRead(mock, body);
+    const first = stored(mock)[0]!;
+    const { batch } = await submitAndRead(mock, {
+      shop: SHOP,
+      operations: [addOp({ variantId: "202" })],
+    });
+    expect(batch?.results[0]?.outcome).toBe("already present");
+    expect(stored(mock)).toHaveLength(1);
+    expect(stored(mock)[0]).toEqual(first);
+  });
+
+  it("AC-10 deletes then reports not found on re-run", async () => {
+    const mock = mockImportAdmin({
+      lists: {
+        [`11:${MARKET}`]: [
+          {
+            p: "101",
+            v: "201",
+            t: "2026-01-01T00:00:00.000Z",
+            i: null,
+            s: "storefront",
+            w: "pdp",
+            pr: null,
+          },
+        ],
+      },
+    });
+    const first = await submitAndRead(mock, {
+      shop: SHOP,
+      operations: [{ action: "delete", customerId: "11", marketKey: MARKET, productId: "101" }],
+    });
+    expect(first.batch?.results[0]?.outcome).toBe("deleted");
+    expect(stored(mock)).toHaveLength(0);
+    const second = await submitAndRead(mock, {
+      shop: SHOP,
+      operations: [{ action: "delete", customerId: "11", marketKey: MARKET, productId: "101" }],
+    });
+    expect(second.batch?.status).toBe("complete");
+    expect(second.batch?.results[0]?.outcome).toBe("not found");
+  });
+
+  it("AC-11 deletes by product or by variant", async () => {
+    const mock = mockImportAdmin({
+      lists: {
+        [`11:${MARKET}`]: [
+          {
+            p: "101",
+            v: "201",
+            t: "2026-01-01T00:00:00.000Z",
+            i: null,
+            s: "storefront",
+            w: "pdp",
+            pr: null,
+          },
+        ],
+      },
+    });
+    const wrongVariant = await submitAndRead(mock, {
+      shop: SHOP,
+      operations: [
+        {
+          action: "delete",
+          customerId: "11",
+          marketKey: MARKET,
+          productId: "101",
+          variantId: "202",
+        },
+      ],
+    });
+    expect(wrongVariant.batch?.results[0]?.outcome).toBe("not found");
+    expect(stored(mock)).toHaveLength(1);
+    const anyVariant = await submitAndRead(mock, {
+      shop: SHOP,
+      operations: [{ action: "delete", customerId: "11", marketKey: MARKET, productId: "101" }],
+    });
+    expect(anyVariant.batch?.results[0]?.outcome).toBe("deleted");
+  });
+
+  it("AC-12 AC-13 AC-15 reject an overflowing customer and import another", async () => {
+    const existing = Array.from({ length: 240 }, (_, index) => ({
+      p: String(1000 + index),
+      v: null,
+      t: "2026-01-01T00:00:00.000Z",
+      i: null,
+      s: "storefront",
+      w: "pdp",
+      pr: null,
+    }));
+    const products: Record<string, ProductRow> = {};
+    for (let i = 0; i < 15; i += 1) {
+      products[String(500 + i)] = {
+        status: "ACTIVE",
+        publications: new Set(["pub-uk"]),
+        variants: new Set(),
+      };
+    }
+    products["101"] = {
+      status: "ACTIVE",
+      publications: new Set(["pub-uk"]),
+      variants: new Set(["201"]),
+    };
+    const mock = mockImportAdmin({
+      lists: { [`11:${MARKET}`]: existing },
+      products,
+    });
+    const operations = [
+      ...Array.from({ length: 15 }, (_, index) =>
+        addOp({ productId: String(500 + index) }),
+      ),
+      addOp({ customerId: "22", productId: "101" }),
+    ];
+    const { batch } = await submitAndRead(mock, { shop: SHOP, operations });
+    expect(batch?.results.filter((row) => row.customerId === "11")).toHaveLength(15);
+    expect(
+      batch?.results
+        .filter((row) => row.customerId === "11")
+        .every((row) => row.reason === "limit reached"),
+    ).toBe(true);
+    expect(stored(mock, "11")).toHaveLength(240);
+    expect(batch?.results.find((row) => row.customerId === "22")?.outcome).toBe(
+      "added",
+    );
+    expect(stored(mock, "22")).toHaveLength(1);
+  });
+
+  it("AC-14 applies deletes and adds in one write", async () => {
+    const existing = Array.from({ length: 240 }, (_, index) => ({
+      p: String(1000 + index),
+      v: null,
+      t: "2026-01-01T00:00:00.000Z",
+      i: null,
+      s: "storefront",
+      w: "pdp",
+      pr: null,
+    }));
+    const products: Record<string, ProductRow> = {
+      "101": {
+        status: "ACTIVE",
+        publications: new Set(["pub-uk"]),
+        variants: new Set(),
+      },
+    };
+    for (let i = 0; i < 15; i += 1) {
+      products[String(500 + i)] = {
+        status: "ACTIVE",
+        publications: new Set(["pub-uk"]),
+        variants: new Set(),
+      };
+    }
+    const mock = mockImportAdmin({
+      lists: { [`11:${MARKET}`]: existing },
+      products,
+    });
+    const operations = [
+      ...Array.from({ length: 10 }, (_, index) => ({
+        action: "delete",
+        customerId: "11",
+        marketKey: MARKET,
+        productId: String(1000 + index),
+      })),
+      ...Array.from({ length: 15 }, (_, index) =>
+        addOp({ productId: String(500 + index) }),
+      ),
+    ];
+    await submitAndRead(mock, { shop: SHOP, operations });
+    expect(mock.writes).toHaveLength(1);
+    expect(stored(mock)).toHaveLength(245);
+  });
+
+  it("AC-30 refuses the whole group when deletes still leave it over the limit", async () => {
+    const existing = Array.from({ length: 248 }, (_, index) => ({
+      p: String(1000 + index),
+      v: null,
+      t: "2026-01-01T00:00:00.000Z",
+      i: null,
+      s: "storefront",
+      w: "pdp",
+      pr: null,
+    }));
+    const products: Record<string, ProductRow> = {};
+    for (let i = 0; i < 15; i += 1) {
+      products[String(500 + i)] = {
+        status: "ACTIVE",
+        publications: new Set(["pub-uk"]),
+        variants: new Set(),
+      };
+    }
+    const mock = mockImportAdmin({
+      lists: { [`11:${MARKET}`]: existing },
+      products,
+    });
+    const operations = [
+      ...Array.from({ length: 10 }, (_, index) => ({
+        action: "delete",
+        customerId: "11",
+        marketKey: MARKET,
+        productId: String(1000 + index),
+      })),
+      ...Array.from({ length: 15 }, (_, index) =>
+        addOp({ productId: String(500 + index) }),
+      ),
+    ];
+    const { batch } = await submitAndRead(mock, { shop: SHOP, operations });
+    expect(batch?.results).toHaveLength(25);
+    expect(batch?.results.every((row) => row.reason === "limit reached")).toBe(true);
+    expect(stored(mock)).toHaveLength(248);
+    expect(mock.writes).toHaveLength(0);
+  });
+
+  it("AC-31 counts a duplicated add once", async () => {
+    const mock = mockImportAdmin();
+    const { batch } = await submitAndRead(mock, {
+      shop: SHOP,
+      operations: [addOp(), addOp()],
+    });
+    expect(batch?.results[0]?.outcome).toBe("added");
+    expect(batch?.results[1]?.outcome).toBe("already present");
+    expect(stored(mock)).toHaveLength(1);
+  });
+});
+
+describe("import validation reasons", () => {
+  it("AC-16 rejects an unknown customer and leaves the rest", async () => {
+    const mock = mockImportAdmin();
+    const { batch } = await submitAndRead(mock, {
+      shop: SHOP,
+      operations: [addOp({ customerId: "99" }), addOp({ customerId: "22" })],
+    });
+    expect(batch?.results[0]?.reason).toBe("unknown customer");
+    expect(batch?.results[1]?.outcome).toBe("added");
+  });
+
+  it("AC-17 rejects unknown products and variants", async () => {
+    const mock = mockImportAdmin();
+    const { batch } = await submitAndRead(mock, {
+      shop: SHOP,
+      operations: [
+        addOp({ productId: "999" }),
+        addOp({ variantId: "999" }),
+        addOp({ productId: "102", variantId: "201" }),
+        addOp({ customerId: "22" }),
+      ],
+    });
+    expect(batch?.results[0]?.reason).toBe("unknown product or variant");
+    expect(batch?.results[1]?.reason).toBe("unknown product or variant");
+    expect(batch?.results[2]?.reason).toBe("unknown product or variant");
+    expect(batch?.results[3]?.outcome).toBe("added");
+  });
+
+  it("AC-18 AC-35 AC-36 reject draft, archived and unpublished products, and accept sold-out", async () => {
+    const mock = mockImportAdmin({
+      products: {
+        "101": {
+          status: "DRAFT",
+          publications: new Set(["pub-uk"]),
+          variants: new Set(),
+        },
+        "102": {
+          status: "ARCHIVED",
+          publications: new Set(["pub-uk"]),
+          variants: new Set(),
+        },
+        "103": {
+          status: "ACTIVE",
+          publications: new Set(),
+          variants: new Set(),
+        },
+        "104": {
+          status: "ACTIVE",
+          publications: new Set(["pub-uk"]),
+          variants: new Set(),
+        },
+      },
+    });
+    const { batch } = await submitAndRead(mock, {
+      shop: SHOP,
+      operations: [
+        addOp({ productId: "101" }),
+        addOp({ productId: "102" }),
+        addOp({ productId: "103" }),
+        addOp({ productId: "104" }),
+      ],
+    });
+    expect(batch?.results[0]?.reason).toBe("product not sold in that market");
+    expect(batch?.results[1]?.reason).toBe("product not sold in that market");
+    expect(batch?.results[2]?.reason).toBe("product not sold in that market");
+    expect(batch?.results[3]?.outcome).toBe("added");
+  });
+
+  it("AC-19 rejects an unknown market", async () => {
+    const mock = mockImportAdmin();
+    const { batch } = await submitAndRead(mock, {
+      shop: SHOP,
+      operations: [addOp({ marketKey: "no-such-market" })],
+    });
+    expect(batch?.results[0]?.reason).toBe("unknown market");
+  });
+
+  it("AC-20 reports concurrent modification as retryable", async () => {
+    const mock = mockImportAdmin({ staleForever: true });
+    const { batch } = await submitAndRead(mock, {
+      shop: SHOP,
+      operations: [addOp()],
+    });
+    expect(batch?.results[0]?.reason).toBe("concurrent modification");
+    expect(batch?.results[0]?.retryable).toBe(true);
+    expect(stored(mock)).toHaveLength(0);
+  });
+
+  it("AC-29 refuses malformed operations whole", async () => {
+    const mock = mockImportAdmin();
+    const cases = [
+      { action: "upsert", customerId: "11", marketKey: MARKET, productId: "101" },
+      { action: "add", marketKey: MARKET, productId: "101" },
+      addOp({ savedAt: "not-a-date" }),
+      addOp({ savedAt: "2099-01-01T00:00:00Z" }),
+    ];
+    for (const operation of cases) {
+      const response = await handleImportSubmit(
+        submitRequest({ shop: SHOP, operations: [operation] }),
+        mock.deps,
+      );
+      expect(response.status).toBe(400);
+      const body = (await response.json()) as { position?: number };
+      expect(body.position).toBe(1);
+    }
+    expect(mock.batches.size).toBe(0);
+    expect(mock.writes).toHaveLength(0);
+  });
+});
+
+describe("validate-only, audit, restart, retention and interplay", () => {
+  it("AC-21 AC-22 records validate-only predictions and never stores credentials", async () => {
+    const mock = mockImportAdmin();
+    const { batch } = await submitAndRead(mock, {
+      shop: SHOP,
+      validateOnly: true,
+      operations: [addOp()],
+    });
+    expect(batch?.validateOnly).toBe(true);
+    expect(batch?.results[0]?.outcome).toBe("added");
+    expect(batch?.caller).toBe(CALLER);
+    expect(batch?.shop).toBe(SHOP);
+    expect(batch?.createdAt).toBeTruthy();
+    expect(stored(mock)).toHaveLength(0);
+    expect(JSON.stringify([...mock.batches.values()])).not.toContain(SECRET);
+  });
+
+  it("AC-33 hides another caller's batch", async () => {
+    const mock = mockImportAdmin();
+    const submitted = await handleImportSubmit(
+      submitRequest({ shop: SHOP, operations: [addOp()] }),
+      mock.deps,
+    );
+    const { id } = (await submitted.json()) as { id: string };
+    const other = await handleImportRead(
+      readRequest(id, { token: "other-secret" }),
+      id,
+      mock.deps,
+    );
+    expect(other.status).toBe(404);
+    const owner = await handleImportRead(readRequest(id), id, mock.deps);
+    expect(owner.status).toBe(200);
+  });
+
+  it("AC-32 resumes an interrupted batch", async () => {
+    const mock = mockImportAdmin();
+    setImportInterruptAfterGroupsForTests(0);
+    const submitted = await handleImportSubmit(
+      submitRequest({
+        shop: SHOP,
+        operations: [addOp(), addOp({ customerId: "22" })],
+      }),
+      { ...mock.deps, processInline: false },
+    );
+    const { id } = (await submitted.json()) as { id: string };
+    await waitForImportIdle();
+    setImportInterruptAfterGroupsForTests(null);
+    const read = await handleImportRead(readRequest(id), id, mock.deps);
+    const batch = (await read.json()) as { status: string; results: unknown[] };
+    expect(batch.status).toBe("complete");
+    expect(batch.results).toHaveLength(2);
+  });
+
+  it("AC-34 sweeps records older than the retention setting", async () => {
+    const mock = mockImportAdmin({
+      settings: {
+        savedItemsLimit: 250,
+        importBatchRetentionDays: 90,
+      },
+    });
+    const first = await handleImportSubmit(
+      submitRequest({ shop: SHOP, operations: [] }),
+      mock.deps,
+    );
+    const { id } = (await first.json()) as { id: string };
+    const record = mock.batches.get(id)!;
+    record.fields.created_at = "2020-01-01T00:00:00.000Z";
+    await handleImportSubmit(
+      submitRequest({ shop: SHOP, operations: [] }),
+      mock.deps,
+    );
+    expect(mock.batches.has(id)).toBe(false);
+  });
+
+  it("AC-23 backs off under throttle and still lets a shopper save", async () => {
+    const waits: number[] = [];
+    setThrottleSleepForTests(async (ms) => {
+      waits.push(ms);
+    });
+    const mock = mockImportAdmin({ throttle: true });
+    const importing = submitAndRead(mock, {
+      shop: SHOP,
+      operations: [addOp()],
+    });
+    await addItem(mock.admin, "22", MARKET, {
+      p: "102",
+      v: null,
+      t: "2026-12-23T00:00:00.000Z",
+      i: null,
+      s: "storefront",
+      w: "pdp",
+      pr: null,
+    });
+    await importing;
+    expect(waits.length).toBeGreaterThan(0);
+    expect(stored(mock, "22").some((item) => item.p === "102")).toBe(true);
+  });
+
+  it("AC-24 keeps an imported item until 180 days after import", async () => {
+    const imported: SavedItem = {
+      p: "101",
+      v: null,
+      t: "2024-12-23T00:00:00.000Z",
+      i: "2026-12-23T00:00:00.000Z",
+      s: "import",
+      pr: null,
+    };
+    expect(
+      itemHasExpired(imported, 180, Date.parse("2026-12-23T00:00:00.000Z") + 179 * 86400000),
+    ).toBe(false);
+    expect(
+      itemHasExpired(imported, 180, Date.parse("2026-12-23T00:00:00.000Z") + 181 * 86400000),
+    ).toBe(true);
+  });
+
+  it("AC-25 imports into a switched-off market", async () => {
+    const mock = mockImportAdmin({
+      settings: {
+        savedItemsLimit: 250,
+        markets: { [MARKET]: { enabled: false } },
+      },
+    });
+    const { batch } = await submitAndRead(mock, {
+      shop: SHOP,
+      operations: [addOp()],
+    });
+    expect(batch?.results[0]?.outcome).toBe("added");
+    expect(stored(mock)).toHaveLength(1);
+  });
+});
