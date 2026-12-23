@@ -212,6 +212,7 @@
         return response.json();
       })
       .then(function (result) {
+        if (result && result.marketOff) return;
         if (!confirmed(result)) throw new Error("merge_unconfirmed");
         applyMerged(state, result, storage, submittedRaw, submittedItems);
         announce(outcomeMessage(state.strings || {}, result.notKept));

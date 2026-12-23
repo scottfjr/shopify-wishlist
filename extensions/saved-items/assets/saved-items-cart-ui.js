@@ -224,6 +224,9 @@
               state.limit,
               storage,
             );
+            if (guest.refused) {
+              throw new Error("save_unconfirmed");
+            }
             if (
               !api.isSaved(
                 api.readGuestList(state.marketKey, storage),

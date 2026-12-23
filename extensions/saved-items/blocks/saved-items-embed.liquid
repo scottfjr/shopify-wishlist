@@ -14,14 +14,55 @@
   assign heart_width = 96
   assign heart_height = 40
   assign settings_value = shop.metafields["$app"].settings.value
-  if settings_value.savedItemsLimit != blank
+  assign settings_json = settings_value | json
+  if settings_json contains '"savedItemsLimit":'
     assign saved_limit = settings_value.savedItemsLimit
   endif
-  if settings_value.heartFootprintWidth != blank
-    assign heart_width = settings_value.heartFootprintWidth
+  assign width_json = settings_value.heartFootprintWidth | json
+  assign width_text = settings_value.heartFootprintWidth | append: ""
+  if settings_json contains '"heartFootprintWidth":'
+    if width_json == width_text
+      assign width_num = settings_value.heartFootprintWidth | plus: 0
+      assign width_floor = width_num | floor
+      if width_num >= 1 and width_num == width_floor
+        assign heart_width = width_num
+      else
+        assign heart_width = 0
+      endif
+    else
+      assign heart_width = 0
+    endif
   endif
-  if settings_value.heartFootprintHeight != blank
-    assign heart_height = settings_value.heartFootprintHeight
+  assign height_json = settings_value.heartFootprintHeight | json
+  assign height_text = settings_value.heartFootprintHeight | append: ""
+  if settings_json contains '"heartFootprintHeight":'
+    if height_json == height_text
+      assign height_num = settings_value.heartFootprintHeight | plus: 0
+      assign height_floor = height_num | floor
+      if height_num >= 1 and height_num == height_floor
+        assign heart_height = height_num
+      else
+        assign heart_height = 0
+      endif
+    else
+      assign heart_height = 0
+    endif
+  endif
+
+  assign markets_json = settings_value.markets | json
+  assign market_token = '"' | append: market_key | append: '":'
+  assign market_entry = settings_value.markets[market_key]
+  assign market_json = market_entry | json
+  assign market_enabled = true
+  if market_key != blank and markets_json contains market_token
+    assign market_prefix = market_json | slice: 0, 1
+    if market_prefix != "{"
+      assign market_enabled = false
+    elsif market_json contains '"enabled":'
+      unless market_entry.enabled == true
+        assign market_enabled = false
+      endunless
+    endif
   endif
 
   assign list_key = "list_" | append: market_key
@@ -63,7 +104,8 @@
       ],
       "count": {% if signed_in and saved_list != blank %}{{ saved_list.size }}{% else %}0{% endif %},
       "limit": {{ saved_limit | json }},
-      "savingAvailable": {% if resolution_failed %}false{% else %}true{% endif %},
+      "savingAvailable": {% if resolution_failed or market_enabled == false %}false{% else %}true{% endif %},
+      "marketEnabled": {% if market_enabled %}true{% else %}false{% endif %},
       "resolutionFailed": {% if resolution_failed %}true{% else %}false{% endif %},
       "proxyPath": {{ block.settings.proxy_path | default: "/apps/saved-items" | json }},
       "strings": {

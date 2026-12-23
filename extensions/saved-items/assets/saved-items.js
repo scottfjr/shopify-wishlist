@@ -9,7 +9,7 @@
   function normaliseSavedAt(value) {
     var ms = Date.parse(value);
     if (isNaN(ms)) {
-      throw new Error("saved-items date is not a valid date/time");
+      throw new Error("bad date");
     }
     return new Date(ms).toISOString();
   }
@@ -95,7 +95,20 @@
     );
   }
 
+  function usableLimit(limit) {
+    return typeof limit === "number" &&
+      limit >= 1 &&
+      limit <= SYSTEM_MAX &&
+      limit === Math.floor(limit)
+      ? limit
+      : 0;
+  }
+
   function addGuestItem(marketKey, item, limit, storage) {
+    var cap = usableLimit(limit);
+    if (!cap) {
+      return { list: readGuestList(marketKey, storage), removed: null, refused: true };
+    }
     var items = readGuestList(marketKey, storage).map(copyItem);
     var saved = copyItem({
       p: item.p,
@@ -118,7 +131,6 @@
       return { list: newestFirst(items), removed: null };
     }
     var removed = null;
-    var cap = Math.min(limit || 250, SYSTEM_MAX);
     if (items.length >= cap) {
       var index = oldestIndex(items);
       removed = items[index];
@@ -277,27 +289,22 @@
     src = tagged && tagged.src;
   }
   if (!src) return;
-  if (!api.productForm) {
-    loadScript(src.replace(/saved-items\.js/, "saved-items-form.js"), "data-saved-items-form");
+  function load(file, attr) {
+    loadScript(src.replace("saved-items.js", file), attr);
   }
+  if (!api.productForm) load("saved-items-form.js", "data-saved-items-form");
   whenReady(
     function () {
       return Boolean(api.productForm);
     },
     function () {
-      loadScript(
-        src.replace(/saved-items\.js/, "saved-items-confirm.js"),
-        "data-saved-items-confirm",
-      );
+      load("saved-items-confirm.js", "data-saved-items-confirm");
       whenReady(
         function () {
           return Boolean(root.SavedItemsConfirm);
         },
         function () {
-          loadScript(
-            src.replace(/saved-items\.js/, "saved-items-ui-core.js"),
-            "data-saved-items-ui-core",
-          );
+          load("saved-items-ui-core.js", "data-saved-items-ui-core");
         },
       );
       whenReady(
@@ -305,38 +312,26 @@
           return Boolean(root.SavedItemsUICore);
         },
         function () {
-          loadScript(src.replace(/saved-items\.js/, "saved-items-ui.js"), "data-saved-items-ui");
+          load("saved-items-ui.js", "data-saved-items-ui");
           whenReady(
             function () {
               return Boolean(root.SavedItemsUI);
             },
             function () {
-              loadScript(
-                src.replace(/saved-items\.js/, "saved-items-merge.js"),
-                "data-saved-items-merge",
-              );
-              loadScript(
-                src.replace(/saved-items\.js/, "saved-items-tiles-config.js"),
-                "data-saved-items-tiles-config",
-              );
+              load("saved-items-merge.js", "data-saved-items-merge");
+              load("saved-items-tiles-config.js", "data-saved-items-tiles-config");
               whenReady(
                 function () {
                   return Boolean(root.SavedItemsTilesConfig);
                 },
                 function () {
-                  loadScript(
-                    src.replace(/saved-items\.js/, "saved-items-tiles-dom.js"),
-                    "data-saved-items-tiles-dom",
-                  );
+                  load("saved-items-tiles-dom.js", "data-saved-items-tiles-dom");
                   whenReady(
                     function () {
                       return Boolean(root.SavedItemsTilesDom);
                     },
                     function () {
-                      loadScript(
-                        src.replace(/saved-items\.js/, "saved-items-tiles.js"),
-                        "data-saved-items-tiles",
-                      );
+                      load("saved-items-tiles.js", "data-saved-items-tiles");
                     },
                   );
                 },

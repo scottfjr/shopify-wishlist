@@ -4,6 +4,7 @@ import {
   resolveRenderedMarketKey,
   syncMarketKeys,
 } from "../app/lib/market-keys.server";
+import { existingDefinitionResponse } from "./definition-mocks";
 
 type MarketRow = {
   id: string;
@@ -19,6 +20,8 @@ function mockAdmin(markets: MarketRow[]): {
   const admin: AdminGraphqlClient = {
     async graphql(query, options) {
       await Promise.resolve();
+      const existing = existingDefinitionResponse(query);
+      if (existing) return existing;
 
       if (query.includes("SetMarketSavedItemsKeys")) {
         const metafields = (options?.variables?.metafields ?? []) as Array<{

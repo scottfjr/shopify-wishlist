@@ -25,6 +25,7 @@ function guestItem(product: string, variant: string | null) {
 function pageHtml(options: {
   signedIn: boolean;
   items?: Array<Record<string, unknown>>;
+  savingAvailable?: boolean;
 }) {
   const state = {
     marketKey: "640264ab53e5",
@@ -32,7 +33,7 @@ function pageHtml(options: {
     items: options.items ?? [],
     count: (options.items ?? []).length,
     limit: 250,
-    savingAvailable: true,
+    savingAvailable: options.savingAvailable !== false,
     resolutionFailed: false,
     proxyPath: "/apps/saved-items",
     strings: {
@@ -127,6 +128,19 @@ describe("AC-1 and AC-14 client merge trigger", () => {
   it("AC-14 makes no merge request when the current-market device list is empty", async () => {
     const { calls } = await loadMergePage(pageHtml({ signedIn: true }));
     expect(calls.filter((call) => call.url.includes("/merge"))).toHaveLength(0);
+  });
+
+  it("AC-7 leaves the guest list untouched and silent when the market is off", async () => {
+    const original = JSON.stringify([guestItem("111", "222")]);
+    const { window, calls, document } = await loadMergePage(
+      pageHtml({ signedIn: true, savingAvailable: false }),
+      { saved_items_640264ab53e5: original },
+    );
+    expect(calls.filter((call) => call.url.includes("/merge"))).toHaveLength(0);
+    expect(window.localStorage.getItem("saved_items_640264ab53e5")).toBe(original);
+    expect(document.querySelector("[data-saved-items-live]")?.textContent ?? "").toBe(
+      "",
+    );
   });
 
   it("AC-1 posts the current-market guest list and clears it after a confirmed merge", async () => {

@@ -6,6 +6,16 @@ on:
     branches: [main]
 
 jobs:
+  install-minimum:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22.22.2"
+          cache: npm
+      - run: npm ci
+
   test:
     runs-on: ubuntu-latest
     steps:
@@ -21,4 +31,5 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - run: npm test
       - run: npm run theme:check
+      - run: npm run build
       - run: npm run test:e2e

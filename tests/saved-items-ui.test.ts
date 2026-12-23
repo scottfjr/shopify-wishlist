@@ -120,6 +120,7 @@ function productPage(options: {
   labels?: { save: string; saved: string };
   extraFormVariant?: string;
   prices?: string;
+  limit?: unknown;
 }) {
   const labels = options.labels ?? { save: "Save", saved: "Saved" };
   const state = {
@@ -127,7 +128,7 @@ function productPage(options: {
     signedIn: options.signedIn,
     items: options.items,
     count: options.items.length,
-    limit: 250,
+    limit: options.limit ?? 250,
     savingAvailable: true,
     resolutionFailed: false,
     proxyPath: "/apps/saved-items",
@@ -1094,5 +1095,37 @@ describe("saved-items UI control", () => {
     expect(stored).toContain('"amount":"15.5"');
     expect(stored).toContain('"currency":"GBP"');
     expect(button.getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("refuses a guest save when the rendered limit is a damaged string", () => {
+    const { window, document } = loadPage(
+      productPage({
+        signedIn: false,
+        items: [{ p: "99", v: null }],
+        limit: "1",
+      }),
+    );
+    window.localStorage.setItem(
+      "saved_items_640264ab53e5",
+      JSON.stringify([
+        {
+          p: "99",
+          v: null,
+          t: "2026-12-21T10:00:00.000Z",
+          i: null,
+          s: "storefront",
+          w: "pdp",
+          pr: null,
+        },
+      ]),
+    );
+    mockWindowFetch(window, () => {
+      throw new Error("proxy should not be called");
+    });
+    qs(document, "[data-saved-items-toggle]").click();
+    const stored = JSON.parse(
+      window.localStorage.getItem("saved_items_640264ab53e5") || "[]",
+    ) as Array<{ p: string }>;
+    expect(stored.map((item) => item.p)).toEqual(["99"]);
   });
 });

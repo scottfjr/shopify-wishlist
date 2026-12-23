@@ -107,7 +107,7 @@
       }
       return false;
     }
-    var name = cfgApi.productName(modal, config);
+    var name = productName(modal, config);
     if (existing) {
       if (generated) generated.parentNode.removeChild(generated);
       bindQuickViewBlock(existing, identity, config);
@@ -137,9 +137,42 @@
     return true;
   }
 
+  function cleanName(value) {
+    return value ? String(value).replace(/\s+/g, " ").trim() : "";
+  }
+
+  function productName(tile, config) {
+    try {
+      var marked = cfgApi.descendantMatch(tile, "[data-saved-items-name]", config);
+      if (marked) {
+        var fromMarker = cleanName(
+          marked.getAttribute("data-saved-items-name") || marked.textContent,
+        );
+        if (fromMarker) return fromMarker;
+      }
+      var own = cleanName(tile.getAttribute("data-saved-items-name"));
+      if (own) return own;
+      var link = tile.matches("a[href]") ? tile : cfgApi.ownMatch(tile, "a[href]", config);
+      if (link) {
+        var fromLink = cleanName(link.textContent);
+        if (fromLink) return fromLink;
+      }
+      if (config.tileNameSelector) {
+        var named = cfgApi.ownMatch(tile, config.tileNameSelector, config);
+        if (named) {
+          return cleanName(named.getAttribute("data-saved-items-name") || named.textContent);
+        }
+      }
+    } catch (error) {
+      return "";
+    }
+    return "";
+  }
+
   root.SavedItemsTilesDom = {
     controlMarkup: controlMarkup,
     placeControl: placeControl,
     attachQuickView: attachQuickView,
+    productName: productName,
   };
 })(typeof window !== "undefined" ? window : global);

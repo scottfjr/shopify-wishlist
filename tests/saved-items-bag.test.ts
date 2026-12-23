@@ -168,13 +168,14 @@ function cartHtml(options: {
   containers: string;
   lineSelector?: string;
   keySelector?: string;
+  limit?: unknown;
 }) {
   const state = {
     marketKey: "640264ab53e5",
     signedIn: options.signedIn,
     items: [],
     count: 0,
-    limit: 250,
+    limit: options.limit ?? 250,
     savingAvailable: true,
     resolutionFailed: false,
     proxyPath: "/apps/saved-items",
@@ -1677,6 +1678,54 @@ describe("bag moves", () => {
     expect(
       fetches.findIndex((call) => call.url.includes("cart/change.js")),
     ).toBeGreaterThan(-1);
+  });
+
+  it("refuses a guest cart move when the limit is damaged and leaves the cart line", async () => {
+    const window = loadCart(
+      cartHtml({
+        signedIn: false,
+        limit: "1",
+        lines: [
+          {
+            key: "111:aaa",
+            variantId: 111,
+            productId: 11,
+            price: { amount: 20, currency: "GBP" },
+          },
+        ],
+        containers: mainLine,
+      }),
+    );
+    window.localStorage.setItem(
+      "saved_items_640264ab53e5",
+      JSON.stringify([
+        {
+          p: "99",
+          v: null,
+          t: "2026-12-21T10:00:00.000Z",
+          i: null,
+          s: "storefront",
+          w: "pdp",
+          pr: null,
+        },
+      ]),
+    );
+    mockFetch(window, (call) => {
+      if (call.url.includes("cart.js") && !call.url.includes("change.js")) {
+        return {
+          items: [{ key: "111:aaa", variant_id: 111, product_id: 11, final_price: 2000 }],
+        };
+      }
+      throw new Error("cart should not change");
+    });
+    click(window, "[data-saved-items-cart-move]");
+    await vi.waitFor(() =>
+      expect(
+        window.document.querySelector("[data-saved-items-cart-status]")?.textContent,
+      ).toBeTruthy(),
+    );
+    expect(storedGuest(window).map((item) => item.p)).toEqual(["99"]);
+    expect(fetches.some((call) => call.url.includes("cart/change.js"))).toBe(false);
   });
 
   it("AC-9 leaves the bag line in place when the save fails", async () => {

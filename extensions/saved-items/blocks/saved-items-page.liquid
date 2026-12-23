@@ -1,9 +1,38 @@
 {%- liquid
   assign market_key = localization.market.metafields["$app"].saved_items_key.value
   assign settings_value = shop.metafields["$app"].settings.value
+  assign settings_json = settings_value | json
   assign unavailable_items = "show"
-  if settings_value.unavailableItems == "hide"
-    assign unavailable_items = "hide"
+  if settings_json contains '"unavailableItems":'
+    if settings_value.unavailableItems == "hide"
+      assign unavailable_items = "hide"
+    else
+      assign unavailable_items = "show"
+    endif
+  endif
+  assign markets_json = settings_value.markets | json
+  assign market_token = '"' | append: market_key | append: '":'
+  assign market_entry = settings_value.markets[market_key]
+  assign market_json = market_entry | json
+  assign market_prefix = market_json | slice: 0, 1
+  if market_key != blank and markets_json contains market_token and market_prefix != "{"
+    assign unavailable_items = "show"
+  elsif market_json contains '"unavailableItems":'
+    if market_entry.unavailableItems == "hide"
+      assign unavailable_items = "hide"
+    else
+      assign unavailable_items = "show"
+    endif
+  endif
+  assign market_enabled = true
+  if market_key != blank and markets_json contains market_token
+    if market_prefix != "{"
+      assign market_enabled = false
+    elsif market_json contains '"enabled":'
+      unless market_entry.enabled == true
+        assign market_enabled = false
+      endunless
+    endif
   endif
   assign empty_link = block.settings.empty_link
   if empty_link == blank
@@ -53,6 +82,8 @@
   <h1 class="saved-items-page__heading">{{ heading }}</h1>
   {%- if market_key == blank -%}
     <p class="saved-items-page__status">{{ "save_item_unavailable" | t }}</p>
+  {%- elsif market_enabled == false -%}
+    <p class="saved-items-page__status" data-saved-items-market-off>{{ "saved_page_market_off" | t }}</p>
   {%- else -%}
     <p class="saved-items-page__status" data-saved-items-page-status hidden></p>
     <div data-saved-items-page-list></div>

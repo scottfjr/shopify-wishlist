@@ -6,10 +6,9 @@ add the documented tile markers or set the tile markers in app
 settings.
 
 Markers live in the shop settings document, not in the theme editor.
-When you switch themes, update those markers in app settings. Brief #8
-will add the admin screens; until then the values are edited the same
-way as the other settings in that document. Appearance and labels stay
-in the theme editor.
+When you switch themes, update those markers on the app Settings
+screen. Appearance and labels stay in the theme editor. Cart section
+IDs and cart line association stay in the theme editor.
 
 ## Enable the embed and place the blocks
 

@@ -671,6 +671,7 @@ describe("dev-only seed route", () => {
       "42",
       "acb9f40e6001",
       expect.objectContaining({ p: "111", v: "222", pr: null }),
+      expect.anything(),
     );
   });
 });

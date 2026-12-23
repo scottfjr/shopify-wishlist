@@ -145,7 +145,7 @@
     } catch (error) {
       return;
     }
-    var count = String(currentCount(state, storage));
+    var count = !state || state.savingAvailable === false ? "" : String(currentCount(state, storage));
     for (var i = 0; i < nodes.length; i += 1) {
       nodes[i].textContent = count;
     }
@@ -153,6 +153,14 @@
 
   function renderAll(state, storage) {
     var blocks = document.querySelectorAll("[data-saved-items-block]");
+    if (state && state.savingAvailable === false) {
+      for (var h = 0; h < blocks.length; h += 1) {
+        var toggle = blocks[h].querySelector("[data-saved-items-toggle]");
+        if (toggle && toggle.parentNode) toggle.parentNode.removeChild(toggle);
+      }
+      writeCount(state, storage);
+      return;
+    }
     for (var i = 0; i < blocks.length; i += 1) {
       renderBlock(blocks[i], state, storage);
     }

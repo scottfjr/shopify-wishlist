@@ -13,9 +13,13 @@ const SavedItems = require("../extensions/saved-items/assets/saved-items.js") as
       w?: string;
       pr?: { amount: string; currency: string } | null;
     },
-    limit: number,
+    limit: unknown,
     storage: StorageLike,
-  ) => { list: Array<Record<string, unknown>>; removed: Record<string, unknown> | null };
+  ) => {
+    list: Array<Record<string, unknown>>;
+    removed: Record<string, unknown> | null;
+    refused?: boolean;
+  };
   removeGuestItem: (
     marketKey: string,
     productId: string,
@@ -213,6 +217,30 @@ describe("AC-3 and AC-5 variant identity", () => {
         "22",
       ),
     ).toBe(false);
+  });
+});
+
+describe("damaged guest limit", () => {
+  it("refuses a guest save and leaves the stored list unchanged", () => {
+    const storage = memoryStorage();
+    SavedItems.addGuestItem(
+      "m1",
+      { p: "1", v: null, t: "2026-12-21T10:00:00.000Z" },
+      250,
+      storage,
+    );
+    const before = storage.data["saved_items_m1"];
+    const refused = SavedItems.addGuestItem(
+      "m1",
+      { p: "2", v: null, t: "2026-12-21T11:00:00.000Z" },
+      "1",
+      storage,
+    );
+    expect(refused.refused).toBe(true);
+    expect(storage.data["saved_items_m1"]).toBe(before);
+    expect(SavedItems.readGuestList("m1", storage).map((item) => item.p)).toEqual([
+      "1",
+    ]);
   });
 });
 

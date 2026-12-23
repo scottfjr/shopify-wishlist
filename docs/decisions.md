@@ -932,3 +932,156 @@ removal updates that same shared list, takes remaining metadata from
 the response, and sets the header count from it. Copying a live item
 into held does not give an expired confirmation a new timestamp.
 
+## D-041 — Settings document shape for Brief #8
+
+Date: 23 Dec 2026
+Status: decided (Muse, orchestrator)
+
+The shop settings document stays one JSON object with flat globals,
+plus one `markets` object keyed by the app-owned market key. Globals
+are `savedItemsLimit`, `unavailableItems`, `retentionDays` (default
+365) and `expiryEnabled` (default true). A market entry carries only
+the fields it overrides: `enabled`, `unavailableItems`, `retentionDays`,
+`expiryEnabled`. A missing field inherits the global value. Clearing an
+override removes the field, and the market object once it is empty.
+Types are strict. A present value of the wrong type is damage, never
+coerced. Unknown keys, including Brief #7 marker configuration, are
+preserved on write.
+
+## D-042 — Scheduler expiry route contract
+
+Date: 23 Dec 2026
+Status: decided (Muse, orchestrator)
+
+`POST /scheduler/expiry` authenticates with
+`Authorization: Bearer <SAVED_ITEMS_SCHEDULER_SECRET>`. The secret is
+dedicated to this route. Comparison is constant time. If the variable
+is unset or empty, every call is refused. The JSON body names one shop.
+The route loads that shop's offline session and never defaults to every
+installed shop. Responses: 401 missing/wrong/unconfigured credential,
+400 missing shop, 404 unknown shop, 409 run already in progress, 200
+with the counts-only report.
+
+## D-043 — Bulk customer reads declare read_customers
+
+Date: 23 Dec 2026
+Status: decided (Muse, orchestrator); supplements D-006
+
+Point reads of a known customer's metafields remain covered by
+`write_customers`, as D-006 recorded. Bulk reads of customers require
+`read_customers`, declared from Brief #8. `write_customers` stays for
+the run's write-backs. Dev Dashboard apps must also enable bulk
+queries: Settings → Access requests → Bulk queries → Enable bulk
+queries. That dashboard enablement is an owner action.
+
+## D-044 — Market-off refuses every stored-list write
+
+Date: 23 Dec 2026
+Status: decided (Muse, orchestrator)
+
+While a market is off, every operation that would write the stored
+list is refused, including size changes and cart Move to saved items.
+The cart block renders no Move to saved items control. Guest device
+lists stay untouched. Move to bag writes nothing to the stored list
+and needs no refusal; the saved page shows the neutral not-available
+message, so that control has no surface.
+
+## D-045 — Cart configuration stays in the theme editor
+
+Date: 23 Dec 2026
+Status: decided (Muse, orchestrator)
+
+Bag section identifiers and cart line association stay in the cart
+block and saved-items page theme-editor settings, where Brief #5 put
+them. Brief #8 admin screens edit the shop settings document only.
+
+## D-046 — Compare-and-swap version is the settings metafield digest
+
+Date: 23 Dec 2026
+Status: implemented for Brief #8
+
+The settings form carries the shop settings metafield `compareDigest`
+as its version. A mismatch is refused with "settings changed since you
+opened this page". Staff identity is the authenticated admin session
+token `sub`. The change log uses the existing `$app:settings_change`
+definition; structured old/new values live in `details`. The expiry
+single-run lock is in process, keyed by shop. A durable lock waits on
+the hosting decision (OQ-1).
+
+## D-047 — Expiry confirmation, presence logging, and per-list retries
+
+Date: 23 Dec 2026
+Status: implemented for Brief #8 fix round 2
+
+An admin expiry confirmation carries a single-use preview ID. The run
+takes one cost-aware settings snapshot under the shop lock, checks that
+preview's shop, actor and digest against that snapshot, and plans from
+the same snapshot. A mismatch is refused before bulk work. Change-log
+details record `oldPresent` and `newPresent` so removing a stored null
+override is distinct from an absent field. A batch `STALE_OBJECT` is
+charged only to the `elementIndex` values the mutation names. A present
+non-object market entry is damage in the resolver and in Liquid.
+
+## D-048 — Selector validation uses jsdom querySelector
+
+Date: 23 Dec 2026
+Status: implemented for Brief #8 fix round 3
+
+Save-time selector checks call `querySelector` in jsdom, the maintained
+Selectors engine already used to match browser behaviour. A hand-written
+parser and `css-selector-parser` both disagreed with Chromium on nested
+`:has` and other review cases. jsdom is a production dependency because
+the admin save path and the stored-settings damage check run on the
+server. `@types/jsdom` is a development dependency for TypeScript. The
+parity test compares the server verdict with Chromium, and the save
+path uses the same verdict.
+
+A batch `STALE_OBJECT` whose `elementIndex` is missing is unattributable:
+the lists are retried individually and unnamed peers are charged nothing.
+Named indexes in the same response stay charged. A single-list conflict
+stays capped at three attempts. Any failure while waiting for,
+downloading or parsing a bulk read is one incomplete change-log entry
+with no counts.
+
+## D-049 — Node floor raised to jsdom 31's declared range
+
+Date: 23 Dec 2026
+Status: implemented for Brief #8 fix round 4
+
+The supported Node range is `^22.22.2 || ^24.15.0 || >=26.0.0`. jsdom
+31 is the selector engine that matches Chromium on the parity corpus,
+and it declares that range. Older engines that install on the previous
+floor disagreed with Chromium. The app is internal and
+custom-distributed, so requiring a current Node is acceptable.
+`engine-strict` stays on. CI runs a clean `npm ci` on Node 22.22.2.
+
+## D-050 — Definitions are ensured on the path that uses them
+
+Date: 23 Dec 2026
+Status: implemented for Brief #8 fix round 5
+
+A settings save writes the change log before the settings document.
+The live store had no `$app:settings_change` definition, so the first
+save failed and applied nothing. Before the change log is read or
+written, the app checks for that metaobject definition and creates it
+when it is missing. A `TAKEN` create is success. The same ensure-on-use
+check now runs for the shop settings metafield, the market saved-items
+key, and each customer list metafield, on the path that writes them.
+`$app:import_batch` is declared in TOML and unused by current code, so
+it has no runtime path to ensure. The declared scopes already include
+`write_metaobject_definitions`; creating the definition needs no extra
+owner step.
+
+## D-051 — Expiry definition checks use the run's cost handling
+
+Date: 23 Dec 2026
+Status: implemented for Brief #8 fix round 6
+
+The expiry run already waits when a response leaves the bucket under
+the 25% reserve. The definition lookups and creates added in fix round
+5 used plain Admin requests, so a low bucket on those responses did
+not delay the next call. Those checks, and the change-log write that
+follows them, now go through the same cost-aware handling as the rest
+of the run, including the incomplete-report path. Shopper writes keep
+the plain request helper.
+
