@@ -535,18 +535,22 @@ export async function removeItem(
   });
 }
 
-// Size change keeps the saved instant, source, and price-when-saved so the
-// entry stays in the same newest-first position (Brief #4 AC-5).
+// Size change keeps the saved instant so the entry stays in the same
+// newest-first position (Brief #4 AC-5). The price when saved is the new
+// variant's price, or null when that price cannot be determined.
 export async function changeVariant(
   admin: AdminGraphqlClient,
   customerId: string,
   marketKey: string,
   productId: string,
   variantId: string | null,
+  priceWhenSaved: SavedItemPrice | null = null,
 ): Promise<SavedItem[]> {
   const result = await mutateList(admin, customerId, marketKey, (items) => ({
     items: items.map((entry) =>
-      entry.p === productId ? { ...entry, v: variantId } : entry,
+      entry.p === productId
+        ? { ...entry, v: variantId, pr: priceWhenSaved }
+        : entry,
     ),
     removed: null,
   }));

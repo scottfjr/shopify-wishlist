@@ -9,11 +9,7 @@
   function readJson(selector) {
     var node = document.querySelector(selector);
     if (!node || !node.textContent) return null;
-    try {
-      return JSON.parse(node.textContent);
-    } catch (error) {
-      return null;
-    }
+    try { return JSON.parse(node.textContent); } catch (error) { return null; }
   }
 
   function sortItems(items) {
@@ -75,16 +71,9 @@
     if (!state || !page) return;
     var storage = root.localStorage;
     if (state.signedIn) {
-      pageState.items = sortItems(
-        (state.items || []).map(function (item) {
-          return {
-            p: String(item.p),
-            v: api.variantKey(item.v),
-            t: item.t,
-            pr: api.parsePrice(item.pr),
-          };
-        }),
-      );
+      pageState.items = sortItems((state.items || []).map(function (item) {
+        return { p: String(item.p), v: api.variantKey(item.v), t: item.t, pr: api.parsePrice(item.pr) };
+      }));
     }
     render(page, state, storage);
 
@@ -122,8 +111,10 @@
       function done() {
         delete pageState.pending[productId];
       }
+      var detail=pageState.details[productId],chosen=detail&&detail.product&&catalog.findVariant(detail.product,variantId);
+      var price=chosen&&chosen.price?{amount:String(chosen.price.amount),currency:chosen.price.currencyCode}:null;
       if (!state.signedIn) {
-        api.changeGuestVariant(state.marketKey, productId, variantId, storage);
+        api.changeGuestVariant(state.marketKey, productId, variantId, storage, price);
         render(page, state, storage);
         done();
         return;
@@ -133,11 +124,12 @@
         productId: String(productId),
         variantId: variantId,
         surface: "saved-page",
+        priceWhenSaved: price,
       })
         .then(function () {
           pageState.items = pageState.items.map(function (item) {
             return item.p === String(productId)
-              ? { p: item.p, v: String(variantId), t: item.t, pr: item.pr }
+              ? { p: item.p, v: String(variantId), t: item.t, pr: price }
               : item;
           });
           render(page, state, storage);
@@ -150,10 +142,7 @@
     });
 
     page.addEventListener("click", function (event) {
-      var retry =
-        event.target && event.target.closest
-          ? event.target.closest("[data-saved-items-page-retry]")
-          : null;
+      var retry = event.target && event.target.closest ? event.target.closest("[data-saved-items-page-retry]") : null;
       if (retry) {
         var retryId = retry.getAttribute("data-product-id");
         var retryItem = null;
@@ -167,10 +156,7 @@
         loadDetails([{ p: retryItem.p, v: retryItem.v }]);
         return;
       }
-      var button =
-        event.target && event.target.closest
-          ? event.target.closest("[data-saved-items-page-remove]")
-          : null;
+      var button = event.target && event.target.closest ? event.target.closest("[data-saved-items-page-remove]") : null;
       if (!button) return;
       var productId = button.getAttribute("data-product-id");
       if (pageState.pending[productId]) return;
@@ -244,9 +230,7 @@
   }
 
   function heldItem(productId) {
-    for (var i = 0; i < pageState.items.length; i += 1) {
-      if (pageState.items[i].p === String(productId)) return pageState.items[i];
-    }
+    for (var i = 0; i < pageState.items.length; i += 1) if (pageState.items[i].p === String(productId)) return pageState.items[i];
     return null;
   }
 
@@ -254,43 +238,23 @@
     var page = document.querySelector("[data-saved-items-page]");
     var state = embedState();
     if (!page || !state) return;
-    var source = state.signedIn
-      ? items || []
-      : api.readGuestList(state.marketKey, root.localStorage);
-    pageState.items = sortItems(
-      source.map(function (item) {
-        var held = heldItem(item.p);
-        return {
-          p: String(item.p),
-          v: "v" in item ? api.variantKey(item.v) : held ? held.v : null,
-          t: "t" in item ? item.t : (held && held.t) || new Date().toISOString(),
-          pr: "pr" in item ? api.parsePrice(item.pr) : held ? held.pr : null,
-        };
-      }),
-    );
+    var source = state.signedIn ? items || [] : api.readGuestList(state.marketKey, root.localStorage);
+    pageState.items = sortItems(source.map(function (item) {
+      var held = heldItem(item.p);
+      return {
+        p: String(item.p),
+        v: "v" in item ? api.variantKey(item.v) : held ? held.v : null,
+        t: "t" in item ? item.t : (held && held.t) || new Date().toISOString(),
+        pr: "pr" in item ? api.parsePrice(item.pr) : held ? held.pr : null,
+      };
+    }));
     render(page, state, root.localStorage);
-    if (pageState.loadDetails) {
-      pageState.loadDetails(
-        pageState.items.map(function (item) {
-          return { p: item.p, v: item.v };
-        }),
-      );
-    }
+    if (pageState.loadDetails) pageState.loadDetails(pageState.items.map(function (item) { return { p: item.p, v: item.v }; }));
   }
 
-  root.SavedItemsPage = {
-    bind: bind,
-    start: start,
-    state: pageState,
-    refresh: refresh,
-    applyMergedItems: applyConfirmedList,
-    applyConfirmedList: applyConfirmedList
-  };
+  root.SavedItemsPage = { bind: bind, start: start, state: pageState, refresh: refresh, applyMergedItems: applyConfirmedList, applyConfirmedList: applyConfirmedList };
 
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", start);
-  } else {
-    start();
-  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);
+  else start();
   root.addEventListener("pageshow", refresh);
 })(typeof window !== "undefined" ? window : global)

@@ -352,6 +352,9 @@ describe("saved items page", () => {
     expect(window.localStorage.getItem("saved_items_640264ab53e5")).toContain(
       "2026-12-22T10:00:00.000Z",
     );
+    expect(window.localStorage.getItem("saved_items_640264ab53e5")).toContain(
+      '"amount":"20.0"',
+    );
     (
       window.document.querySelector(
         "[data-saved-items-page-remove]",
@@ -359,6 +362,42 @@ describe("saved items page", () => {
     ).click();
     expect(window.localStorage.getItem("saved_items_640264ab53e5")).toBe("[]");
     expect(fetches.every((call) => !call.url.includes("/apps/"))).toBe(true);
+  });
+
+  it("stores a null price when the chosen size has no price", async () => {
+    const window = loadPage(pageHtml({ signedIn: false, items: [] }));
+    window.localStorage.setItem(
+      "saved_items_640264ab53e5",
+      JSON.stringify([
+        {
+          p: "11",
+          v: "111",
+          t: "2026-12-22T10:00:00.000Z",
+          pr: { amount: "20.0", currency: "GBP" },
+        },
+      ]),
+    );
+    const product = productFixture({ id: "11", title: "Coat" });
+    product.variants.nodes[1]!.price = null as unknown as {
+      amount: string;
+      currencyCode: string;
+    };
+    mockFetch(window, () => ({ data: { nodes: [product] } }));
+    startPage(window);
+    await vi.waitFor(() =>
+      expect(window.document.querySelector("[data-saved-items-size]")).toBeTruthy(),
+    );
+    const select = window.document.querySelector(
+      "[data-saved-items-size]",
+    ) as unknown as { value: string; dispatchEvent: (event: unknown) => void };
+    select.value = "112";
+    select.dispatchEvent(new window.Event("change", { bubbles: true }));
+    expect(window.localStorage.getItem("saved_items_640264ab53e5")).toContain(
+      '"pr":null',
+    );
+    expect(window.localStorage.getItem("saved_items_640264ab53e5")).toContain(
+      "2026-12-22T10:00:00.000Z",
+    );
   });
 
   it("AC-12 shows the saved size stock and marks unavailable sizes", async () => {
@@ -500,6 +539,11 @@ describe("saved items page", () => {
     await vi.waitFor(() =>
       expect(fetches.some((call) => call.url.includes("/size"))).toBe(true),
     );
+    const sizeCall = fetches.find((call) => call.url.includes("/size"));
+    expect(JSON.parse(sizeCall!.body)).toMatchObject({
+      variantId: "111",
+      priceWhenSaved: { amount: "20.0", currency: "GBP" },
+    });
   });
 
   it("treats a failed catalogue slot and variant lookup as errors", async () => {

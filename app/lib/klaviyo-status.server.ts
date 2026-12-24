@@ -1,4 +1,8 @@
 import { adminJson, type AdminGraphqlClient } from "./admin";
+import {
+  klaviyoEventsConfigured,
+  klaviyoListId,
+} from "./klaviyo-config.server";
 
 const READ_FAULT = `#graphql
   query KlaviyoConfigurationFault {
@@ -37,6 +41,7 @@ const READ_BACKOFF = `#graphql
     shop {
       metafield(namespace: "$app", key: "klaviyo_queue_backoff_until") {
         value
+        compareDigest
       }
     }
   }
@@ -45,7 +50,7 @@ const READ_BACKOFF = `#graphql
 const SET_BACKOFF = `#graphql
   mutation SetKlaviyoQueueBackoff($metafields: [MetafieldsSetInput!]!) {
     metafieldsSet(metafields: $metafields) {
-      userErrors { message }
+      userErrors { message code }
     }
   }
 `;
@@ -77,14 +82,25 @@ export async function writeConfigurationFault(
   });
 }
 
+async function readBackoffRecord(
+  admin: AdminGraphqlClient,
+): Promise<{ untilMs: number; digest: string | null }> {
+  const data = await adminJson<{
+    shop: {
+      metafield: { value: string; compareDigest: string } | null;
+    } | null;
+  }>(admin, READ_BACKOFF);
+  const parsed = Date.parse(data.shop?.metafield?.value ?? "");
+  return {
+    untilMs: Number.isNaN(parsed) ? 0 : parsed,
+    digest: data.shop?.metafield?.compareDigest ?? null,
+  };
+}
+
 export async function readQueueBackoffUntil(
   admin: AdminGraphqlClient,
 ): Promise<number> {
-  const data = await adminJson<{
-    shop: { metafield: { value: string } | null } | null;
-  }>(admin, READ_BACKOFF);
-  const parsed = Date.parse(data.shop?.metafield?.value ?? "");
-  return Number.isNaN(parsed) ? 0 : parsed;
+  return (await readBackoffRecord(admin)).untilMs;
 }
 
 export async function writeQueueBackoffUntil(
@@ -92,17 +108,52 @@ export async function writeQueueBackoffUntil(
   untilMs: number,
 ): Promise<void> {
   const shop = await adminJson<{ shop: { id: string } }>(admin, SHOP_ID);
-  await adminJson(admin, SET_BACKOFF, {
-    metafields: [
-      {
-        ownerId: shop.shop.id,
-        namespace: "$app",
-        key: "klaviyo_queue_backoff_until",
-        type: "date_time",
-        value: new Date(untilMs).toISOString(),
-      },
-    ],
-  });
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const current = await readBackoffRecord(admin);
+    if (untilMs <= current.untilMs) return;
+    const result = await adminJson<{
+      metafieldsSet: { userErrors: Array<{ code?: string | null; message: string }> };
+    }>(admin, SET_BACKOFF, {
+      metafields: [
+        {
+          ownerId: shop.shop.id,
+          namespace: "$app",
+          key: "klaviyo_queue_backoff_until",
+          type: "date_time",
+          value: new Date(untilMs).toISOString(),
+          compareDigest: current.digest,
+        },
+      ],
+    });
+    if (!result.metafieldsSet.userErrors.length) return;
+    if (
+      result.metafieldsSet.userErrors.some((error) => error.code === "STALE_OBJECT")
+    ) {
+      continue;
+    }
+    throw new Error(
+      result.metafieldsSet.userErrors.map((error) => error.message).join("; "),
+    );
+  }
+  throw new Error("queue backoff write failed");
+}
+
+export async function klaviyoScreenState(
+  admin: AdminGraphqlClient,
+): Promise<
+  | "not configured"
+  | "configuration fault"
+  | "configuration fault; back-in-stock not configured"
+  | "configured"
+> {
+  if (!klaviyoEventsConfigured()) return "not configured";
+  const fault = await readConfigurationFault(admin);
+  if (fault && !klaviyoListId()) {
+    return "configuration fault; back-in-stock not configured";
+  }
+  if (fault) return "configuration fault";
+  if (!klaviyoListId()) return "not configured";
+  return "configured";
 }
 
 export async function clearConfigurationFault(

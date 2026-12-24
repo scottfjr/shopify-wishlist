@@ -214,6 +214,11 @@ name = "Enqueued at"
 type = "date_time"
 required = true
 
+[metaobjects.app.klaviyo_outbox.fields.queue_seq]
+name = "Queue sequence"
+type = "single_line_text_field"
+required = true
+
 [metaobjects.app.klaviyo_outbox.fields.language_source]
 name = "Language source"
 type = "single_line_text_field"

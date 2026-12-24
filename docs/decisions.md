@@ -378,13 +378,14 @@ values, including regional codes such as `PT_BR`.
 ## D-016 — Size change keeps saved date and price-when-saved
 
 Date: 22 Dec 2026
-Status: implemented
+Status: superseded for price by D-084
 
 Changing size on the saved items page updates only `v`. The entry keeps
-`t`, `pr`, and its newest-first position. Signed-in shoppers write
+`t` and its newest-first position. Signed-in shoppers write
 through `/apps/saved-items/size` and `changeVariant`; guests update
 `localStorage` once. Re-saving from the product page still goes through
-`addItem` and refreshes `t`, as in Brief #3.
+`addItem` and refreshes `t`, as in Brief #3. D-084 replaces the rule
+that a size change kept `pr`.
 
 ## D-017 — Unavailable-item setting lives on the shop settings document
 
@@ -1546,4 +1547,25 @@ The back-in-stock request already places
 `$shopify:::$default:::<variantId>` on the `catalog-variant`
 relationship. The list subscription does not send
 `historical_import: true`.
+
+## D-083 — Per-customer outbox order is a durable sequence
+
+Date: 24 Dec 2026
+Status: decided for Brief #10 round 2
+
+Each enqueue assigns the next integer on a per-customer shop metafield
+under compare-and-swap. Drain order uses that sequence, so two rows
+cannot tie. A retry keeps the original sequence. Immediately before a
+Klaviyo request the drain rechecks the shared backoff and refreshes
+the claim. A lost or expired claim does not send. A successor is
+touched only after the current row's state write is confirmed.
+
+## D-084 — Size change refreshes the price when saved
+
+Date: 24 Dec 2026
+Status: decided (orchestrator ruling, Brief #10 round 2)
+
+A size change keeps the saved date and sets `pr` to the new variant's
+price. If that price cannot be determined, `pr` is null. The previous
+variant's price is not kept. A re-save still replaces the whole item.
 

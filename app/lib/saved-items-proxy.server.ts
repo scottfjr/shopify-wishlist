@@ -555,6 +555,7 @@ export async function handleSizeRequest(
       input.marketKey,
       input.productId,
       input.variantId,
+      parsePriceWhenSaved(body.priceWhenSaved ?? body.pr),
     );
     const changed = list.find((entry) => String(entry.p) === input.productId);
     if (changed) {

@@ -76,12 +76,14 @@ made by moving an item from the bag carries surface `bag`.
 Moved Saved Item To Bag does not remove the saved entry (FR-BAG-02).
 The item stays saved.
 
-A size change keeps the stored saved date (`t`) and price when saved
-(`pr`). The Saved Item event therefore carries the original `saved_at`
-and price properties, with the new variant. A re-save of a product
-already in the list replaces the stored item, including `t` and `pr`,
-with the new save. The event then carries that new saved date and
-price.
+A size change keeps the stored saved date (`t`) and sets the price when
+saved (`pr`) to the new variant's price at the time of the change. If
+that price cannot be determined, `pr` is stored as null. The old
+variant's price is never carried over. The Saved Item event therefore
+carries the original `saved_at` and the refreshed price properties, with
+the new variant. A re-save of a product already in the list replaces
+the stored item, including `t` and `pr`, with the new save. The event
+then carries that new saved date and price.
 
 A change to metric names or fields increments `contract_version` and is
 agreed with the CRM team before release (FR-KLV-09).
