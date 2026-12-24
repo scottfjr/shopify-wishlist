@@ -13,10 +13,11 @@ import {
 } from "./klaviyo-language.server";
 import {
   MAX_DELIVERY_ATTEMPTS,
+  abandonStaleReservations,
   canonicalCustomerId,
   deleteSentOutboxEntry,
   listOutboxEntries,
-  readOpenQueueSeqs,
+  readQueueReservations,
   updateOutboxState,
   type OutboxEntry,
   type OutboxState,
@@ -24,6 +25,8 @@ import {
 import {
   clearConfigurationFault,
   readQueueBackoffUntil,
+  rememberQueueBackoff,
+  resetProcessQueueBackoffForTests,
   writeConfigurationFault,
   writeQueueBackoffUntil,
 } from "./klaviyo-status.server";
@@ -83,13 +86,13 @@ function earlierPending(entries: OutboxEntry[], entry: OutboxEntry): boolean {
   );
 }
 
-async function unpublishedPredecessor(
-  admin: AdminGraphqlClient,
+function unpublishedPredecessor(
   entries: OutboxEntry[],
   entry: OutboxEntry,
-): Promise<boolean> {
+  openByCustomer: Map<string, number[]>,
+): boolean {
   if (!entry.customerId) return false;
-  const open = await readOpenQueueSeqs(admin, entry.customerId);
+  const open = openByCustomer.get(canonicalCustomerId(entry.customerId)) ?? [];
   const published = new Set(
     entries
       .filter((other) => customerKey(other) === customerKey(entry))
@@ -101,6 +104,74 @@ async function unpublishedPredecessor(
 function heldTooLong(entry: OutboxEntry, nowMs: number): boolean {
   const enqueued = Date.parse(entry.enqueuedAt);
   return !Number.isNaN(enqueued) && nowMs - enqueued > HOLD_MS;
+}
+
+function customerIds(entries: OutboxEntry[]): string[] {
+  return [
+    ...new Set(
+      entries
+        .map((entry) => entry.customerId)
+        .filter((id): id is string => Boolean(id)),
+    ),
+  ];
+}
+
+async function reservationTokens(
+  admin: AdminGraphqlClient,
+  ids: string[],
+): Promise<Map<string, string>> {
+  const tokens = new Map<string, string>();
+  for (const id of ids) {
+    tokens.set(id, (await readQueueReservations(admin, id)).token);
+  }
+  return tokens;
+}
+
+async function listConsistentOutbox(admin: AdminGraphqlClient): Promise<{
+  entries: OutboxEntry[];
+  unstable: Set<string>;
+  openByCustomer: Map<string, number[]>;
+}> {
+  let entries = await listOutboxEntries(admin);
+  const unstable = new Set<string>();
+  let openByCustomer = new Map<string, number[]>();
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const ids = customerIds(entries);
+    const before = await reservationTokens(admin, ids);
+    entries = await listOutboxEntries(admin);
+    const afterIds = customerIds(entries);
+    const after = new Map<string, string>();
+    openByCustomer = new Map();
+    for (const id of afterIds) {
+      const reserved = await readQueueReservations(admin, id);
+      after.set(id, reserved.token);
+      openByCustomer.set(
+        id,
+        reserved.open.map((item) => item.seq),
+      );
+    }
+    unstable.clear();
+    for (const id of afterIds) {
+      if ((before.get(id) ?? "") !== (after.get(id) ?? "")) unstable.add(id);
+    }
+    if (!unstable.size) return { entries, unstable, openByCustomer };
+  }
+  return { entries, unstable, openByCustomer };
+}
+
+async function recoverAbandonedReservations(
+  admin: AdminGraphqlClient,
+  entries: OutboxEntry[],
+): Promise<void> {
+  const nowMs = Date.now();
+  for (const id of customerIds(entries)) {
+    const published = new Set(
+      entries
+        .filter((entry) => entry.customerId === id)
+        .map((entry) => entry.queueSeq),
+    );
+    await abandonStaleReservations(admin, id, published, nowMs);
+  }
 }
 
 function replaceEntry(entries: OutboxEntry[], next: OutboxEntry): void {
@@ -236,8 +307,8 @@ async function sweepSent(
   admin: AdminGraphqlClient,
   entries: OutboxEntry[],
   retentionDays: number,
-  nowMs: number,
 ): Promise<void> {
+  const nowMs = Date.now();
   for (const entry of entries) {
     if (entry.state.status !== "sent" || !entry.state.sentAt) continue;
     const sent = Date.parse(entry.state.sentAt);
@@ -253,7 +324,6 @@ async function settleFailure(
   entries: OutboxEntry[],
   entry: OutboxEntry,
   error: string,
-  nowMs: number,
 ): Promise<void> {
   const attempts = entry.state.attempts + 1;
   const written = await persistState(admin, entries, entry, {
@@ -261,7 +331,7 @@ async function settleFailure(
     attempts,
     lastError: error,
     status: attempts >= MAX_DELIVERY_ATTEMPTS ? "dead" : "pending",
-    nextAttemptAt: new Date(nowMs + backoffMs(attempts)).toISOString(),
+    nextAttemptAt: new Date(Date.now() + backoffMs(attempts)).toISOString(),
   });
   if (!written) throw new Error("outbox state write was not confirmed");
 }
@@ -274,6 +344,7 @@ async function settleRateLimit(
 ): Promise<"rate_limited" | "blocked"> {
   const wait = result.retryAfterMs ?? DEFAULT_RATE_LIMIT_MS;
   const until = Date.now() + wait;
+  rememberQueueBackoff(until);
   try {
     await writeQueueBackoffUntil(admin, until);
   } catch (error) {
@@ -299,7 +370,6 @@ async function settleRow(
   admin: AdminGraphqlClient,
   entries: OutboxEntry[],
   entry: OutboxEntry,
-  nowMs: number,
 ): Promise<"continue" | "rate_limited" | "blocked"> {
   try {
     if (!entry.customerId) {
@@ -318,7 +388,7 @@ async function settleRow(
       return "blocked";
     }
     if (!contact.ok) {
-      await settleFailure(admin, entries, entry, contact.error, nowMs);
+      await settleFailure(admin, entries, entry, contact.error);
       return "continue";
     }
     await clearConfigurationFault(admin).catch(() => undefined);
@@ -332,7 +402,7 @@ async function settleRow(
     }
 
     const historical =
-      entry.payload.historical === true || heldTooLong(entry, nowMs);
+      entry.payload.historical === true || heldTooLong(entry, Date.now());
     const result =
       entry.messageType === "profile_summary"
         ? await deliverSummary(admin, entry, contact.email)
@@ -349,7 +419,7 @@ async function settleRow(
         ...entry.state,
         status: "sent",
         lastError: null,
-        sentAt: new Date(nowMs).toISOString(),
+        sentAt: new Date().toISOString(),
         nextAttemptAt: null,
       });
       return written ? "continue" : "blocked";
@@ -360,20 +430,17 @@ async function settleRow(
     }
 
     logError("klaviyo_delivery_failed", { error: result.error });
-    await settleFailure(admin, entries, entry, result.error, nowMs);
+    await settleFailure(admin, entries, entry, result.error);
     return "continue";
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     logError("klaviyo_delivery_failed", { error: message });
-    await settleFailure(admin, entries, entry, message, Date.now());
+    await settleFailure(admin, entries, entry, message);
     return "continue";
   }
 }
 
-async function drainPass(
-  admin: AdminGraphqlClient,
-  nowMs: number,
-): Promise<PassResult> {
+async function drainPass(admin: AdminGraphqlClient): Promise<PassResult> {
   if (Date.now() < (await readQueueBackoffUntil(admin))) return "halt";
   const stored = await readStoredSettings(admin);
   const parsed = stored.parsed.absent
@@ -384,13 +451,19 @@ async function drainPass(
     parseSettingsDocument(null).klaviyoOutboxRetentionDays ??
     7;
   let entries = await listOutboxEntries(admin);
-  await sweepSent(admin, entries, retention, nowMs);
-  entries = await listOutboxEntries(admin);
+  await sweepSent(admin, entries, retention);
+  let scanned = await listConsistentOutbox(admin);
+  entries = scanned.entries;
+  await recoverAbandonedReservations(admin, entries);
+  scanned = await listConsistentOutbox(admin);
+  entries = scanned.entries;
 
   const pending = entries
     .filter((entry) => entry.state.status === "pending")
     .sort((left, right) => (comesBefore(left, right) ? -1 : 1));
-  const blockedCustomers = new Set<string>();
+  const blockedCustomers = new Set(
+    [...scanned.unstable].map((id) => canonicalCustomerId(id)),
+  );
   let progressed = false;
 
   for (const candidate of pending) {
@@ -400,7 +473,7 @@ async function drainPass(
     if (blockedCustomers.has(customerKey(current))) continue;
     if (current.state.status !== "pending") continue;
     if (earlierPending(entries, current)) continue;
-    if (await unpublishedPredecessor(admin, entries, current)) {
+    if (unpublishedPredecessor(entries, current, scanned.openByCustomer)) {
       blockedCustomers.add(customerKey(current));
       continue;
     }
@@ -408,16 +481,16 @@ async function drainPass(
     if (!resolved.klaviyoEnabled || resolved.klaviyoDamaged) continue;
     if (
       current.state.nextAttemptAt &&
-      Date.parse(current.state.nextAttemptAt) > nowMs
+      Date.parse(current.state.nextAttemptAt) > Date.now()
     ) {
       continue;
     }
 
-    const outcome = await settleRow(admin, entries, current, nowMs);
+    const outcome = await settleRow(admin, entries, current);
     if (outcome === "rate_limited") return "halt";
     if (outcome === "blocked") {
       blockedCustomers.add(customerKey(current));
-      return "halt";
+      continue;
     }
     progressed = true;
   }
@@ -429,14 +502,13 @@ let drainRunning = false;
 
 export async function drainKlaviyoOutbox(
   admin: AdminGraphqlClient,
-  nowMs = Date.now(),
 ): Promise<void> {
   if (drainRunning) return;
   drainRunning = true;
   try {
     if (!readKlaviyoEventsConfig()) return;
     for (;;) {
-      const outcome = await drainPass(admin, nowMs);
+      const outcome = await drainPass(admin);
       if (outcome !== "progress") break;
     }
   } catch (error) {
@@ -461,4 +533,5 @@ export function scheduleKlaviyoDrain(admin: AdminGraphqlClient): void {
 export function cancelScheduledKlaviyoDrainForTests(): void {
   drainSchedule += 1;
   drainRunning = false;
+  resetProcessQueueBackoffForTests();
 }

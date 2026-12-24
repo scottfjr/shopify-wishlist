@@ -1611,3 +1611,21 @@ enhancement and is not built here. A queue left by a quiet period would
 otherwise wait for the next shopper event. It belongs with the hosting
 decision, alongside the expiry schedule.
 
+## D-087 — Drain scan, reservation recovery, and process backoff
+
+Date: 24 Dec 2026
+Status: decided for Brief #10 round 5
+
+The drain captures each customer's reservation record before the row
+scan and checks it again after. If the record changed, that customer is
+rescanned before any of its rows are sent. A reservation stores when it
+was made. One that is still open, has no row, and is older than two
+minutes is abandoned, which is well beyond a single bounded create. A
+429 deadline is kept in process memory as well as in the persisted
+record, so a rejected write still pauses later triggers in this
+process. Eligibility and the 24-hour cutoff use the current time.
+Backoff deadlines and sent timestamps use the completion time. A local
+state conflict blocks that customer for the pass and leaves other
+customers free to send. A queue-wide halt stays reserved for shared
+rate limiting.
+

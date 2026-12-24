@@ -97,16 +97,31 @@ async function readBackoffRecord(
   };
 }
 
+let processBackoffUntil = 0;
+
+export function rememberQueueBackoff(untilMs: number): void {
+  if (untilMs > processBackoffUntil) processBackoffUntil = untilMs;
+}
+
+export function processQueueBackoffUntil(): number {
+  return processBackoffUntil;
+}
+
+export function resetProcessQueueBackoffForTests(): void {
+  processBackoffUntil = 0;
+}
+
 export async function readQueueBackoffUntil(
   admin: AdminGraphqlClient,
 ): Promise<number> {
-  return (await readBackoffRecord(admin)).untilMs;
+  return Math.max((await readBackoffRecord(admin)).untilMs, processBackoffUntil);
 }
 
 export async function writeQueueBackoffUntil(
   admin: AdminGraphqlClient,
   untilMs: number,
 ): Promise<void> {
+  rememberQueueBackoff(untilMs);
   const shop = await adminJson<{ shop: { id: string } }>(admin, SHOP_ID);
   for (let attempt = 0; attempt < 5; attempt += 1) {
     const current = await readBackoffRecord(admin);

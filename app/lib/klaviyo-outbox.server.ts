@@ -127,7 +127,42 @@ function sequenceKey(customerId: string): string {
   return `klaviyo_qseq_${canonicalCustomerId(customerId)}`.slice(0, 64);
 }
 
-type QueueRecord = { seq: number; open: number[] };
+export type OpenReservation = { seq: number; at: string | null };
+type QueueRecord = { seq: number; open: OpenReservation[] };
+
+const DEFAULT_RESERVATION_ABANDON_MS = 2 * 60 * 1000;
+let reservationAbandonMs = DEFAULT_RESERVATION_ABANDON_MS;
+
+export function setReservationAbandonMsForTests(ms: number | null): void {
+  reservationAbandonMs = ms ?? DEFAULT_RESERVATION_ABANDON_MS;
+}
+
+export function reservationAbandonAfterMs(): number {
+  return reservationAbandonMs;
+}
+
+function parseOpen(raw: unknown): OpenReservation[] {
+  if (!Array.isArray(raw)) return [];
+  const open: OpenReservation[] = [];
+  for (const value of raw) {
+    if (typeof value === "number" && Number.isFinite(value)) {
+      open.push({ seq: value, at: null });
+      continue;
+    }
+    if (
+      value &&
+      typeof value === "object" &&
+      typeof (value as { seq?: unknown }).seq === "number"
+    ) {
+      const at = (value as { at?: unknown }).at;
+      open.push({
+        seq: (value as { seq: number }).seq,
+        at: typeof at === "string" ? at : null,
+      });
+    }
+  }
+  return open;
+}
 
 function parseQueueRecord(raw: string | null): QueueRecord {
   if (!raw) return { seq: 0, open: [] };
@@ -135,13 +170,17 @@ function parseQueueRecord(raw: string | null): QueueRecord {
   try {
     const parsed = JSON.parse(raw) as { seq?: unknown; open?: unknown };
     const seq = typeof parsed.seq === "number" && Number.isFinite(parsed.seq) ? parsed.seq : 0;
-    const open = Array.isArray(parsed.open)
-      ? parsed.open.filter((value): value is number => typeof value === "number")
-      : [];
-    return { seq, open };
+    return { seq, open: parseOpen(parsed.open) };
   } catch {
     return { seq: 0, open: [] };
   }
+}
+
+export function reservationToken(record: QueueRecord): string {
+  return JSON.stringify({
+    seq: record.seq,
+    open: record.open.map((item) => [item.seq, item.at]),
+  });
 }
 
 async function readQueueRecord(
@@ -201,7 +240,10 @@ async function reserveCustomerQueueSeq(
     const written = await writeQueueRecord(
       admin,
       customerId,
-      { seq: next, open: [...stored.record.open, next] },
+      {
+        seq: next,
+        open: [...stored.record.open, { seq: next, at: new Date().toISOString() }],
+      },
       stored.digest,
     );
     if (written) return next;
@@ -216,13 +258,13 @@ async function closeCustomerQueueSeq(
 ): Promise<void> {
   for (let attempt = 0; attempt < 8; attempt += 1) {
     const stored = await readQueueRecord(admin, customerId);
-    if (!stored.record.open.includes(seq)) return;
+    if (!stored.record.open.some((item) => item.seq === seq)) return;
     const written = await writeQueueRecord(
       admin,
       customerId,
       {
         seq: stored.record.seq,
-        open: stored.record.open.filter((value) => value !== seq),
+        open: stored.record.open.filter((item) => item.seq !== seq),
       },
       stored.digest,
     );
@@ -231,11 +273,44 @@ async function closeCustomerQueueSeq(
   throw new Error("outbox sequence close failed");
 }
 
+export async function readQueueReservations(
+  admin: AdminGraphqlClient,
+  customerId: string,
+): Promise<{ seq: number; open: OpenReservation[]; token: string }> {
+  const stored = await readQueueRecord(admin, customerId);
+  return {
+    seq: stored.record.seq,
+    open: stored.record.open,
+    token: reservationToken(stored.record),
+  };
+}
+
 export async function readOpenQueueSeqs(
   admin: AdminGraphqlClient,
   customerId: string,
 ): Promise<number[]> {
-  return (await readQueueRecord(admin, customerId)).record.open;
+  return (await readQueueRecord(admin, customerId)).record.open.map(
+    (item) => item.seq,
+  );
+}
+
+export async function abandonStaleReservations(
+  admin: AdminGraphqlClient,
+  customerId: string,
+  publishedSeqs: Set<number>,
+  nowMs: number,
+): Promise<void> {
+  const stored = await readQueueRecord(admin, customerId);
+  for (const item of stored.record.open) {
+    if (publishedSeqs.has(item.seq)) continue;
+    const reservedAt = item.at ? Date.parse(item.at) : Number.NaN;
+    const stale =
+      item.at == null ||
+      Number.isNaN(reservedAt) ||
+      nowMs - reservedAt > reservationAbandonMs;
+    if (!stale) continue;
+    await closeCustomerQueueSeq(admin, customerId, item.seq);
+  }
 }
 
 export function canonicalCustomerId(customerId: string): string {
