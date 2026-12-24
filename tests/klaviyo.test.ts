@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AdminGraphqlClient } from "../app/lib/admin";
 import {
   handleBackInStockRequest,
@@ -33,11 +33,13 @@ import {
 import {
   clearActiveReservationsForTests,
   deleteSentOutboxEntry,
+  readOpenQueueSeqs,
   reservationIsActive,
   setEnqueueRequestBoundForTests,
   setReservationAbandonMsForTests,
 } from "../app/lib/klaviyo-outbox.server";
 import { languageIfEnabled } from "../app/lib/klaviyo-language.server";
+import * as log from "../app/lib/log.server";
 import { signAppProxyQuery } from "../app/lib/proxy-auth.server";
 import { existingDefinitionResponse } from "./definition-mocks";
 
@@ -53,6 +55,7 @@ afterEach(() => {
   delete process.env.KLAVIYO_API_KEY;
   setKlaviyoTransportForTests(null);
   resetBackInStockRateLimitForTests();
+  vi.restoreAllMocks();
 });
 
 function signedQuery(overrides: Record<string, string> = {}): string {
@@ -698,6 +701,9 @@ function memoryOutboxAdmin(options?: {
   holdInitialStateWrite?: Promise<void>;
   holdDefinition?: Promise<void>;
   closeReply?: "timeout-after-commit" | "timeout-before-commit";
+  loseCreateReply?: boolean;
+  holdStateReadAfterConflict?: Promise<void>;
+  failCloseAndReread?: boolean;
   shopLookupCount?: { n: number };
   listId?: string;
   customerIds?: Record<string, string>;
@@ -718,6 +724,9 @@ function memoryOutboxAdmin(options?: {
   let creates = 0;
   let shopLookups = 0;
   let closeTimeouts = 0;
+  let closeFailures = 0;
+  let failNextQueueRead = false;
+  let stateConflicted = false;
   let heldInitialStateWrite = false;
   let heldClaimedRead = false;
   let listFailed = false;
@@ -781,12 +790,27 @@ function memoryOutboxAdmin(options?: {
         };
         nextId += 1;
         rows.push(row);
+        if (creates === 1 && options?.loseCreateReply) {
+          throw new Error("row create timed out");
+        }
         return Response.json({
           data: {
             metaobjectCreate: {
               metaobject: { id: row.id, handle: row.handle },
               userErrors: [],
             },
+          },
+        });
+      }
+      if (query.includes("ReadKlaviyoOutboxEntry")) {
+        const handle = String(
+          (request?.variables?.handle as { handle?: string } | undefined)?.handle ??
+            "",
+        );
+        const row = rows.find((entry) => entry.handle === handle);
+        return Response.json({
+          data: {
+            metaobjectByHandle: row ? { id: row.id, handle: row.handle } : null,
           },
         });
       }
@@ -889,6 +913,12 @@ function memoryOutboxAdmin(options?: {
             open?: Array<{ seq: number }>;
           };
           const closing = (written.open ?? []).length === 0;
+          if (closing && options?.failCloseAndReread && closeFailures < 8) {
+            closeFailures += 1;
+            sequences[key] = previous ?? sequences[key]!;
+            failNextQueueRead = true;
+            throw new Error("reservation close failed");
+          }
           if (closing && options?.closeReply && closeTimeouts === 0) {
             closeTimeouts += 1;
             if (options.closeReply === "timeout-before-commit" && previous) {
@@ -940,6 +970,7 @@ function memoryOutboxAdmin(options?: {
         const expected = metafields[0]!.compareDigest ?? null;
         const current = digests[handle] ?? null;
         if (expected !== current) {
+          stateConflicted = true;
           return Response.json({
             data: {
               metafieldsSet: {
@@ -959,6 +990,10 @@ function memoryOutboxAdmin(options?: {
       if (query.includes("KlaviyoOutboxState")) {
         const key = String(request?.variables?.key ?? "");
         if (key.startsWith("klaviyo_qseq_")) {
+          if (failNextQueueRead) {
+            failNextQueueRead = false;
+            throw new Error("reservation re-read failed");
+          }
           const stored = sequences[key];
           return Response.json({
             data: {
@@ -971,6 +1006,26 @@ function memoryOutboxAdmin(options?: {
           });
         }
         const handle = key.replace("klaviyo_outbox_", "");
+        if (
+          options?.holdStateReadAfterConflict &&
+          stateConflicted &&
+          request?.signal
+        ) {
+          await Promise.race([
+            options.holdStateReadAfterConflict,
+            new Promise((_, reject) => {
+              const signal = request?.signal;
+              if (!signal) return;
+              if (signal.aborted) {
+                reject(signal.reason ?? new Error("aborted"));
+                return;
+              }
+              signal.addEventListener("abort", () => {
+                reject(signal.reason ?? new Error("aborted"));
+              });
+            }),
+          ]);
+        }
         const state = states[handle];
         if (
           options?.holdClaimedStateReadMs &&
@@ -2325,5 +2380,143 @@ describe("round 9 publication bookkeeping", () => {
     const sent = await saveAndDrain(admin);
     expect(sent.filter((url) => url.includes("/api/events"))).toHaveLength(1);
     expect(sent.filter((url) => url.includes("/api/profile-import"))).toHaveLength(1);
+  });
+});
+
+describe("round 10 publication reconciliation", () => {
+  const item = {
+    p: "111",
+    v: "222",
+    t: "2026-12-24T10:00:00.000Z",
+    i: null,
+    s: "storefront",
+    w: "pdp" as const,
+    pr: { amount: "20.00", currency: "GBP" },
+  };
+
+  function expectDeliveredOnce(
+    sent: string[],
+    errorSpy: ReturnType<typeof vi.spyOn>,
+  ) {
+    expect(sent.filter((url) => url.includes("/api/events"))).toHaveLength(1);
+    expect(sent.filter((url) => url.includes("/api/profile-import"))).toHaveLength(1);
+    expect(
+      errorSpy.mock.calls.some((call) => call[0] === "klaviyo_enqueue_failed"),
+    ).toBe(false);
+  }
+
+  it("keeps the summary when the reconciliation read stalls after a conflict", async () => {
+    process.env.KLAVIYO_API_KEY = "pk_test";
+    setEnqueueRequestBoundForTests(40);
+    const errorSpy = vi.spyOn(log, "logError");
+    const sent: string[] = [];
+    setKlaviyoTransportForTests(async (url) => {
+      sent.push(url);
+      return { status: 202, body: "", retryAfterMs: null };
+    });
+    let releaseState: () => void = () => undefined;
+    const holdInitialStateWrite = new Promise<void>((resolve) => {
+      releaseState = resolve;
+    });
+    const holdStateReadAfterConflict = new Promise<void>(() => undefined);
+    const admin = memoryOutboxAdmin({
+      holdInitialStateWrite,
+      holdStateReadAfterConflict,
+    });
+    const save = enqueueSavedItem(
+      {
+        admin,
+        customerId: "42",
+        marketKey: MARKET,
+        locale: "en",
+        languageSource: "shopper",
+      },
+      item,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await drainKlaviyoOutbox(admin);
+    releaseState();
+    await save;
+    await drainKlaviyoOutbox(admin);
+    expectDeliveredOnce(sent, errorSpy);
+    expect(await readOpenQueueSeqs(admin, "42")).toEqual([]);
+  });
+
+  it("delivers the event and summary after a pre-commit state-write timeout", async () => {
+    process.env.KLAVIYO_API_KEY = "pk_test";
+    setEnqueueRequestBoundForTests(40);
+    const errorSpy = vi.spyOn(log, "logError");
+    const holdInitialStateWrite = new Promise<void>(() => undefined);
+    const admin = memoryOutboxAdmin({ holdInitialStateWrite });
+    const sent: string[] = [];
+    setKlaviyoTransportForTests(async (url) => {
+      sent.push(url);
+      return { status: 202, body: "", retryAfterMs: null };
+    });
+    await enqueueSavedItem(
+      {
+        admin,
+        customerId: "42",
+        marketKey: MARKET,
+        locale: "en",
+        languageSource: "shopper",
+      },
+      item,
+    );
+    await drainKlaviyoOutbox(admin);
+    expectDeliveredOnce(sent, errorSpy);
+    expect(await readOpenQueueSeqs(admin, "42")).toEqual([]);
+  });
+
+  it("reconciles a lost create reply after the row is drained to sent", async () => {
+    process.env.KLAVIYO_API_KEY = "pk_test";
+    const errorSpy = vi.spyOn(log, "logError");
+    const admin = memoryOutboxAdmin({ loseCreateReply: true });
+    const sent: string[] = [];
+    setKlaviyoTransportForTests(async (url) => {
+      sent.push(url);
+      return { status: 202, body: "", retryAfterMs: null };
+    });
+    const save = enqueueSavedItem(
+      {
+        admin,
+        customerId: "42",
+        marketKey: MARKET,
+        locale: "en",
+        languageSource: "shopper",
+      },
+      item,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await drainKlaviyoOutbox(admin);
+    await save;
+    await drainKlaviyoOutbox(admin);
+    expectDeliveredOnce(sent, errorSpy);
+    expect(await readOpenQueueSeqs(admin, "42")).toEqual([]);
+  });
+
+  it("lets a later drain close a published position after close and re-read fail", async () => {
+    process.env.KLAVIYO_API_KEY = "pk_test";
+    const errorSpy = vi.spyOn(log, "logError");
+    const admin = memoryOutboxAdmin({ failCloseAndReread: true });
+    const sent: string[] = [];
+    setKlaviyoTransportForTests(async (url) => {
+      sent.push(url);
+      return { status: 202, body: "", retryAfterMs: null };
+    });
+    await enqueueSavedItem(
+      {
+        admin,
+        customerId: "42",
+        marketKey: MARKET,
+        locale: "en",
+        languageSource: "shopper",
+      },
+      item,
+    );
+    await drainKlaviyoOutbox(admin);
+    await drainKlaviyoOutbox(admin);
+    expectDeliveredOnce(sent, errorSpy);
+    expect(await readOpenQueueSeqs(admin, "42")).toEqual([]);
   });
 });

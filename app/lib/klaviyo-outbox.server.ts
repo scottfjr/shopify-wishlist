@@ -62,6 +62,15 @@ const CREATE_ENTRY = `#graphql
   }
 `;
 
+const READ_ENTRY = `#graphql
+  query ReadKlaviyoOutboxEntry($handle: MetaobjectHandleInput!) {
+    metaobjectByHandle(handle: $handle) {
+      id
+      handle
+    }
+  }
+`;
+
 const LIST_ENTRIES = `#graphql
   query ListKlaviyoOutbox($type: String!, $cursor: String) {
     metaobjects(type: $type, first: 50, after: $cursor) {
@@ -338,7 +347,12 @@ async function closeCustomerQueueSeq(
       );
       if (written) return;
     } catch (error) {
-      if (!(await reservationStillOpen(admin, customerId, seq))) return;
+      try {
+        if (!(await reservationStillOpen(admin, customerId, seq))) return;
+      } catch {
+        // The close outcome is still unknown. Keep retrying rather than
+        // leaving a published position open after one failed re-read.
+      }
       if (attempt === 7) throw error;
     }
   }
@@ -393,8 +407,11 @@ export async function abandonStaleReservations(
 ): Promise<void> {
   const stored = await readQueueRecord(admin, customerId);
   for (const item of stored.record.open) {
-    if (publishedSeqs.has(item.seq)) continue;
     if (reservationIsActive(customerId, item.seq)) continue;
+    if (publishedSeqs.has(item.seq)) {
+      await closeCustomerQueueSeq(admin, customerId, item.seq);
+      continue;
+    }
     const reservedAt = item.at ? Date.parse(item.at) : Number.NaN;
     const stale =
       item.at == null ||
@@ -547,12 +564,14 @@ export async function enqueueOutboxEntry(
   const queueSeq = reserved.seq;
   const ownerId = reserved.ownerId;
   try {
-    let created: {
-      metaobjectCreate: {
-        metaobject: { id: string; handle: string } | null;
-        userErrors: Array<{ message: string }>;
-      };
-    };
+    let created:
+      | {
+          metaobjectCreate: {
+            metaobject: { id: string; handle: string } | null;
+            userErrors: Array<{ message: string }>;
+          };
+        }
+      | undefined;
     try {
       created = await boundedAdminJson(admin, CREATE_ENTRY, {
         metaobject: {
@@ -573,24 +592,35 @@ export async function enqueueOutboxEntry(
         },
       });
     } catch (error) {
-      await closeCustomerQueueSeq(admin, input.customerId, queueSeq, ownerId);
-      throw error;
+      const published = await publishedHandle(admin, eventId);
+      if (!published) {
+        await closeCustomerQueueSeq(admin, input.customerId, queueSeq, ownerId);
+        throw error;
+      }
     }
     if (
-      created.metaobjectCreate.userErrors.length ||
-      !created.metaobjectCreate.metaobject
+      created?.metaobjectCreate.userErrors.length ||
+      !created?.metaobjectCreate.metaobject
     ) {
-      await closeCustomerQueueSeq(admin, input.customerId, queueSeq, ownerId);
-      throw new Error(
-        created.metaobjectCreate.userErrors.map((error) => error.message).join("; ") ||
-          "outbox create failed",
-      );
+      const published = await publishedHandle(admin, eventId);
+      if (!published) {
+        await closeCustomerQueueSeq(admin, input.customerId, queueSeq, ownerId);
+        throw new Error(
+          created?.metaobjectCreate.userErrors.map((error) => error.message).join("; ") ||
+            "outbox create failed",
+        );
+      }
     }
-    await initializeOutboxState(
-      admin,
-      created.metaobjectCreate.metaobject.handle,
-      ownerId,
-    );
+    try {
+      await initializeOutboxState(admin, eventId, ownerId);
+    } catch (error) {
+      logError("klaviyo_outbox_init_failed", {
+        error: error instanceof Error ? error.message : String(error),
+        eventId,
+        customerId: canonicalCustomerId(input.customerId),
+        queueSeq,
+      });
+    }
     await closePublishedReservation(
       admin,
       input.customerId,
@@ -638,13 +668,35 @@ async function initializeOutboxState(
     const written = await writeState(admin, ownerId, handle, pending, null, true);
     if (written === "written") return;
   } catch (error) {
-    const existing = await readState(admin, handle, true);
-    if (existing.digest) return;
+    try {
+      const existing = await readState(admin, handle, true);
+      if (existing.digest) return;
+    } catch {
+      throw error;
+    }
     throw error;
   }
   const existing = await readState(admin, handle, true);
   if (existing.digest) return;
   throw new Error("outbox state create failed");
+}
+
+async function publishedHandle(
+  admin: AdminGraphqlClient,
+  handle: string,
+): Promise<boolean> {
+  try {
+    const data = await boundedAdminJson<{
+      metaobjectByHandle: { id: string; handle: string } | null;
+    }>(admin, READ_ENTRY, {
+      handle: { type: OUTBOX_TYPE, handle },
+    });
+    return Boolean(data.metaobjectByHandle);
+  } catch {
+    // Reconciliation failed, so absence is not confirmed. Stay on the
+    // publication path rather than closing a row that may already exist.
+    return true;
+  }
 }
 
 export async function listOutboxEntries(

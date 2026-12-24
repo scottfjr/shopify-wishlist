@@ -1710,3 +1710,18 @@ retried. A cleanup failure after publication is logged as a cleanup
 failure. The outbox definition query and first-use create use the
 same 30 second request deadline as the rest of the enqueue path.
 
+## D-093 — Failure paths require confirmed non-publication
+
+Date: 24 Dec 2026
+Status: decided for Brief #10 round 10
+
+The enqueue takes a failure path only when the row is confirmed
+unpublished. An uncertain create is re-read by handle first. Once the
+row is published, an initialisation error cannot abort the sequence:
+cleanup is attempted and the profile summary is still queued. A
+failure log entry is written only for an event that was never
+published. A later drain closes a published position that is still
+open and not held by an active enqueue. Unpublished positions keep
+the existing age-based recovery, and an actively held position is
+never touched.
+
