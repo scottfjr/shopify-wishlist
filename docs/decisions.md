@@ -1725,3 +1725,37 @@ open and not held by an active enqueue. Unpublished positions keep
 the existing age-based recovery, and an actively held position is
 never touched.
 
+## D-094 — Cleanup failure stays with its own position
+
+Date: 24 Dec 2026
+Status: decided for Brief #10 round 11
+
+A reservation-close or recovery failure is caught at that position,
+logged as that customer's cleanup failure, and left open for a later
+pass. The drain continues to dispatch for every other customer in the
+same pass. One customer's bookkeeping cannot abort another customer's
+delivery.
+
+## D-095 — Unresolved creates after failed handle reads
+
+Date: 24 Dec 2026
+Status: accepted limitation (Scott, 24 Dec 2026); revisit at OQ-1 and Brief #11
+
+Both cases arise only when a create times out and both reconciliation
+reads by handle also fail, so Shopify cannot resolve the outcome
+during that enqueue. No behaviour change is made for either case in
+round 11.
+
+An unresolved event create is treated as published. A removal can
+then be delivered before its save if the row becomes visible only on
+a later pass. If the create never committed, no event payload is
+recorded for replay.
+
+An unresolved summary create in the same conditions is dropped with
+no durable marker. That customer's profile summary can stay stale
+until their next saved-items activity.
+
+A durable queue service would change this layer. These limitations
+are recorded for revisit at the hosting decision (OQ-1) and Brief
+#11.
+

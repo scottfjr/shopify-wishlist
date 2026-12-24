@@ -192,3 +192,19 @@ v2 candidates, not adopted for this contract: a `saved_item_key`
 property, and a per-entry `state_version` counter. The v1 resolution
 rule stands: per-customer delivery order, occurrence timestamps, the
 latest Saved Item supersedes, a removal ends the entry.
+
+## Known limitations
+
+Accepted by Scott on 24 Dec 2026. Both arise only when a create times
+out and both reconciliation reads by handle also fail, so Shopify
+cannot resolve the outcome during that enqueue. Revisit at the
+hosting decision (OQ-1) and Brief #11, where a durable queue service
+would change this layer.
+
+- An unresolved event create is treated as published. A removal can
+  be delivered before its save if the row becomes visible only on a
+  later pass. If the create never committed, no event payload is
+  recorded for replay.
+- An unresolved summary create in the same conditions is dropped with
+  no durable marker. That customer's profile summary can stay stale
+  until their next saved-items activity.

@@ -408,17 +408,26 @@ export async function abandonStaleReservations(
   const stored = await readQueueRecord(admin, customerId);
   for (const item of stored.record.open) {
     if (reservationIsActive(customerId, item.seq)) continue;
-    if (publishedSeqs.has(item.seq)) {
-      await closeCustomerQueueSeq(admin, customerId, item.seq);
-      continue;
+    const published = publishedSeqs.has(item.seq);
+    if (!published) {
+      const reservedAt = item.at ? Date.parse(item.at) : Number.NaN;
+      const stale =
+        item.at == null ||
+        Number.isNaN(reservedAt) ||
+        nowMs - reservedAt > reservationAbandonMs;
+      if (!stale) continue;
     }
-    const reservedAt = item.at ? Date.parse(item.at) : Number.NaN;
-    const stale =
-      item.at == null ||
-      Number.isNaN(reservedAt) ||
-      nowMs - reservedAt > reservationAbandonMs;
-    if (!stale) continue;
-    await closeCustomerQueueSeq(admin, customerId, item.seq);
+    try {
+      await closeCustomerQueueSeq(admin, customerId, item.seq);
+    } catch (error) {
+      // One position's close must not stop recovery of later positions
+      // or, through the drain, another customer's delivery.
+      logError("klaviyo_outbox_cleanup_failed", {
+        error: error instanceof Error ? error.message : String(error),
+        customerId: canonicalCustomerId(customerId),
+        queueSeq: item.seq,
+      });
+    }
   }
 }
 

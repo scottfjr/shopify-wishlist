@@ -704,6 +704,8 @@ function memoryOutboxAdmin(options?: {
   loseCreateReply?: boolean;
   holdStateReadAfterConflict?: Promise<void>;
   failCloseAndReread?: boolean;
+  failCloseCustomer?: string;
+  closeWritesFail?: { on: boolean };
   shopLookupCount?: { n: number };
   listId?: string;
   customerIds?: Record<string, string>;
@@ -917,6 +919,15 @@ function memoryOutboxAdmin(options?: {
             closeFailures += 1;
             sequences[key] = previous ?? sequences[key]!;
             failNextQueueRead = true;
+            throw new Error("reservation close failed");
+          }
+          if (
+            closing &&
+            options?.failCloseCustomer &&
+            key === `klaviyo_qseq_${options.failCloseCustomer}` &&
+            (options.closeWritesFail?.on ?? true)
+          ) {
+            sequences[key] = previous ?? sequences[key]!;
             throw new Error("reservation close failed");
           }
           if (closing && options?.closeReply && closeTimeouts === 0) {
@@ -2518,5 +2529,77 @@ describe("round 10 publication reconciliation", () => {
     await drainKlaviyoOutbox(admin);
     expectDeliveredOnce(sent, errorSpy);
     expect(await readOpenQueueSeqs(admin, "42")).toEqual([]);
+  });
+});
+
+describe("round 11 cleanup isolation", () => {
+  const item = {
+    p: "111",
+    v: "222",
+    t: "2026-12-24T10:00:00.000Z",
+    i: null,
+    s: "storefront",
+    w: "pdp" as const,
+    pr: { amount: "20.00", currency: "GBP" },
+  };
+
+  it("delivers a healthy customer while another customer's close keeps failing", async () => {
+    process.env.KLAVIYO_API_KEY = "pk_test";
+    const closeWritesFail = { on: true };
+    const admin = memoryOutboxAdmin({
+      failCloseCustomer: "42",
+      closeWritesFail,
+    });
+    const events: string[] = [];
+    const summaries: string[] = [];
+    setKlaviyoTransportForTests(async (url, init) => {
+      const body = JSON.parse(init.body) as {
+        data: {
+          attributes: {
+            email?: string;
+            profile?: { data: { attributes: { email: string } } };
+          };
+        };
+      };
+      const email =
+        body.data.attributes.email ??
+        body.data.attributes.profile?.data.attributes.email;
+      if (email && url.includes("/api/events")) events.push(email);
+      if (email && url.includes("/api/profile-import")) summaries.push(email);
+      return { status: 202, body: "", retryAfterMs: null };
+    });
+    await enqueueSavedItem(
+      {
+        admin,
+        customerId: "42",
+        marketKey: MARKET,
+        locale: "en",
+        languageSource: "shopper",
+      },
+      item,
+    );
+    await enqueueSavedItem(
+      {
+        admin,
+        customerId: "43",
+        marketKey: MARKET,
+        locale: "en",
+        languageSource: "shopper",
+      },
+      item,
+    );
+    await drainKlaviyoOutbox(admin);
+    expect(events.filter((email) => email === "43@example.com")).toHaveLength(1);
+    expect(summaries.filter((email) => email === "43@example.com")).toHaveLength(1);
+    expect(await readOpenQueueSeqs(admin, "42")).not.toEqual([]);
+    await drainKlaviyoOutbox(admin);
+    expect(events.filter((email) => email === "43@example.com")).toHaveLength(1);
+    expect(summaries.filter((email) => email === "43@example.com")).toHaveLength(1);
+    expect(await readOpenQueueSeqs(admin, "42")).not.toEqual([]);
+    closeWritesFail.on = false;
+    await drainKlaviyoOutbox(admin);
+    expect(await readOpenQueueSeqs(admin, "42")).toEqual([]);
+    expect(events.filter((email) => email === "42@example.com")).toHaveLength(1);
+    expect(summaries.filter((email) => email === "42@example.com")).toHaveLength(1);
   });
 });

@@ -170,7 +170,14 @@ async function recoverAbandonedReservations(
         .filter((entry) => entry.customerId === id)
         .map((entry) => entry.queueSeq),
     );
-    await abandonStaleReservations(admin, id, published, nowMs);
+    try {
+      await abandonStaleReservations(admin, id, published, nowMs);
+    } catch (error) {
+      logError("klaviyo_outbox_cleanup_failed", {
+        error: error instanceof Error ? error.message : String(error),
+        customerId: canonicalCustomerId(id),
+      });
+    }
   }
 }
 
