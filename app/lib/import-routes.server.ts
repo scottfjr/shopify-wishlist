@@ -20,6 +20,7 @@ import {
   readShopFromBody,
   validateImportSubmission,
 } from "./import-validate.server";
+import { scheduleKlaviyoDrain } from "./klaviyo-drain.server";
 import type { AdminGraphqlClient } from "./admin";
 
 export type ImportRouteDeps = {
@@ -91,6 +92,7 @@ export async function handleImportSubmit(
   }
 
   await sweepExpiredImportBatches(admin);
+  scheduleKlaviyoDrain(admin);
   const adopted = await resolveVersionlessImportBatches(admin);
   for (const handle of adopted) {
     startImportBatch(admin, handle);

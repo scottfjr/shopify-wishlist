@@ -528,7 +528,7 @@ move.
 ## D-023 — Move-to-bag event transport is Brief #10
 
 Date: 22 Dec 2026
-Status: recorded for Brief #5
+Status: closed by Brief #10
 
 Design note section 8 makes events server-side, and a move to the bag
 is its own event. The endpoint map has no route for it, and this piece
@@ -708,7 +708,7 @@ Exact timestamp ties keep the account entry, as Brief #6 recorded.
 ## D-029 — Merge event transport stays in Brief #10
 
 Date: 22 Dec 2026
-Status: recorded for Brief #6
+Status: closed by Brief #10
 
 Merge-caused additions and not-kept drops are event sources under
 FR-KLV-01. This piece performs the merge as one server-side write and
@@ -1385,4 +1385,122 @@ marker clears that marker. Adoption and completion both do this. A
 failed clear is logged and left for the next observer. A completed
 batch is not fully re-read on later submissions once the marker is
 gone.
+
+## D-072 — Documented Klaviyo back-in-stock form, copied as server calls
+
+Date: 24 Dec 2026
+Status: decided (Scott / orchestrator ruling, Brief #10)
+
+The product-page form this project copies is Klaviyo's standard
+back-in-stock form as documented by Klaviyo on 24 Dec 2026
+(https://help.klaviyo.com/hc/en-us/articles/38767539287323), not a
+capture of the development store or the production Topshop form.
+
+Documented client-side operations of that form:
+
+- A back-in-stock subscription for the selected variant. Klaviyo later
+  logs `Subscribed to Back in Stock`.
+- An optional email marketing checkbox that subscribes the profile to
+  the list chosen on the form.
+- Double opt-in as a setting on that list, not a flag on either call.
+
+The saved-items form uses the server equivalents, through the signed
+app proxy: `POST /api/back-in-stock-subscriptions` and
+`POST /api/profile-subscription-bulk-create-jobs`, carrying
+`email.marketing.consent: SUBSCRIBED` exactly as captured. The
+storefront never calls Klaviyo. AC-38 is the record above plus those
+implemented calls. The live Topshop form remains a handover check in
+`docs/klaviyo-contract.md`.
+
+Our consent checkbox is required (FR-KLV-08, AC-33). Klaviyo's
+standard form treats that checkbox as optional. That difference is
+also a handover check.
+
+## D-073 — Create Event idempotency is unique_id
+
+Date: 24 Dec 2026
+Status: decided for Brief #10
+
+Checked against Klaviyo Create Event revision `2026-10-15`
+(https://developers.klaviyo.com/en/reference/create_event). The client
+supplies `unique_id`. Klaviyo deduplicates on
+`(profile, metric, unique_id)`. The outbox event id is that
+`unique_id`, so a retry of the same outbox row cannot create a second
+event.
+
+## D-074 — Historical events use Create Event backfill
+
+Date: 24 Dec 2026
+Status: decided (Scott / orchestrator ruling, Brief #10)
+
+Any event sent with `historical: true` — import-originated events, and
+held events resent after 24 hours — is sent with Create Event
+`backfill: true`, so it cannot trigger flows. The payload still
+carries `historical` for segments and the contract.
+
+## D-075 — Klaviyo list id, inert when missing, and key scopes
+
+Date: 24 Dec 2026
+Status: decided (Scott / orchestrator ruling, Brief #10)
+
+The consent list is configuration: `KLAVIYO_LIST_ID`. With no list id,
+back-in-stock is not offered and the settings screen shows the
+integration as not configured, the same treatment as a missing
+`KLAVIYO_API_KEY`. Double opt-in follows that list.
+
+Least-privilege private key scopes:
+
+- `events:write`
+- `profiles:write`
+- `catalogs:write`
+- `lists:write`
+- `subscriptions:write`
+
+## D-076 — Outbox claim uses shop metafield compare-and-swap
+
+Date: 24 Dec 2026
+Status: decided for Brief #10
+
+Metaobject updates are not compare-and-swap. Each outbox row's
+delivery state lives on a shop `$app` metafield keyed by the
+metaobject handle, written with `compareDigest`. A drain claims a
+pending row before sending, delivers in enqueue order per customer,
+retries with backoff, marks a row `dead` after 8 attempts, skips a
+customer with no email, and leaves a row pending on a level 2
+configuration fault. A 429 backs off the whole queue.
+
+## D-077 — Market languages come from Market.webPresences
+
+Date: 24 Dec 2026
+Status: decided for Brief #10
+
+Shopper locale is accepted only when it is one of the market's
+enabled web-presence languages (`defaultLocale` and
+`alternateLocales`). That read uses the existing `read_markets`
+scope. Background deliveries use the customer's locale at send time.
+
+## D-078 — Guest back-in-stock rate limit
+
+Date: 24 Dec 2026
+Status: decided for Brief #10
+
+A guest may request a restock alert. The submitted email must look
+like an email, and the same email and product may submit at most 5
+times an hour in this process. A signed-in shopper's email is read
+from the customer record, never from the request body.
+
+## D-079 — Brief #10 load test could not run in this session
+
+Date: 24 Dec 2026
+Status: recorded; figures not measured
+
+AC-39 asks for the Brief #2 load test to be re-run with the
+integration enabled, and for the all-in cost of a save with events
+on to be recorded here. This session has no `prisma/dev.sqlite`
+offline session, no `SHOPIFY_SHOP_DOMAIN` / customer / market
+environment, and no store sign-in. The load test was not run. The
+Brief #2 figures in D-007 remain the last measured save costs.
+Re-run `npm run test:load` against the development store once a
+fresh offline session exists, with Klaviyo configured, and record
+the new all-in save cost here.
 

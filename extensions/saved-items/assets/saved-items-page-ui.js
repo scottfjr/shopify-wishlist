@@ -31,8 +31,8 @@
   function postProxy(state, path, body) {
     return fetch((state.proxyPath || "/apps/saved-items") + path, {
       method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(body),
+      headers:{"content-type":"application/json"},
+      body:JSON.stringify(state.locale?Object.assign({locale:state.locale},body):body),
     }).then(function (response) {
       if (!response.ok) throw new Error("proxy_failed");
       return response.json();

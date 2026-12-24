@@ -1,22 +1,96 @@
-// Brief #10 will emit Klaviyo events from these three call sites.
-// This piece records the seam only: no Klaviyo client and no network call.
+import type { AdminGraphqlClient } from "./admin";
+import {
+  enqueueMovedToBag,
+  enqueueRemovedItem,
+  enqueueSavedItem,
+  itemFromSave,
+  type EnqueueContext,
+} from "./klaviyo-enqueue.server";
+import type { SavedItem, SavedItemPrice } from "./saved-items.server";
 
 export type SavedItemEvent = {
   productId: string;
   variantId: string | null;
   marketKey: string;
   surface: string;
-  priceWhenSaved: { amount: string; currency: string } | null;
+  priceWhenSaved: SavedItemPrice | null;
 };
 
-export function recordSavedItemSaved(event: SavedItemEvent): void {
-  void event;
+export async function recordSavedItemSaved(
+  admin: AdminGraphqlClient,
+  customerId: string,
+  event: SavedItemEvent,
+  item: SavedItem,
+  locale?: string | null,
+  sourceOverride?: string,
+): Promise<void> {
+  const context: EnqueueContext = {
+    admin,
+    customerId,
+    marketKey: event.marketKey,
+    locale,
+    languageSource: "shopper",
+  };
+  await enqueueSavedItem(context, item, { sourceOverride });
 }
 
-export function recordSavedItemRemoved(event: SavedItemEvent): void {
-  void event;
+export async function recordSavedItemRemoved(
+  admin: AdminGraphqlClient,
+  customerId: string,
+  event: SavedItemEvent,
+  item: SavedItem,
+  locale?: string | null,
+): Promise<void> {
+  await enqueueRemovedItem(
+    {
+      admin,
+      customerId,
+      marketKey: event.marketKey,
+      locale,
+      languageSource: "shopper",
+    },
+    item,
+    "shopper",
+  );
 }
 
-export function recordSavedItemRemovedOldest(event: SavedItemEvent): void {
-  void event;
+export async function recordSavedItemRemovedOldest(
+  admin: AdminGraphqlClient,
+  customerId: string,
+  event: SavedItemEvent,
+  item: SavedItem,
+  locale?: string | null,
+): Promise<void> {
+  await enqueueRemovedItem(
+    {
+      admin,
+      customerId,
+      marketKey: event.marketKey,
+      locale,
+      languageSource: "shopper",
+    },
+    item,
+    "limit",
+  );
 }
+
+export async function recordSavedItemMovedToBag(
+  admin: AdminGraphqlClient,
+  customerId: string,
+  item: SavedItem,
+  marketKey: string,
+  locale?: string | null,
+): Promise<void> {
+  await enqueueMovedToBag(
+    {
+      admin,
+      customerId,
+      marketKey,
+      locale,
+      languageSource: "shopper",
+    },
+    item,
+  );
+}
+
+export { itemFromSave };

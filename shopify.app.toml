@@ -170,6 +170,55 @@ type = "json"
 name = "Progress"
 type = "json"
 
+[metaobjects.app.klaviyo_outbox]
+name = "Klaviyo outbox"
+description = "Pending Klaviyo event and profile-summary deliveries"
+access.admin = "merchant_read"
+
+[metaobjects.app.klaviyo_outbox.fields.event_id]
+name = "Event ID"
+type = "single_line_text_field"
+required = true
+
+[metaobjects.app.klaviyo_outbox.fields.message_type]
+name = "Message type"
+type = "single_line_text_field"
+required = true
+
+[metaobjects.app.klaviyo_outbox.fields.event_type]
+name = "Event type"
+type = "single_line_text_field"
+required = true
+
+[metaobjects.app.klaviyo_outbox.fields.payload]
+name = "Payload"
+type = "json"
+required = true
+
+[metaobjects.app.klaviyo_outbox.fields.customer_id]
+name = "Customer ID"
+type = "single_line_text_field"
+
+[metaobjects.app.klaviyo_outbox.fields.market_key]
+name = "Market key"
+type = "single_line_text_field"
+required = true
+
+[metaobjects.app.klaviyo_outbox.fields.occurred_at]
+name = "Occurred at"
+type = "date_time"
+required = true
+
+[metaobjects.app.klaviyo_outbox.fields.enqueued_at]
+name = "Enqueued at"
+type = "date_time"
+required = true
+
+[metaobjects.app.klaviyo_outbox.fields.language_source]
+name = "Language source"
+type = "single_line_text_field"
+required = true
+
 [webhooks]
 api_version = "2027-01"
 

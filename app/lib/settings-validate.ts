@@ -18,6 +18,8 @@ export type MarketFormValue = {
   unavailableItems: "" | UnavailableItemsSetting;
   retentionDays: string;
   expiryEnabled: "" | "on" | "off";
+  klaviyoEnabled: "" | "on" | "off";
+  backInStockConsentLabels: string;
 };
 
 export type SettingsFormInput = {
@@ -26,6 +28,10 @@ export type SettingsFormInput = {
   retentionDays: string;
   expiryEnabled: string;
   importBatchRetentionDays?: string;
+  sendImportEvents?: string;
+  klaviyoEnabled?: string;
+  klaviyoOutboxRetentionDays?: string;
+  backInStockConsentLabels?: string;
   markets: Record<string, MarketFormValue>;
   tileContainerSelector: string;
   productIdSources: string;
@@ -52,6 +58,10 @@ export type ValidatedSettingsWrite = {
   retentionDays: number;
   expiryEnabled: boolean;
   importBatchRetentionDays: number;
+  sendImportEvents: boolean;
+  klaviyoEnabled: boolean;
+  klaviyoOutboxRetentionDays: number;
+  backInStockConsentLabels: Record<string, string>;
   markets: Record<string, MarketOverride>;
   markers: Record<string, unknown>;
 };
@@ -208,6 +218,28 @@ export function validateSettingsForm(input: SettingsFormInput): ValidatedSetting
       : "90",
     "Import batch retention period",
   );
+  const sendImportEvents = input.sendImportEvents?.trim()
+    ? input.sendImportEvents
+    : "off";
+  const klaviyoEnabled = input.klaviyoEnabled?.trim()
+    ? input.klaviyoEnabled
+    : "on";
+  if (sendImportEvents !== "on" && sendImportEvents !== "off") {
+    throw new SettingsValidationError("Import events must be on or off");
+  }
+  if (klaviyoEnabled !== "on" && klaviyoEnabled !== "off") {
+    throw new SettingsValidationError("Klaviyo integration must be on or off");
+  }
+  const klaviyoOutboxRetentionDays = wholeNumber(
+    input.klaviyoOutboxRetentionDays?.trim()
+      ? input.klaviyoOutboxRetentionDays
+      : "7",
+    "Klaviyo outbox retention period",
+  );
+  const backInStockConsentLabels = parseConsentLabelJson(
+    input.backInStockConsentLabels ?? "{}",
+    "Back-in-stock consent labels",
+  );
 
   const markets: Record<string, MarketOverride> = {};
   for (const [marketKey, market] of Object.entries(input.markets)) {
@@ -231,6 +263,20 @@ export function validateSettingsForm(input: SettingsFormInput): ValidatedSetting
     else if (market.expiryEnabled !== "") {
       throw new SettingsValidationError(
         `Expiry for market ${marketKey} must be inherit, on, or off`,
+      );
+    }
+    const marketKlaviyo = market.klaviyoEnabled ?? "";
+    if (marketKlaviyo === "on") override.klaviyoEnabled = true;
+    else if (marketKlaviyo === "off") override.klaviyoEnabled = false;
+    else if (marketKlaviyo !== "") {
+      throw new SettingsValidationError(
+        `Klaviyo for market ${marketKey} must be inherit, on, or off`,
+      );
+    }
+    if ((market.backInStockConsentLabels ?? "").trim()) {
+      override.backInStockConsentLabels = parseConsentLabelJson(
+        market.backInStockConsentLabels,
+        `Back-in-stock consent labels for market ${marketKey}`,
       );
     }
     if (Object.keys(override).length) markets[marketKey] = override;
@@ -260,9 +306,36 @@ export function validateSettingsForm(input: SettingsFormInput): ValidatedSetting
     retentionDays,
     expiryEnabled: input.expiryEnabled === "on",
     importBatchRetentionDays,
+    sendImportEvents: sendImportEvents === "on",
+    klaviyoEnabled: klaviyoEnabled === "on",
+    klaviyoOutboxRetentionDays,
+    backInStockConsentLabels,
     markets,
     markers,
   };
+}
+
+function parseConsentLabelJson(
+  raw: string,
+  label: string,
+): Record<string, string> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw) as unknown;
+  } catch {
+    throw new SettingsValidationError(`${label} must be valid JSON`);
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new SettingsValidationError(`${label} must be a JSON object`);
+  }
+  const labels: Record<string, string> = {};
+  for (const [language, value] of Object.entries(parsed as Record<string, unknown>)) {
+    if (typeof value !== "string" || !value.trim()) {
+      throw new SettingsValidationError(`${label} values must be non-empty text`);
+    }
+    labels[language] = value.trim();
+  }
+  return labels;
 }
 
 export function defaultMarkerForm(): Pick<

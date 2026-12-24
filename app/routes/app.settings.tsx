@@ -27,6 +27,9 @@ import {
   type SettingsFormInput,
 } from "../lib/settings-validate";
 import { staffIdentity } from "../lib/staff.server";
+import { scheduleKlaviyoDrain } from "../lib/klaviyo-drain.server";
+import { klaviyoIsConfigured } from "../lib/klaviyo-config.server";
+import { readConfigurationFault } from "../lib/klaviyo-status.server";
 import { logError } from "../lib/log.server";
 
 function markerFormFrom(raw: Record<string, unknown>) {
@@ -96,8 +99,17 @@ function markerFormFrom(raw: Record<string, unknown>) {
   };
 }
 
+async function klaviyoScreenState(
+  admin: Parameters<typeof readConfigurationFault>[0],
+): Promise<"not configured" | "configuration fault" | "configured"> {
+  if (!klaviyoIsConfigured()) return "not configured";
+  const fault = await readConfigurationFault(admin);
+  return fault ? "configuration fault" : "configured";
+}
+
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const { admin } = await authenticate.admin(request);
+  scheduleKlaviyoDrain(admin);
   const stored = await readStoredSettings(admin);
   const markets = await listMarketKeys(admin);
   const raw = stored.parsed.absent ? {} : stored.parsed.raw;
@@ -117,6 +129,18 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       stored.parsed.importBatchRetentionDays ??
         DEFAULT_SETTINGS.importBatchRetentionDays,
     ),
+    sendImportEvents: stored.parsed.sendImportEvents === true ? "on" : "off",
+    klaviyoEnabled: stored.parsed.klaviyoEnabled === false ? "off" : "on",
+    klaviyoOutboxRetentionDays: String(
+      stored.parsed.klaviyoOutboxRetentionDays ??
+        DEFAULT_SETTINGS.klaviyoOutboxRetentionDays,
+    ),
+    backInStockConsentLabels: JSON.stringify(
+      stored.parsed.backInStockConsentLabels ?? {},
+      null,
+      2,
+    ),
+    klaviyoState: await klaviyoScreenState(admin),
     markets: markets
       .filter((market) => market.key)
       .map((market) => {
@@ -134,6 +158,15 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
               : override.expiryEnabled
                 ? "on"
                 : "off",
+          klaviyoEnabled:
+            override.klaviyoEnabled === undefined
+              ? ""
+              : override.klaviyoEnabled
+                ? "on"
+                : "off",
+          backInStockConsentLabels: override.backInStockConsentLabels
+            ? JSON.stringify(override.backInStockConsentLabels, null, 2)
+            : "",
         };
       }),
     markers: markerFormFrom(raw),
@@ -153,6 +186,12 @@ function readForm(form: FormData): SettingsFormInput {
       expiryEnabled: String(
         form.get(`market.${key}.expiryEnabled`) ?? "",
       ) as SettingsFormInput["markets"][string]["expiryEnabled"],
+      klaviyoEnabled: String(
+        form.get(`market.${key}.klaviyoEnabled`) ?? "",
+      ) as SettingsFormInput["markets"][string]["klaviyoEnabled"],
+      backInStockConsentLabels: String(
+        form.get(`market.${key}.backInStockConsentLabels`) ?? "",
+      ),
     };
   }
   return {
@@ -161,6 +200,10 @@ function readForm(form: FormData): SettingsFormInput {
     retentionDays: String(form.get("retentionDays") ?? ""),
     expiryEnabled: String(form.get("expiryEnabled") ?? ""),
     importBatchRetentionDays: String(form.get("importBatchRetentionDays") ?? ""),
+    sendImportEvents: String(form.get("sendImportEvents") ?? ""),
+    klaviyoEnabled: String(form.get("klaviyoEnabled") ?? ""),
+    klaviyoOutboxRetentionDays: String(form.get("klaviyoOutboxRetentionDays") ?? ""),
+    backInStockConsentLabels: String(form.get("backInStockConsentLabels") ?? ""),
     markets,
     tileContainerSelector: String(form.get("tileContainerSelector") ?? ""),
     productIdSources: String(form.get("productIdSources") ?? ""),
@@ -288,6 +331,43 @@ export default function SettingsPage() {
           </label>
         </s-section>
 
+        <s-section heading="Klaviyo">
+          <s-paragraph>Integration: {data.klaviyoState}</s-paragraph>
+          <label>
+            Send import events
+            <select name="sendImportEvents" defaultValue={data.sendImportEvents}>
+              <option value="off">Off</option>
+              <option value="on">On</option>
+            </select>
+          </label>
+          <s-paragraph>
+            Leave import events off until the CRM team confirms their flows
+            filter out historical events.
+          </s-paragraph>
+          <label>
+            Klaviyo integration
+            <select name="klaviyoEnabled" defaultValue={data.klaviyoEnabled}>
+              <option value="on">On</option>
+              <option value="off">Off</option>
+            </select>
+          </label>
+          <label>
+            Sent outbox retention in days
+            <input
+              name="klaviyoOutboxRetentionDays"
+              defaultValue={data.klaviyoOutboxRetentionDays}
+            />
+          </label>
+          <label>
+            Back-in-stock consent labels
+            <textarea
+              name="backInStockConsentLabels"
+              defaultValue={data.backInStockConsentLabels}
+              rows={6}
+            />
+          </label>
+        </s-section>
+
         <s-section heading="Markets">
           {data.markets.map((market) => (
             <s-box
@@ -336,6 +416,25 @@ export default function SettingsPage() {
                   <option value="on">On</option>
                   <option value="off">Off</option>
                 </select>
+              </label>
+              <label>
+                Klaviyo override
+                <select
+                  name={`market.${market.key}.klaviyoEnabled`}
+                  defaultValue={market.klaviyoEnabled}
+                >
+                  <option value="">Follow global</option>
+                  <option value="on">On</option>
+                  <option value="off">Off</option>
+                </select>
+              </label>
+              <label>
+                Back-in-stock consent labels override
+                <textarea
+                  name={`market.${market.key}.backInStockConsentLabels`}
+                  defaultValue={market.backInStockConsentLabels}
+                  rows={4}
+                />
               </label>
             </s-box>
           ))}

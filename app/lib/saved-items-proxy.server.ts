@@ -17,10 +17,15 @@ import {
   readMergePayload,
 } from "./saved-items-merge.server";
 import {
+  itemFromSave,
+  recordSavedItemMovedToBag,
   recordSavedItemRemoved,
   recordSavedItemRemovedOldest,
   recordSavedItemSaved,
 } from "./saved-items-events.server";
+import { enqueueSavedItem } from "./klaviyo-enqueue.server";
+import { scheduleKlaviyoDrain } from "./klaviyo-drain.server";
+import { getList } from "./saved-items.server";
 import { idsOnly, isMarketKey, isShopifyResourceId } from "./saved-items-ids";
 import {
   carouselNamesFromSettings,
@@ -41,7 +46,14 @@ type WriteBody = {
   customerId?: unknown;
   priceWhenSaved?: unknown;
   pr?: unknown;
+  locale?: unknown;
 };
+
+function localeFrom(body: WriteBody): string | null {
+  return typeof body.locale === "string" && body.locale.trim()
+    ? body.locale.trim()
+    : null;
+}
 
 async function readBody(request: Request): Promise<WriteBody> {
   const contentType = request.headers.get("content-type") ?? "";
@@ -59,6 +71,7 @@ async function readBody(request: Request): Promise<WriteBody> {
         customerId: form.get("customerId"),
         priceWhenSaved: form.get("priceWhenSaved"),
         pr: form.get("pr"),
+        locale: form.get("locale"),
       };
     }
   } catch {
@@ -259,6 +272,15 @@ export async function handleSaveRequest(
       storefrontItem(input.productId, input.variantId, priceWhenSaved, surface),
       snapshot,
     );
+    const saved =
+      result.list.find((entry) => String(entry.p) === input.productId) ??
+      itemFromSave({
+        productId: input.productId,
+        variantId: input.variantId,
+        priceWhenSaved,
+        surface,
+        savedAt: new Date().toISOString(),
+      });
     const event = {
       productId: input.productId,
       variantId: input.variantId,
@@ -266,16 +288,29 @@ export async function handleSaveRequest(
       surface,
       priceWhenSaved,
     };
-    recordSavedItemSaved(event);
+    await recordSavedItemSaved(
+      admin,
+      verified.loggedInCustomerId,
+      event,
+      saved,
+      localeFrom(body),
+    );
     if (result.removed) {
-      recordSavedItemRemovedOldest({
-        productId: result.removed.p,
-        variantId: result.removed.v,
-        marketKey: input.marketKey,
-        surface,
-        priceWhenSaved: result.removed.pr,
-      });
+      await recordSavedItemRemovedOldest(
+        admin,
+        verified.loggedInCustomerId,
+        {
+          productId: result.removed.p,
+          variantId: result.removed.v,
+          marketKey: input.marketKey,
+          surface,
+          priceWhenSaved: result.removed.pr,
+        },
+        result.removed,
+        localeFrom(body),
+      );
     }
+    scheduleKlaviyoDrain(admin);
     return Response.json({
       items: idsOnly(result.list),
       count: result.list.length,
@@ -334,13 +369,22 @@ export async function handleRemoveRequest(
       input.marketKey,
       input.productId,
     );
-    recordSavedItemRemoved({
-      productId: input.productId,
-      variantId: result.removed?.v ?? input.variantId,
-      marketKey: input.marketKey,
-      surface,
-      priceWhenSaved: result.removed?.pr ?? null,
-    });
+    if (result.removed) {
+      await recordSavedItemRemoved(
+        admin,
+        verified.loggedInCustomerId,
+        {
+          productId: input.productId,
+          variantId: result.removed.v ?? input.variantId,
+          marketKey: input.marketKey,
+          surface,
+          priceWhenSaved: result.removed.pr ?? null,
+        },
+        result.removed,
+        localeFrom(body),
+      );
+    }
+    scheduleKlaviyoDrain(admin);
     return Response.json({
       items: idsOnly(result.list),
       count: result.list.length,
@@ -441,6 +485,23 @@ export async function handleSeedRequest(
       storefrontItem(productId, variantId, null),
       limit.snapshot,
     );
+    const saved = result.list.find((entry) => String(entry.p) === productId);
+    if (saved) {
+      await recordSavedItemSaved(
+        admin,
+        verified.loggedInCustomerId,
+        {
+          productId,
+          variantId,
+          marketKey,
+          surface: "pdp",
+          priceWhenSaved: null,
+        },
+        saved,
+        localeFrom(body),
+      );
+    }
+    scheduleKlaviyoDrain(admin);
     return Response.json({
       customerId: verified.loggedInCustomerId,
       marketKey,
@@ -495,6 +556,20 @@ export async function handleSizeRequest(
       input.productId,
       input.variantId,
     );
+    const changed = list.find((entry) => String(entry.p) === input.productId);
+    if (changed) {
+      await enqueueSavedItem(
+        {
+          admin,
+          customerId: verified.loggedInCustomerId,
+          marketKey: input.marketKey,
+          locale: localeFrom(body),
+          languageSource: "shopper",
+        },
+        changed,
+      );
+    }
+    scheduleKlaviyoDrain(admin);
     return Response.json({
       items: idsOnly(list),
       count: list.length,
@@ -592,6 +667,24 @@ export async function handleMergeRequest(
       partitioned.invalid,
       snapshot,
     );
+    const locale =
+      body && typeof body === "object" && !Array.isArray(body)
+        ? localeFrom(body as WriteBody)
+        : null;
+    for (const item of result.added) {
+      await enqueueSavedItem(
+        {
+          admin,
+          customerId: verified.loggedInCustomerId,
+          marketKey,
+          locale,
+          languageSource: "shopper",
+        },
+        item,
+        { sourceOverride: "merge" },
+      );
+    }
+    scheduleKlaviyoDrain(admin);
     return Response.json({
       items: stateItems(result.list),
       count: result.list.length,
@@ -600,6 +693,59 @@ export async function handleMergeRequest(
     });
   } catch (error) {
     logError("saved_items_merge_failed", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return jsonError(503, "unavailable");
+  }
+}
+
+export async function handleMovedToBagRequest(
+  request: Request,
+  clientSecret: string | undefined,
+  getAdmin: ProxyAdminLoader,
+  nowSeconds?: number,
+): Promise<Response> {
+  if (request.method !== "POST") {
+    return jsonError(405, "method_not_allowed");
+  }
+  const verified = verifyAppProxyQuery(
+    queryStringFrom(request),
+    clientSecret,
+    nowSeconds,
+  );
+  if (!verified.ok) {
+    return jsonError(verified.status, "unauthorized");
+  }
+  if (!verified.loggedInCustomerId) {
+    return jsonError(401, "unauthorized");
+  }
+  const body = await readBody(request);
+  customerIdFromBody(body);
+  const input = parseWriteInput(body);
+  if (!input.ok) {
+    return jsonError(400, "invalid_request");
+  }
+  try {
+    const admin = await getAdmin(verified.shop);
+    const list = await getList(
+      admin,
+      verified.loggedInCustomerId,
+      input.marketKey,
+    );
+    const item = list.find((entry) => String(entry.p) === input.productId);
+    if (item) {
+      await recordSavedItemMovedToBag(
+        admin,
+        verified.loggedInCustomerId,
+        item,
+        input.marketKey,
+        localeFrom(body),
+      );
+    }
+    scheduleKlaviyoDrain(admin);
+    return Response.json({ ok: true });
+  } catch (error) {
+    logError("saved_items_moved_to_bag_failed", {
       error: error instanceof Error ? error.message : String(error),
     });
     return jsonError(503, "unavailable");

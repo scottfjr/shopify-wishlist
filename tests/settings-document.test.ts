@@ -18,7 +18,11 @@ describe("settings document defaults and damage", () => {
     expect(parsed.retentionDays).toBe(365);
     expect(parsed.expiryEnabled).toBe(true);
     expect(parsed.importBatchRetentionDays).toBe(90);
+    expect(parsed.sendImportEvents).toBe(false);
+    expect(parsed.klaviyoEnabled).toBe(true);
+    expect(parsed.klaviyoOutboxRetentionDays).toBe(7);
     expect(resolveMarketSettings(parsed, "uk").enabled).toBe(true);
+    expect(resolveMarketSettings(parsed, "uk").klaviyoEnabled).toBe(true);
     expect(settingsAreDamaged(parsed.damage)).toBe(false);
   });
 

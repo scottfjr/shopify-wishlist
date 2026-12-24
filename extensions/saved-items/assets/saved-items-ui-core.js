@@ -169,10 +169,14 @@
 
   function postProxy(state, path, body) {
     var base = state.proxyPath || "/apps/saved-items";
+    var payload = body || {};
+    if (state && state.locale && payload.locale == null) {
+      payload.locale = state.locale;
+    }
     return fetch(base + path, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify(body),
+      body: JSON.stringify(payload),
     }).then(function (response) {
       if (!response.ok) throw new Error("proxy_failed");
       return response.json();

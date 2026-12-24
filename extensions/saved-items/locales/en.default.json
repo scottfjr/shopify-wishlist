@@ -34,5 +34,12 @@
   "bag_failed": "Could not add this item to the bag. Please try again.",
   "cart_move_to_saved": "Move to saved items",
   "cart_move_failed": "Could not move this item to saved items. Please try again.",
-  "cart_move_saved_unremoved": "Saved, but this item could not be confirmed as removed from the bag."
+  "cart_move_saved_unremoved": "Saved, but this item could not be confirmed as removed from the bag.",
+  "saved_page_notify_me": "Notify me",
+  "saved_page_notify_email": "Email",
+  "saved_page_notify_size": "Choose a size",
+  "saved_page_notify_consent_required": "Consent is required for an alert.",
+  "saved_page_notify_success": "You're on the list. We'll let you know when it's back.",
+  "saved_page_notify_cannot_offer": "Alerts cannot be offered for this item.",
+  "saved_page_notify_submit": "Notify me"
 }
