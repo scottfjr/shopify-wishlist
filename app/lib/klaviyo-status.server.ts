@@ -1,8 +1,7 @@
 import { adminJson, type AdminGraphqlClient } from "./admin";
-import {
-  klaviyoEventsConfigured,
-  klaviyoListId,
-} from "./klaviyo-config.server";
+import { klaviyoEventsConfigured } from "./klaviyo-config.server";
+import { resolvedKlaviyoListId } from "./settings-document";
+import { readStoredSettings } from "./settings.server";
 
 const READ_FAULT = `#graphql
   query KlaviyoConfigurationFault {
@@ -157,17 +156,20 @@ export async function klaviyoScreenState(
   admin: AdminGraphqlClient,
 ): Promise<
   | "not configured"
+  | "back-in-stock not configured"
   | "configuration fault"
   | "configuration fault; back-in-stock not configured"
   | "configured"
 > {
   if (!klaviyoEventsConfigured()) return "not configured";
+  const stored = await readStoredSettings(admin);
+  const listId = resolvedKlaviyoListId(stored.parsed);
   const fault = await readConfigurationFault(admin);
-  if (fault && !klaviyoListId()) {
+  if (fault && !listId) {
     return "configuration fault; back-in-stock not configured";
   }
   if (fault) return "configuration fault";
-  if (!klaviyoListId()) return "not configured";
+  if (!listId) return "back-in-stock not configured";
   return "configured";
 }
 

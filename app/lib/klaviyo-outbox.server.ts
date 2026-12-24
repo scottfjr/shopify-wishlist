@@ -458,12 +458,9 @@ async function writeState(
   handle: string,
   state: OutboxState,
   compareDigest: string | null,
+  bounded = false,
 ): Promise<"written" | "stale"> {
-  const result = await adminJson<{
-    metafieldsSet: {
-      userErrors: Array<{ code?: string | null; message: string }>;
-    };
-  }>(admin, SET_STATE, {
+  const variables = {
     metafields: [
       {
         ownerId,
@@ -474,7 +471,18 @@ async function writeState(
         compareDigest,
       },
     ],
-  });
+  };
+  const result = bounded
+    ? await boundedAdminJson<{
+        metafieldsSet: {
+          userErrors: Array<{ code?: string | null; message: string }>;
+        };
+      }>(admin, SET_STATE, variables)
+    : await adminJson<{
+        metafieldsSet: {
+          userErrors: Array<{ code?: string | null; message: string }>;
+        };
+      }>(admin, SET_STATE, variables);
   if (!result.metafieldsSet.userErrors.length) return "written";
   if (result.metafieldsSet.userErrors.some((error) => error.code === "STALE_OBJECT")) {
     return "stale";
@@ -542,23 +550,10 @@ export async function enqueueOutboxEntry(
           "outbox create failed",
       );
     }
-    const ownerId = await shopId(admin);
-    const written = await writeState(
+    await initializeOutboxState(
       admin,
-      ownerId,
       created.metaobjectCreate.metaobject.handle,
-      {
-        status: "pending",
-        attempts: 0,
-        lastError: null,
-        sentAt: null,
-        nextAttemptAt: null,
-      },
-      null,
     );
-    if (written !== "written") {
-      throw new Error("outbox state create failed");
-    }
     await closeCustomerQueueSeq(admin, input.customerId, queueSeq);
     return eventId;
   } finally {
@@ -569,14 +564,44 @@ export async function enqueueOutboxEntry(
 async function readState(
   admin: AdminGraphqlClient,
   handle: string,
+  bounded = false,
 ): Promise<{ state: OutboxState; digest: string | null }> {
-  const data = await adminJson<{
-    shop: { metafield: { value: string; compareDigest: string } | null };
-  }>(admin, READ_STATE, { key: stateKey(handle) });
+  const data = bounded
+    ? await boundedAdminJson<{
+        shop: { metafield: { value: string; compareDigest: string } | null };
+      }>(admin, READ_STATE, { key: stateKey(handle) })
+    : await adminJson<{
+        shop: { metafield: { value: string; compareDigest: string } | null };
+      }>(admin, READ_STATE, { key: stateKey(handle) });
   return {
     state: parseState(data.shop.metafield?.value ?? null),
     digest: data.shop.metafield?.compareDigest ?? null,
   };
+}
+
+async function initializeOutboxState(
+  admin: AdminGraphqlClient,
+  handle: string,
+): Promise<void> {
+  const ownerId = await shopId(admin);
+  const pending: OutboxState = {
+    status: "pending",
+    attempts: 0,
+    lastError: null,
+    sentAt: null,
+    nextAttemptAt: null,
+  };
+  try {
+    const written = await writeState(admin, ownerId, handle, pending, null, true);
+    if (written === "written") return;
+  } catch (error) {
+    const existing = await readState(admin, handle, true);
+    if (existing.digest) return;
+    throw error;
+  }
+  const existing = await readState(admin, handle, true);
+  if (existing.digest) return;
+  throw new Error("outbox state create failed");
 }
 
 export async function listOutboxEntries(

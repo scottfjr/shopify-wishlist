@@ -18,10 +18,6 @@ export function klaviyoApiKey(): string {
   return envValue("KLAVIYO_API_KEY");
 }
 
-export function klaviyoListId(): string {
-  return envValue("KLAVIYO_LIST_ID");
-}
-
 export function klaviyoBaseUrl(): string {
   return envValue("KLAVIYO_API_BASE_URL") || DEFAULT_KLAVIYO_API_BASE_URL;
 }
@@ -34,17 +30,17 @@ export function readKlaviyoEventsConfig(): KlaviyoEventsConfig | null {
   return { apiKey, baseUrl: klaviyoBaseUrl() };
 }
 
-export function readKlaviyoConfig(): KlaviyoConfig | null {
+export function readKlaviyoConfig(listId: string): KlaviyoConfig | null {
   const events = readKlaviyoEventsConfig();
-  const listId = klaviyoListId();
-  if (!events || !listId) return null;
-  return { ...events, listId };
+  const trimmed = listId.trim();
+  if (!events || !trimmed) return null;
+  return { ...events, listId: trimmed };
 }
 
 export function klaviyoEventsConfigured(): boolean {
   return readKlaviyoEventsConfig() !== null;
 }
 
-export function klaviyoIsConfigured(): boolean {
-  return readKlaviyoConfig() !== null;
+export function klaviyoIsConfigured(listId: string): boolean {
+  return readKlaviyoConfig(listId) !== null;
 }

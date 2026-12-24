@@ -21,6 +21,7 @@ describe("settings document defaults and damage", () => {
     expect(parsed.sendImportEvents).toBe(false);
     expect(parsed.klaviyoEnabled).toBe(true);
     expect(parsed.klaviyoOutboxRetentionDays).toBe(7);
+    expect(parsed.klaviyoListId).toBe("");
     expect(resolveMarketSettings(parsed, "uk").enabled).toBe(true);
     expect(resolveMarketSettings(parsed, "uk").klaviyoEnabled).toBe(true);
     expect(settingsAreDamaged(parsed.damage)).toBe(false);
@@ -58,6 +59,13 @@ describe("settings document defaults and damage", () => {
     expect(resolveMarketSettings(parsed, "uk").enabled).toBe(false);
     expect(parsed.damage.markers).toBe(true);
     expect(parsed.damage.footprint).toBe(true);
+    expect(settingsAreDamaged(parsed.damage)).toBe(true);
+  });
+
+  it("treats a present non-text list id as damage", () => {
+    const parsed = parseSettingsDocument(JSON.stringify({ klaviyoListId: 12 }));
+    expect(parsed.damage.klaviyoListId).toBe(true);
+    expect(parsed.klaviyoListId).toBeNull();
     expect(settingsAreDamaged(parsed.damage)).toBe(true);
   });
 });

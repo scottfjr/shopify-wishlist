@@ -15,6 +15,7 @@ export const DEFAULT_SETTINGS = {
   sendImportEvents: false,
   klaviyoEnabled: true,
   klaviyoOutboxRetentionDays: 7,
+  klaviyoListId: "",
 };
 
 export const MARKER_DEFAULTS = {
@@ -107,6 +108,7 @@ export type SettingsDamage = {
   sendImportEvents: boolean;
   klaviyoEnabled: boolean;
   klaviyoOutboxRetentionDays: boolean;
+  klaviyoListId: boolean;
   backInStockConsentLabels: boolean;
   markers: boolean;
   footprint: boolean;
@@ -135,6 +137,7 @@ export type ParsedSettings = {
   sendImportEvents: boolean | null;
   klaviyoEnabled: boolean | null;
   klaviyoOutboxRetentionDays: number | null;
+  klaviyoListId: string | null;
   backInStockConsentLabels: Record<string, string>;
   markets: Record<string, MarketOverride>;
 };
@@ -169,6 +172,7 @@ function emptyDamage(): SettingsDamage {
     sendImportEvents: false,
     klaviyoEnabled: false,
     klaviyoOutboxRetentionDays: false,
+    klaviyoListId: false,
     backInStockConsentLabels: false,
     markers: false,
     footprint: false,
@@ -350,6 +354,7 @@ export function parseSettingsDocument(rawValue: string | null): ParsedSettings {
       sendImportEvents: DEFAULT_SETTINGS.sendImportEvents,
       klaviyoEnabled: DEFAULT_SETTINGS.klaviyoEnabled,
       klaviyoOutboxRetentionDays: DEFAULT_SETTINGS.klaviyoOutboxRetentionDays,
+      klaviyoListId: DEFAULT_SETTINGS.klaviyoListId,
       backInStockConsentLabels: {},
       markets: {},
     };
@@ -436,6 +441,16 @@ export function parseSettingsDocument(rawValue: string | null): ParsedSettings {
       logError("settings_damaged", { setting: "klaviyoOutboxRetentionDays" });
     },
   );
+  let klaviyoListId: string | null = DEFAULT_SETTINGS.klaviyoListId;
+  if ("klaviyoListId" in raw && raw.klaviyoListId !== undefined) {
+    if (typeof raw.klaviyoListId !== "string") {
+      damage.klaviyoListId = true;
+      klaviyoListId = null;
+      logError("settings_damaged", { setting: "klaviyoListId" });
+    } else {
+      klaviyoListId = raw.klaviyoListId.trim();
+    }
+  }
   const backInStockConsentLabels =
     parseConsentLabels(raw.backInStockConsentLabels, () => {
       damage.backInStockConsentLabels = true;
@@ -550,6 +565,7 @@ export function parseSettingsDocument(rawValue: string | null): ParsedSettings {
     sendImportEvents,
     klaviyoEnabled,
     klaviyoOutboxRetentionDays,
+    klaviyoListId,
     backInStockConsentLabels,
     markets,
   };
@@ -564,6 +580,7 @@ function damagedDocument(damage: SettingsDamage): ParsedSettings {
   damage.sendImportEvents = true;
   damage.klaviyoEnabled = true;
   damage.klaviyoOutboxRetentionDays = true;
+  damage.klaviyoListId = true;
   damage.backInStockConsentLabels = true;
   damage.markers = true;
   damage.footprint = true;
@@ -579,6 +596,7 @@ function damagedDocument(damage: SettingsDamage): ParsedSettings {
     sendImportEvents: null,
     klaviyoEnabled: null,
     klaviyoOutboxRetentionDays: null,
+    klaviyoListId: null,
     backInStockConsentLabels: {},
     markets: {},
   };
@@ -595,6 +613,7 @@ export function settingsAreDamaged(damage: SettingsDamage): boolean {
     damage.sendImportEvents ||
     damage.klaviyoEnabled ||
     damage.klaviyoOutboxRetentionDays ||
+    damage.klaviyoListId ||
     damage.backInStockConsentLabels ||
     damage.markers ||
     damage.footprint
@@ -610,6 +629,11 @@ export function settingsAreDamaged(damage: SettingsDamage): boolean {
       entry.klaviyoEnabled ||
       entry.backInStockConsentLabels,
   );
+}
+
+export function resolvedKlaviyoListId(parsed: ParsedSettings): string {
+  if (parsed.damage.klaviyoListId || parsed.klaviyoListId == null) return "";
+  return parsed.klaviyoListId;
 }
 
 export function resolveMarketSettings(

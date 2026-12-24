@@ -6,7 +6,6 @@ import {
 } from "./klaviyo-client.server";
 import {
   klaviyoEventsConfigured,
-  klaviyoListId,
   readKlaviyoConfig,
 } from "./klaviyo-config.server";
 import { readCustomerContact } from "./klaviyo-customer.server";
@@ -17,7 +16,11 @@ import {
   verifyAppProxyQuery,
 } from "./proxy-auth.server";
 import { isMarketKey, isShopifyResourceId } from "./saved-items-ids";
-import { consentLabelFor, resolveMarketSettings } from "./settings-document";
+import {
+  consentLabelFor,
+  resolvedKlaviyoListId,
+  resolveMarketSettings,
+} from "./settings-document";
 import { readStoredSettings } from "./settings.server";
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -63,8 +66,8 @@ function subscriptionAccepted(status: number): boolean {
   return status === 202 || status === 200;
 }
 
-function backInStockOffered(): boolean {
-  return klaviyoEventsConfigured() && Boolean(klaviyoListId());
+function backInStockOffered(listId: string): boolean {
+  return klaviyoEventsConfigured() && Boolean(listId);
 }
 
 async function readBody(request: Request): Promise<Record<string, unknown>> {
@@ -111,8 +114,9 @@ export async function handleBackInStockRequest(
     const stored = await readStoredSettings(admin);
     const resolved = resolveMarketSettings(stored.parsed, marketKey);
     const label = consentLabelFor(stored.parsed, marketKey, language);
+    const listId = resolvedKlaviyoListId(stored.parsed);
     const offered =
-      backInStockOffered() &&
+      backInStockOffered(listId) &&
       resolved.klaviyoEnabled &&
       !resolved.klaviyoDamaged &&
       Boolean(label);
@@ -154,8 +158,9 @@ export async function handleBackInStockRequest(
   const stored = await readStoredSettings(admin);
   const resolved = resolveMarketSettings(stored.parsed, marketKey);
   const label = consentLabelFor(stored.parsed, marketKey, language);
+  const listId = resolvedKlaviyoListId(stored.parsed);
   if (
-    !backInStockOffered() ||
+    !backInStockOffered(listId) ||
     !resolved.klaviyoEnabled ||
     resolved.klaviyoDamaged ||
     !label
@@ -187,7 +192,7 @@ export async function handleBackInStockRequest(
     return Response.json({ error: "unavailable" }, { status: 409 });
   }
 
-  const config = readKlaviyoConfig();
+  const config = readKlaviyoConfig(listId);
   if (!config) {
     return Response.json({ error: "unavailable" }, { status: 409 });
   }

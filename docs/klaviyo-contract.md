@@ -121,9 +121,9 @@ proxy:
 
 The Shopify catalog variant id is `$shopify:::$default:::<variantId>`,
 placed on the `catalog-variant` relationship. The list is
-`KLAVIYO_LIST_ID`. With no list id, back-in-stock is not offered.
-Events and profile summaries still enqueue and drain when
-`KLAVIYO_API_KEY` is set.
+the consent list ID stored in the settings document. With no list id,
+back-in-stock is not offered. Events and profile summaries still
+enqueue and drain when `KLAVIYO_API_KEY` is set.
 
 The list subscription is invoked only after a fresh, explicit consent
 captured on the form, and only after the back-in-stock subscription
@@ -150,10 +150,14 @@ known difference from Klaviyo's optional checkbox.
 ## Configuration
 
 Events and profile summaries are inert only when `KLAVIYO_API_KEY` is
-unset. Back-in-stock also needs `KLAVIYO_LIST_ID`. The settings screen
-shows `not configured` when either value is missing, `configuration
-fault`, or `configured`. A missing level 2 email read is a
-configuration fault: outbox rows stay pending.
+unset. The API key stays in the environment. The consent list ID is a
+settings document value, edited on the admin settings screen.
+Back-in-stock needs that list ID. The settings screen shows `not
+configured` when the key is missing, `back-in-stock not configured`
+when the key is present and the list ID is not, `configuration fault`,
+or `configured`. A missing level 2 email read is a configuration
+fault: outbox rows stay pending. With only the key set, that fault is
+shown beside the missing back-in-stock configuration.
 
 Customer email and locale come from the Admin API
 `Customer.defaultEmailAddress` and `Customer.locale`. Those fields need

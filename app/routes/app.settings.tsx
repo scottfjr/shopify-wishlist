@@ -20,6 +20,7 @@ import {
   MARKER_DEFAULTS,
   footprintPixels,
   markerValue,
+  resolvedKlaviyoListId,
 } from "../lib/settings-document";
 import {
   defaultMarkerForm,
@@ -28,6 +29,7 @@ import {
 } from "../lib/settings-validate";
 import { staffIdentity } from "../lib/staff.server";
 import { scheduleKlaviyoDrain } from "../lib/klaviyo-drain.server";
+import { klaviyoApiKey } from "../lib/klaviyo-config.server";
 import { klaviyoScreenState } from "../lib/klaviyo-status.server";
 import { logError } from "../lib/log.server";
 
@@ -132,6 +134,8 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       2,
     ),
     klaviyoState: await klaviyoScreenState(admin),
+    klaviyoApiKeyPresent: Boolean(klaviyoApiKey()),
+    klaviyoListId: resolvedKlaviyoListId(stored.parsed),
     markets: markets
       .filter((market) => market.key)
       .map((market) => {
@@ -194,6 +198,7 @@ function readForm(form: FormData): SettingsFormInput {
     sendImportEvents: String(form.get("sendImportEvents") ?? ""),
     klaviyoEnabled: String(form.get("klaviyoEnabled") ?? ""),
     klaviyoOutboxRetentionDays: String(form.get("klaviyoOutboxRetentionDays") ?? ""),
+    klaviyoListId: String(form.get("klaviyoListId") ?? ""),
     backInStockConsentLabels: String(form.get("backInStockConsentLabels") ?? ""),
     markets,
     tileContainerSelector: String(form.get("tileContainerSelector") ?? ""),
@@ -322,8 +327,21 @@ export default function SettingsPage() {
           </label>
         </s-section>
 
-        <s-section heading="Klaviyo">
+        <s-section heading="Klaviyo connection">
+          <s-paragraph>
+            API key: {data.klaviyoApiKeyPresent ? "present" : "missing"}
+          </s-paragraph>
+          <label>
+            Consent list ID
+            <input name="klaviyoListId" defaultValue={data.klaviyoListId} />
+          </label>
+          <s-paragraph>
+            Enablement: {data.klaviyoEnabled === "off" ? "off" : "on"}
+          </s-paragraph>
           <s-paragraph>Integration: {data.klaviyoState}</s-paragraph>
+        </s-section>
+
+        <s-section heading="Klaviyo">
           <label>
             Send import events
             <select name="sendImportEvents" defaultValue={data.sendImportEvents}>

@@ -4,18 +4,36 @@ import {
   klaviyoScreenState,
   writeConfigurationFault,
 } from "../app/lib/klaviyo-status.server";
+import { existingDefinitionResponse } from "./definition-mocks";
 
 afterEach(() => {
   delete process.env.KLAVIYO_API_KEY;
-  delete process.env.KLAVIYO_LIST_ID;
 });
 
-function faultAdmin(): AdminGraphqlClient {
+function faultAdmin(settings: Record<string, unknown> = {}): AdminGraphqlClient {
   let fault: string | null = null;
   return {
     async graphql(query, request) {
-      if (query.includes("KlaviyoFaultShop")) {
-        return Response.json({ data: { shop: { id: "gid://shopify/Shop/1" } } });
+      const existing = existingDefinitionResponse(query);
+      if (existing) return existing;
+      if (query.includes("KlaviyoFaultShop") || query.includes("ShopSavedItemsSettings")) {
+        return Response.json({
+          data: {
+            shop: {
+              id: "gid://shopify/Shop/1",
+              metafield: query.includes("ShopSavedItemsSettings")
+                ? {
+                    value: JSON.stringify({
+                      savedItemsLimit: 250,
+                      unavailableItems: "show",
+                      ...settings,
+                    }),
+                    compareDigest: "digest-1",
+                  }
+                : null,
+            },
+          },
+        });
       }
       if (query.includes("SetKlaviyoConfigurationFault")) {
         const metafields = (request?.variables?.metafields ?? []) as Array<{
@@ -44,5 +62,16 @@ describe("settings Klaviyo state", () => {
     await expect(klaviyoScreenState(admin)).resolves.toBe(
       "configuration fault; back-in-stock not configured",
     );
+  });
+
+  it("shows no key, key without list id, and configured from settings", async () => {
+    await expect(klaviyoScreenState(faultAdmin())).resolves.toBe("not configured");
+    process.env.KLAVIYO_API_KEY = "pk_test";
+    await expect(klaviyoScreenState(faultAdmin())).resolves.toBe(
+      "back-in-stock not configured",
+    );
+    await expect(
+      klaviyoScreenState(faultAdmin({ klaviyoListId: "LIST1" })),
+    ).resolves.toBe("configured");
   });
 });

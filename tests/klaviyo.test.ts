@@ -51,7 +51,6 @@ afterEach(() => {
   setEnqueueRequestBoundForTests(null);
   clearActiveReservationsForTests();
   delete process.env.KLAVIYO_API_KEY;
-  delete process.env.KLAVIYO_LIST_ID;
   setKlaviyoTransportForTests(null);
   resetBackInStockRateLimitForTests();
 });
@@ -69,7 +68,9 @@ function signedQuery(overrides: Record<string, string> = {}): string {
   );
 }
 
-function settingsAdmin(settings: Record<string, unknown> = {}): AdminGraphqlClient {
+function settingsAdmin(
+  settings: Record<string, unknown> = { klaviyoListId: "LIST1" },
+): AdminGraphqlClient {
   return {
     async graphql(query) {
       const existing = existingDefinitionResponse(query);
@@ -116,12 +117,11 @@ function settingsAdmin(settings: Record<string, unknown> = {}): AdminGraphqlClie
 describe("Klaviyo configuration", () => {
   it("needs a key for events and a list id for back-in-stock", () => {
     expect(klaviyoEventsConfigured()).toBe(false);
-    expect(klaviyoIsConfigured()).toBe(false);
+    expect(klaviyoIsConfigured("")).toBe(false);
     process.env.KLAVIYO_API_KEY = "pk_test";
     expect(klaviyoEventsConfigured()).toBe(true);
-    expect(klaviyoIsConfigured()).toBe(false);
-    process.env.KLAVIYO_LIST_ID = "LIST1";
-    expect(klaviyoIsConfigured()).toBe(true);
+    expect(klaviyoIsConfigured("")).toBe(false);
+    expect(klaviyoIsConfigured("LIST1")).toBe(true);
   });
 });
 
@@ -265,7 +265,7 @@ describe("back-in-stock proxy", () => {
         `https://app.example/apps/saved-items/back-in-stock?${query}`,
       ),
       SECRET,
-      async () => settingsAdmin(),
+      async () => settingsAdmin({}),
       NOW,
     );
     expect(await response.json()).toMatchObject({ offered: false });
@@ -273,7 +273,6 @@ describe("back-in-stock proxy", () => {
 
   it("refuses a submit with the consent box unchecked", async () => {
     process.env.KLAVIYO_API_KEY = "pk_test";
-    process.env.KLAVIYO_LIST_ID = "LIST1";
     const query = signedQuery();
     const response = await handleBackInStockRequest(
       new Request(`https://app.example/apps/saved-items/back-in-stock?${query}`, {
@@ -297,7 +296,6 @@ describe("back-in-stock proxy", () => {
 
   it("subscribes a signed-in shopper with the record email, then the list", async () => {
     process.env.KLAVIYO_API_KEY = "pk_test";
-    process.env.KLAVIYO_LIST_ID = "LIST1";
     const calls: Array<{ url: string; body: string }> = [];
     setKlaviyoTransportForTests(async (url, init) => {
       calls.push({ url, body: init.body });
@@ -334,7 +332,6 @@ describe("back-in-stock proxy", () => {
 
   it("rate-limits a guest email and product pair", async () => {
     process.env.KLAVIYO_API_KEY = "pk_test";
-    process.env.KLAVIYO_LIST_ID = "LIST1";
     setKlaviyoTransportForTests(async () => ({
       status: 202,
       body: "",
@@ -377,7 +374,6 @@ describe("back-in-stock proxy", () => {
 
   it("refuses a malformed guest email and treats a duplicate as success", async () => {
     process.env.KLAVIYO_API_KEY = "pk_test";
-    process.env.KLAVIYO_LIST_ID = "LIST1";
     const query = signedQuery({ logged_in_customer_id: "" });
     const bad = await handleBackInStockRequest(
       new Request(`https://app.example/apps/saved-items/back-in-stock?${query}`, {
@@ -426,7 +422,6 @@ describe("back-in-stock proxy", () => {
 
   it("returns cannot_offer when Klaviyo rejects a continue-selling product", async () => {
     process.env.KLAVIYO_API_KEY = "pk_test";
-    process.env.KLAVIYO_LIST_ID = "LIST1";
     setKlaviyoTransportForTests(async () => ({
       status: 400,
       body: "Cannot subscribe to a variant that is continue selling",
@@ -455,7 +450,6 @@ describe("back-in-stock proxy", () => {
 
   it("does not treat an unrelated 409 as a duplicate subscription", async () => {
     process.env.KLAVIYO_API_KEY = "pk_test";
-    process.env.KLAVIYO_LIST_ID = "LIST1";
     const calls: string[] = [];
     setKlaviyoTransportForTests(async (url) => {
       calls.push(url);
@@ -517,7 +511,6 @@ describe("outbox enqueue and drain", () => {
 
   it("sends a held event with historical true and backfill true", async () => {
     process.env.KLAVIYO_API_KEY = "pk_test";
-    process.env.KLAVIYO_LIST_ID = "LIST1";
     const sent: unknown[] = [];
     setKlaviyoTransportForTests(async (_url, init) => {
       sent.push(JSON.parse(init.body));
@@ -701,6 +694,8 @@ function memoryOutboxAdmin(options?: {
   staleHeldList?: boolean;
   initialSequences?: Record<string, string>;
   holdShopLookup?: Promise<void>;
+  holdInitialStateWrite?: Promise<void>;
+  listId?: string;
   customerIds?: Record<string, string>;
 }): AdminGraphqlClient {
   const rows = options?.rows ?? [];
@@ -717,6 +712,7 @@ function memoryOutboxAdmin(options?: {
   let digestSeq = 1;
   let seqDigest = 1;
   let creates = 0;
+  let heldInitialStateWrite = false;
   let heldClaimedRead = false;
   let listFailed = false;
   let listCalls = 0;
@@ -807,6 +803,28 @@ function memoryOutboxAdmin(options?: {
           value: string;
           compareDigest?: string | null;
         }>;
+        if (
+          options?.holdInitialStateWrite &&
+          !heldInitialStateWrite &&
+          !metafields[0]!.key.startsWith("klaviyo_qseq_") &&
+          (metafields[0]!.compareDigest ?? null) == null
+        ) {
+          heldInitialStateWrite = true;
+          await Promise.race([
+            options.holdInitialStateWrite,
+            new Promise((_, reject) => {
+              const signal = request?.signal;
+              if (!signal) return;
+              if (signal.aborted) {
+                reject(signal.reason ?? new Error("aborted"));
+                return;
+              }
+              signal.addEventListener("abort", () => {
+                reject(signal.reason ?? new Error("aborted"));
+              });
+            }),
+          ]);
+        }
         if (metafields[0]!.key.startsWith("klaviyo_qseq_")) {
           const key = metafields[0]!.key;
           const expected = metafields[0]!.compareDigest ?? null;
@@ -977,6 +995,7 @@ function memoryOutboxAdmin(options?: {
                 value: JSON.stringify({
                   savedItemsLimit: 250,
                   sendImportEvents: true,
+                  ...(options?.listId ? { klaviyoListId: options.listId } : {}),
                 }),
                 compareDigest: "s1",
               },
@@ -2040,5 +2059,102 @@ describe("round 7 contended reservation registration", () => {
     expect(order.indexOf("Saved Item")).toBeLessThan(
       order.indexOf("Removed Saved Item"),
     );
+  });
+});
+
+describe("round 8 initial state and settings list id", () => {
+  const item = {
+    p: "111",
+    v: "222",
+    t: "2026-12-24T10:00:00.000Z",
+    i: null,
+    s: "storefront",
+    w: "pdp" as const,
+    pr: { amount: "20.00", currency: "GBP" },
+  };
+
+  it("adopts a drain write and still queues one summary", async () => {
+    process.env.KLAVIYO_API_KEY = "pk_test";
+    const sent: string[] = [];
+    setKlaviyoTransportForTests(async (url) => {
+      sent.push(url);
+      return { status: 202, body: "", retryAfterMs: null };
+    });
+    let releaseState: () => void = () => undefined;
+    const holdInitialStateWrite = new Promise<void>((resolve) => {
+      releaseState = resolve;
+    });
+    const admin = memoryOutboxAdmin({ holdInitialStateWrite });
+    const save = enqueueSavedItem(
+      {
+        admin,
+        customerId: "42",
+        marketKey: MARKET,
+        locale: "en",
+        languageSource: "shopper",
+      },
+      item,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    await drainKlaviyoOutbox(admin);
+    expect(sent.filter((url) => url.includes("/api/events"))).toHaveLength(1);
+    releaseState();
+    await save;
+    await drainKlaviyoOutbox(admin);
+    expect(sent.filter((url) => url.includes("/api/events"))).toHaveLength(1);
+    expect(sent.filter((url) => url.includes("/api/profile-import"))).toHaveLength(1);
+  });
+
+  it("adopts an existing state when the initial write times out", async () => {
+    process.env.KLAVIYO_API_KEY = "pk_test";
+    setEnqueueRequestBoundForTests(150);
+    const sent: string[] = [];
+    setKlaviyoTransportForTests(async (url) => {
+      sent.push(url);
+      return { status: 202, body: "", retryAfterMs: null };
+    });
+    const holdInitialStateWrite = new Promise<void>(() => undefined);
+    const admin = memoryOutboxAdmin({ holdInitialStateWrite });
+    const save = enqueueSavedItem(
+      {
+        admin,
+        customerId: "42",
+        marketKey: MARKET,
+        locale: "en",
+        languageSource: "shopper",
+      },
+      item,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await drainKlaviyoOutbox(admin);
+    await save;
+    await drainKlaviyoOutbox(admin);
+    expect(sent.filter((url) => url.includes("/api/events"))).toHaveLength(1);
+    expect(sent.filter((url) => url.includes("/api/profile-import"))).toHaveLength(1);
+  });
+
+  it("offers back-in-stock from the settings list id and not from the environment", async () => {
+    process.env.KLAVIYO_API_KEY = "pk_test";
+    process.env.KLAVIYO_LIST_ID = "ENVLIST";
+    const query = signedQuery({ marketKey: MARKET, language: "en" });
+    const missing = await handleBackInStockRequest(
+      new Request(
+        `https://app.example/apps/saved-items/back-in-stock?${query}`,
+      ),
+      SECRET,
+      async () => settingsAdmin({}),
+      NOW,
+    );
+    expect(await missing.json()).toMatchObject({ offered: false });
+    const offered = await handleBackInStockRequest(
+      new Request(
+        `https://app.example/apps/saved-items/back-in-stock?${query}`,
+      ),
+      SECRET,
+      async () => settingsAdmin({ klaviyoListId: "LIST1" }),
+      NOW,
+    );
+    expect(await offered.json()).toMatchObject({ offered: true });
+    delete process.env.KLAVIYO_LIST_ID;
   });
 });

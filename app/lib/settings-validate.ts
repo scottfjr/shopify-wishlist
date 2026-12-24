@@ -32,6 +32,7 @@ export type SettingsFormInput = {
   sendImportEvents?: string;
   klaviyoEnabled?: string;
   klaviyoOutboxRetentionDays?: string;
+  klaviyoListId?: string;
   backInStockConsentLabels?: string;
   markets: Record<string, MarketFormValue>;
   tileContainerSelector: string;
@@ -62,6 +63,7 @@ export type ValidatedSettingsWrite = {
   sendImportEvents: boolean;
   klaviyoEnabled: boolean;
   klaviyoOutboxRetentionDays: number;
+  klaviyoListId: string;
   backInStockConsentLabels: Record<string, string>;
   markets: Record<string, MarketOverride>;
   markers: Record<string, unknown>;
@@ -241,6 +243,7 @@ export function validateSettingsForm(input: SettingsFormInput): ValidatedSetting
     input.backInStockConsentLabels ?? "{}",
     "Back-in-stock consent labels",
   );
+  const klaviyoListId = (input.klaviyoListId ?? "").trim();
 
   const markets: Record<string, MarketOverride> = {};
   for (const [marketKey, market] of Object.entries(input.markets)) {
@@ -310,6 +313,7 @@ export function validateSettingsForm(input: SettingsFormInput): ValidatedSetting
     sendImportEvents: sendImportEvents === "on",
     klaviyoEnabled: klaviyoEnabled === "on",
     klaviyoOutboxRetentionDays,
+    klaviyoListId,
     backInStockConsentLabels,
     markets,
     markers,

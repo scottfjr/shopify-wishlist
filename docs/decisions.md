@@ -1663,3 +1663,36 @@ deadline as the reservation write and the row create, and the
 reservation is dated only after that lookup returns. From the dated
 moment, every remaining enqueue step is deadline-bound.
 
+## D-090 — Initial outbox state adopts a drain write
+
+Date: 24 Dec 2026
+Status: decided for Brief #10 round 8
+
+The initial state write after the outbox row is created uses the same
+30 second request deadline as the rest of the enqueue sequence. A
+drain that sees the row before that state exists treats it as pending
+and can deliver the event. If the enqueue's create-only write then
+conflicts, or the write times out and a state for that row already
+exists, initialisation adopts the existing state, leaves whatever the
+drain recorded, closes the reservation, and continues to the profile
+summary. The summary is queued once. A delivered event is not logged
+as failed.
+
+## D-091 — Consent list ID lives in settings
+
+Date: 24 Dec 2026
+Status: decided (Scott, 24 Dec 2026)
+
+The Klaviyo consent list ID is a settings document value, edited on
+the admin settings screen with the same validation, compare-and-swap
+and change log as the other settings. `KLAVIYO_LIST_ID` is no longer
+read. `KLAVIYO_API_KEY` and `KLAVIYO_API_BASE_URL` stay in the
+environment: secrets live in the host's secret store, never in the
+settings document or the change log. D-075's treatment of the list ID
+as environment configuration is superseded for the list ID only; its
+key scopes stand. With a key and no list ID, events and profile
+summaries still enqueue and drain, and back-in-stock is not offered.
+Setting the list ID on the settings screen offers back-in-stock
+without a redeployment or restart. A present list ID of the wrong
+type is a damaged settings value.
+
