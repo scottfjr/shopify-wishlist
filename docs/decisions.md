@@ -1441,12 +1441,14 @@ carries `historical` for segments and the contract.
 ## D-075 — Klaviyo list id, inert when missing, and key scopes
 
 Date: 24 Dec 2026
-Status: decided (Scott / orchestrator ruling, Brief #10)
+Status: decided (Scott / orchestrator ruling, Brief #10); amended by
+round 1 dispatch, 24 Dec 2026
 
 The consent list is configuration: `KLAVIYO_LIST_ID`. With no list id,
 back-in-stock is not offered and the settings screen shows the
-integration as not configured, the same treatment as a missing
-`KLAVIYO_API_KEY`. Double opt-in follows that list.
+integration as not configured. A missing list id does not stop events
+or profile summaries: only a missing `KLAVIYO_API_KEY` makes the whole
+integration inert. Double opt-in follows that list.
 
 Least-privilege private key scopes:
 
@@ -1503,4 +1505,45 @@ Brief #2 figures in D-007 remain the last measured save costs.
 Re-run `npm run test:load` against the development store once a
 fresh offline session exists, with Klaviyo configured, and record
 the new all-in save cost here.
+
+## D-080 — Drain claims settle before the next row
+
+Date: 24 Dec 2026
+Status: decided for Brief #10 round 1
+
+Each outbox claim is timestamped when it is acquired. The drain
+persists that claim's outcome before touching another row. A thrown
+Klaviyo request counts as a failed attempt. A 429 does not count as a
+failure: the claim is released pending and a shop metafield holds the
+queue-wide backoff, honouring Retry-After. Customer IDs are stored and
+grouped as the decimal Shopify ID. The retention sweep deletes the
+metaobject before its state metafield.
+
+## D-081 — Back-in-stock duplicates are Klaviyo's 202
+
+Date: 24 Dec 2026
+Status: decided for Brief #10 round 1
+
+Klaviyo's Create Back In Stock Subscription guide for revision
+`2026-10-15` says a second request for the same profile and variant is
+not accepted as a new subscription, and a successful request returns
+202 with no body. The app treats 202 or 200 as the duplicate-or-new
+success condition. Any other status, including 409, is a failure.
+
+## D-082 — Event properties flattened for Klaviyo segments
+
+Date: 24 Dec 2026
+Status: decided for Brief #10 round 1 supplement
+
+Klaviyo cannot use nested object values as ordinary event-property
+segment filters. Saved-item events now carry
+`price_when_saved_amount` and `price_when_saved_currency` instead of a
+`price_when_saved` object. When the item holds no price, both
+properties are absent. The market property is `market_key`, the
+app-owned market key. Profile summary property names are unchanged.
+Shopify product and variant IDs in event properties are strings.
+The back-in-stock request already places
+`$shopify:::$default:::<variantId>` on the `catalog-variant`
+relationship. The list subscription does not send
+`historical_import: true`.
 

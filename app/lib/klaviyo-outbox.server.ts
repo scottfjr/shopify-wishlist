@@ -125,6 +125,12 @@ function stateKey(handle: string): string {
   return `klaviyo_outbox_${handle}`.slice(0, 64);
 }
 
+export function canonicalCustomerId(customerId: string): string {
+  const prefix = "gid://shopify/Customer/";
+  if (customerId.startsWith(prefix)) return customerId.slice(prefix.length);
+  return customerId;
+}
+
 function fieldMap(
   fields: Array<{ key: string; value: string | null }>,
 ): Record<string, string> {
@@ -266,7 +272,7 @@ export async function enqueueOutboxEntry(
         { key: "message_type", value: input.messageType },
         { key: "event_type", value: input.eventType },
         { key: "payload", value: JSON.stringify(input.payload) },
-        { key: "customer_id", value: input.customerId },
+        { key: "customer_id", value: canonicalCustomerId(input.customerId) },
         { key: "market_key", value: input.marketKey },
         { key: "occurred_at", value: input.occurredAt },
         { key: "enqueued_at", value: enqueuedAt },
@@ -352,7 +358,9 @@ export async function listOutboxEntries(
           fields.message_type === "profile_summary" ? "profile_summary" : "event",
         eventType: fields.event_type ?? "",
         payload,
-        customerId: fields.customer_id || null,
+        customerId: fields.customer_id
+          ? canonicalCustomerId(fields.customer_id)
+          : null,
         marketKey: fields.market_key ?? "",
         occurredAt: fields.occurred_at ?? "",
         enqueuedAt: fields.enqueued_at ?? "",
@@ -397,6 +405,7 @@ export async function claimOutboxEntry(
   );
   if (written !== "written") return null;
   const stored = await readState(admin, entry.handle);
+  if (stored.state.claimedBy !== claimId) return null;
   return { ...entry, state: stored.state, stateDigest: stored.digest };
 }
 
@@ -420,8 +429,24 @@ export async function deleteSentOutboxEntry(
   admin: AdminGraphqlClient,
   entry: OutboxEntry,
 ): Promise<void> {
+  const deleted = await adminJson<{
+    metaobjectDelete: {
+      deletedId: string | null;
+      userErrors: Array<{ message: string }>;
+    };
+  }>(admin, DELETE_ENTRY, { id: entry.id });
+  if (deleted.metaobjectDelete.userErrors.length || !deleted.metaobjectDelete.deletedId) {
+    logError("klaviyo_outbox_delete_failed", {
+      error:
+        deleted.metaobjectDelete.userErrors.map((error) => error.message).join("; ") ||
+        "metaobject delete was not confirmed",
+    });
+    return;
+  }
   const ownerId = await shopId(admin);
-  await adminJson(admin, DELETE_STATE, {
+  const cleared = await adminJson<{
+    metafieldsDelete: { userErrors: Array<{ message: string }> };
+  }>(admin, DELETE_STATE, {
     metafields: [
       {
         ownerId,
@@ -430,12 +455,9 @@ export async function deleteSentOutboxEntry(
       },
     ],
   });
-  const deleted = await adminJson<{
-    metaobjectDelete: { userErrors: Array<{ message: string }> };
-  }>(admin, DELETE_ENTRY, { id: entry.id });
-  if (deleted.metaobjectDelete.userErrors.length) {
-    logError("klaviyo_outbox_delete_failed", {
-      error: deleted.metaobjectDelete.userErrors
+  if (cleared.metafieldsDelete.userErrors.length) {
+    logError("klaviyo_outbox_state_delete_failed", {
+      error: cleared.metafieldsDelete.userErrors
         .map((error) => error.message)
         .join("; "),
     });

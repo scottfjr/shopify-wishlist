@@ -4,7 +4,11 @@ import {
   klaviyoRequest,
   subscribeProfileBody,
 } from "./klaviyo-client.server";
-import { klaviyoIsConfigured, readKlaviyoConfig } from "./klaviyo-config.server";
+import {
+  klaviyoEventsConfigured,
+  klaviyoListId,
+  readKlaviyoConfig,
+} from "./klaviyo-config.server";
 import { readCustomerContact } from "./klaviyo-customer.server";
 import { scheduleKlaviyoDrain } from "./klaviyo-drain.server";
 import { logError } from "./log.server";
@@ -53,9 +57,14 @@ function continueSelling(body: string): boolean {
   );
 }
 
-function alreadySubscribed(status: number, body: string): boolean {
-  const text = body.toLowerCase();
-  return status === 409 || text.includes("already") || text.includes("duplicate");
+function subscriptionAccepted(status: number): boolean {
+  // Klaviyo accepts a duplicate back-in-stock request with 202 and keeps the
+  // first subscription. There is no separate duplicate error code.
+  return status === 202 || status === 200;
+}
+
+function backInStockOffered(): boolean {
+  return klaviyoEventsConfigured() && Boolean(klaviyoListId());
 }
 
 async function readBody(request: Request): Promise<Record<string, unknown>> {
@@ -103,7 +112,7 @@ export async function handleBackInStockRequest(
     const resolved = resolveMarketSettings(stored.parsed, marketKey);
     const label = consentLabelFor(stored.parsed, marketKey, language);
     const offered =
-      klaviyoIsConfigured() &&
+      backInStockOffered() &&
       resolved.klaviyoEnabled &&
       !resolved.klaviyoDamaged &&
       Boolean(label);
@@ -146,7 +155,7 @@ export async function handleBackInStockRequest(
   const resolved = resolveMarketSettings(stored.parsed, marketKey);
   const label = consentLabelFor(stored.parsed, marketKey, language);
   if (
-    !klaviyoIsConfigured() ||
+    !backInStockOffered() ||
     !resolved.klaviyoEnabled ||
     resolved.klaviyoDamaged ||
     !label
@@ -183,16 +192,20 @@ export async function handleBackInStockRequest(
     return Response.json({ error: "unavailable" }, { status: 409 });
   }
 
-  const subscription = await klaviyoRequest(
-    config,
-    "/api/back-in-stock-subscriptions",
-    backInStockBody({ email, variantId }),
-  );
-  if (
-    subscription.status !== 202 &&
-    subscription.status !== 200 &&
-    !alreadySubscribed(subscription.status, subscription.body)
-  ) {
+  let subscription;
+  try {
+    subscription = await klaviyoRequest(
+      config,
+      "/api/back-in-stock-subscriptions",
+      backInStockBody({ email, variantId }),
+    );
+  } catch (error) {
+    logError("klaviyo_back_in_stock_failed", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return Response.json({ error: "unavailable" }, { status: 503 });
+  }
+  if (!subscriptionAccepted(subscription.status)) {
     logError("klaviyo_back_in_stock_failed", { error: subscription.body });
     if (continueSelling(subscription.body)) {
       return Response.json({ error: "cannot_offer" }, { status: 409 });
@@ -200,11 +213,19 @@ export async function handleBackInStockRequest(
     return Response.json({ error: "unavailable" }, { status: 503 });
   }
 
-  const listed = await klaviyoRequest(
-    config,
-    "/api/profile-subscription-bulk-create-jobs",
-    subscribeProfileBody({ email, listId: config.listId }),
-  );
+  let listed;
+  try {
+    listed = await klaviyoRequest(
+      config,
+      "/api/profile-subscription-bulk-create-jobs",
+      subscribeProfileBody({ email, listId: config.listId }),
+    );
+  } catch (error) {
+    logError("klaviyo_back_in_stock_list_failed", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return Response.json({ error: "unavailable" }, { status: 503 });
+  }
   if (listed.status !== 202 && listed.status !== 200) {
     logError("klaviyo_back_in_stock_list_failed", { error: listed.body });
     return Response.json({ error: "unavailable" }, { status: 503 });

@@ -1,10 +1,13 @@
 export const KLAVIYO_REVISION = "2026-10-15";
 export const DEFAULT_KLAVIYO_API_BASE_URL = "https://a.klaviyo.com";
 
-export type KlaviyoConfig = {
+export type KlaviyoEventsConfig = {
   apiKey: string;
-  listId: string;
   baseUrl: string;
+};
+
+export type KlaviyoConfig = KlaviyoEventsConfig & {
+  listId: string;
 };
 
 function envValue(name: string): string {
@@ -23,13 +26,23 @@ export function klaviyoBaseUrl(): string {
   return envValue("KLAVIYO_API_BASE_URL") || DEFAULT_KLAVIYO_API_BASE_URL;
 }
 
-// Both the private key and the consent list are required. A missing list ID
-// is treated the same way as a missing key: the integration stays inert.
-export function readKlaviyoConfig(): KlaviyoConfig | null {
+// Events and profile summaries need only the private key. A missing list ID
+// gates back-in-stock, not the rest of the integration.
+export function readKlaviyoEventsConfig(): KlaviyoEventsConfig | null {
   const apiKey = klaviyoApiKey();
+  if (!apiKey) return null;
+  return { apiKey, baseUrl: klaviyoBaseUrl() };
+}
+
+export function readKlaviyoConfig(): KlaviyoConfig | null {
+  const events = readKlaviyoEventsConfig();
   const listId = klaviyoListId();
-  if (!apiKey || !listId) return null;
-  return { apiKey, listId, baseUrl: klaviyoBaseUrl() };
+  if (!events || !listId) return null;
+  return { ...events, listId };
+}
+
+export function klaviyoEventsConfigured(): boolean {
+  return readKlaviyoEventsConfig() !== null;
 }
 
 export function klaviyoIsConfigured(): boolean {

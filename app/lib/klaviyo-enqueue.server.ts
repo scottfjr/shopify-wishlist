@@ -1,5 +1,6 @@
 import type { AdminGraphqlClient } from "./admin";
-import { klaviyoIsConfigured } from "./klaviyo-config.server";
+import { randomUUID } from "node:crypto";
+import { klaviyoEventsConfigured } from "./klaviyo-config.server";
 import { readProductTitle } from "./klaviyo-catalog.server";
 import {
   METRIC_MOVED,
@@ -13,7 +14,10 @@ import {
   languageIfEnabled,
   marketEnabledLanguages,
 } from "./klaviyo-language.server";
-import { enqueueOutboxEntry } from "./klaviyo-outbox.server";
+import {
+  canonicalCustomerId,
+  enqueueOutboxEntry,
+} from "./klaviyo-outbox.server";
 import { logError } from "./log.server";
 import type { SavedItem } from "./saved-items.server";
 import { parseSettingsDocument, resolveMarketSettings } from "./settings-document";
@@ -35,7 +39,7 @@ async function integrationOn(
   sendImportEvents: boolean;
   parsed: ReturnType<typeof parseSettingsDocument>;
 }> {
-  if (!klaviyoIsConfigured()) {
+  if (!klaviyoEventsConfigured()) {
     return {
       on: false,
       sendImportEvents: false,
@@ -100,30 +104,68 @@ async function enqueueEvent(
     historical: options.historical,
     removalReason: options.removalReason,
   });
-  await enqueueOutboxEntry(context.admin, {
-    messageType: "event",
-    eventType: metric,
+  const customerId = canonicalCustomerId(context.customerId);
+  const occurredAt = options.occurredAt ?? new Date().toISOString();
+  const eventId = randomUUID();
+  const summaryId = randomUUID();
+  const eventEnvelope = {
+    write: "event",
+    customerId,
+    eventId,
+    occurredAt,
+    metric,
     payload,
-    customerId: context.customerId,
     marketKey: context.marketKey,
-    occurredAt: options.occurredAt ?? new Date().toISOString(),
-    languageSource: context.languageSource,
-  });
-  await enqueueOutboxEntry(context.admin, {
-    messageType: "profile_summary",
-    eventType: "profile_summary",
+  };
+  try {
+    await enqueueOutboxEntry(context.admin, {
+      messageType: "event",
+      eventType: metric,
+      payload,
+      customerId,
+      marketKey: context.marketKey,
+      occurredAt,
+      languageSource: context.languageSource,
+      eventId,
+    });
+  } catch (error) {
+    logError("klaviyo_enqueue_failed", {
+      error: error instanceof Error ? error.message : String(error),
+      envelope: eventEnvelope,
+    });
+    return;
+  }
+  const summaryEnvelope = {
+    write: "profile_summary",
+    customerId,
+    eventId: summaryId,
+    occurredAt,
+    metric: "profile_summary",
     payload: { market: context.marketKey },
-    customerId: context.customerId,
     marketKey: context.marketKey,
-    occurredAt: options.occurredAt ?? new Date().toISOString(),
-    languageSource: "background",
-  });
+  };
+  try {
+    await enqueueOutboxEntry(context.admin, {
+      messageType: "profile_summary",
+      eventType: "profile_summary",
+      payload: { market: context.marketKey },
+      customerId,
+      marketKey: context.marketKey,
+      occurredAt,
+      languageSource: "background",
+      eventId: summaryId,
+    });
+  } catch (error) {
+    logError("klaviyo_enqueue_failed", {
+      error: error instanceof Error ? error.message : String(error),
+      envelope: summaryEnvelope,
+    });
+  }
 }
 
 async function safeEnqueue(
   context: EnqueueContext,
   work: () => Promise<void>,
-  replay: Record<string, unknown>,
 ): Promise<void> {
   try {
     const gate = await integrationOn(context.admin, context.marketKey);
@@ -132,7 +174,10 @@ async function safeEnqueue(
   } catch (error) {
     logError("klaviyo_enqueue_failed", {
       error: error instanceof Error ? error.message : String(error),
-      payload: replay,
+      envelope: {
+        customerId: canonicalCustomerId(context.customerId),
+        marketKey: context.marketKey,
+      },
     });
   }
 }
@@ -150,7 +195,6 @@ export async function enqueueSavedItem(
         sourceOverride: options?.sourceOverride,
         occurredAt: options?.occurredAt,
       }),
-    { metric: METRIC_SAVED, item, marketKey: context.marketKey },
   );
 }
 
@@ -168,7 +212,6 @@ export async function enqueueRemovedItem(
         removalReason: reason,
         occurredAt: options?.occurredAt,
       }),
-    { metric: METRIC_REMOVED, item, reason, marketKey: context.marketKey },
   );
 }
 
@@ -182,8 +225,19 @@ export async function enqueueMovedToBag(
       enqueueEvent(context, item, METRIC_MOVED, {
         historical: false,
       }),
-    { metric: METRIC_MOVED, item, marketKey: context.marketKey },
   );
+}
+
+function itemSnapshot(
+  items: SavedItem[],
+  productId: string,
+  variantId: string | null,
+): SavedItem | undefined {
+  return items.find((item) => {
+    if (String(item.p) !== String(productId)) return false;
+    if (variantId == null) return true;
+    return String(item.v ?? "") === String(variantId);
+  });
 }
 
 export async function enqueueImportChanges(
@@ -192,6 +246,12 @@ export async function enqueueImportChanges(
   marketKey: string,
   before: SavedItem[],
   after: SavedItem[],
+  results: Array<{
+    action: string;
+    productId: string;
+    variantId: string | null;
+    outcome: string;
+  }> = [],
 ): Promise<void> {
   const gate = await integrationOn(admin, marketKey);
   if (!gate.on || !gate.sendImportEvents) return;
@@ -201,17 +261,42 @@ export async function enqueueImportChanges(
     marketKey,
     languageSource: "background",
   };
-  const beforeIds = new Set(before.map((item) => String(item.p)));
-  const afterIds = new Set(after.map((item) => String(item.p)));
-  for (const item of after) {
-    if (!beforeIds.has(String(item.p))) {
-      await enqueueSavedItem(context, item, { historical: true });
-    }
+  const outcomes =
+    results.length > 0
+      ? results
+      : [
+          ...before
+            .filter(
+              (item) =>
+                !after.some((kept) => String(kept.p) === String(item.p)),
+            )
+            .map((item) => ({
+              action: "delete",
+              productId: String(item.p),
+              variantId: item.v == null ? null : String(item.v),
+              outcome: "deleted",
+            })),
+          ...after
+            .filter(
+              (item) =>
+                !before.some((kept) => String(kept.p) === String(item.p)),
+            )
+            .map((item) => ({
+              action: "add",
+              productId: String(item.p),
+              variantId: item.v == null ? null : String(item.v),
+              outcome: "added",
+            })),
+        ];
+  for (const result of outcomes) {
+    if (result.action !== "delete" || result.outcome !== "deleted") continue;
+    const item = itemSnapshot(before, result.productId, result.variantId);
+    if (item) await enqueueRemovedItem(context, item, "import", { historical: true });
   }
-  for (const item of before) {
-    if (!afterIds.has(String(item.p))) {
-      await enqueueRemovedItem(context, item, "import", { historical: true });
-    }
+  for (const result of outcomes) {
+    if (result.action !== "add" || result.outcome !== "added") continue;
+    const item = itemSnapshot(after, result.productId, result.variantId);
+    if (item) await enqueueSavedItem(context, item, { historical: true });
   }
 }
 

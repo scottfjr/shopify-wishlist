@@ -28,7 +28,10 @@ import {
 } from "../lib/settings-validate";
 import { staffIdentity } from "../lib/staff.server";
 import { scheduleKlaviyoDrain } from "../lib/klaviyo-drain.server";
-import { klaviyoIsConfigured } from "../lib/klaviyo-config.server";
+import {
+  klaviyoEventsConfigured,
+  klaviyoListId,
+} from "../lib/klaviyo-config.server";
 import { readConfigurationFault } from "../lib/klaviyo-status.server";
 import { logError } from "../lib/log.server";
 
@@ -102,7 +105,7 @@ function markerFormFrom(raw: Record<string, unknown>) {
 async function klaviyoScreenState(
   admin: Parameters<typeof readConfigurationFault>[0],
 ): Promise<"not configured" | "configuration fault" | "configured"> {
-  if (!klaviyoIsConfigured()) return "not configured";
+  if (!klaviyoEventsConfigured() || !klaviyoListId()) return "not configured";
   const fault = await readConfigurationFault(admin);
   return fault ? "configuration fault" : "configured";
 }

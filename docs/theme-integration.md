@@ -355,9 +355,9 @@ the correct state.
   added the documented price marker.
 - Count missing: the theme has no `data-saved-items-count` element.
 - After a theme switch: update the markers in app settings.
-- Notify me missing: the item is in stock; Klaviyo is not configured
-  (`KLAVIYO_API_KEY` and `KLAVIYO_LIST_ID`); the market switch is off;
-  or no consent label is set for the shopper's language.
+- Notify me missing: the item is in stock; `KLAVIYO_API_KEY` or
+  `KLAVIYO_LIST_ID` is unset; the market switch is off; or no consent
+  label is set for the shopper's language.
 
 ## Back-in-stock on the saved items page
 

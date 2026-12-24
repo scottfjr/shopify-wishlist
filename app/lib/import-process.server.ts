@@ -316,6 +316,7 @@ async function processGroup(
           first.marketKey,
           stored.items,
           computed.items,
+          computed.results,
         );
         scheduleKlaviyoDrain(admin);
         return {

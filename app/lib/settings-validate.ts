@@ -2,6 +2,7 @@ import {
   ATTRIBUTE_KEYS,
   MARKER_DEFAULTS,
   SELECTOR_KEYS,
+  LANGUAGE_TAG,
   SYSTEM_MAX,
   SettingsValidationError,
   type MarketOverride,
@@ -330,6 +331,11 @@ function parseConsentLabelJson(
   }
   const labels: Record<string, string> = {};
   for (const [language, value] of Object.entries(parsed as Record<string, unknown>)) {
+    if (!LANGUAGE_TAG.test(language)) {
+      throw new SettingsValidationError(
+        `${label} keys must be language tags such as en or en-GB`,
+      );
+    }
     if (typeof value !== "string" || !value.trim()) {
       throw new SettingsValidationError(`${label} values must be non-empty text`);
     }

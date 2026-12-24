@@ -118,4 +118,19 @@ describe("settings form validation", () => {
       DEFAULT_SETTINGS.savedItemsLimit,
     );
   });
+
+  it("refuses a consent label map whose language tag the reader would reject", () => {
+    expect(() =>
+      validateSettingsForm(
+        form({
+          sendImportEvents: "off",
+          klaviyoEnabled: "on",
+          backInStockConsentLabels: JSON.stringify({
+            en: "Email me about this item",
+            en_US: "Email me about this item",
+          }),
+        }),
+      ),
+    ).toThrow(/language tags/);
+  });
 });

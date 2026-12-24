@@ -10,13 +10,28 @@ import {
   setKlaviyoTransportForTests,
   subscribeProfileBody,
 } from "../app/lib/klaviyo-client.server";
-import { klaviyoIsConfigured } from "../app/lib/klaviyo-config.server";
 import {
+  klaviyoEventsConfigured,
+  klaviyoIsConfigured,
+} from "../app/lib/klaviyo-config.server";
+import {
+  METRIC_MOVED,
+  METRIC_REMOVED,
+  METRIC_SAVED,
   buildEventPayload,
   profileSummaryProperties,
 } from "../app/lib/klaviyo-contract";
-import { drainKlaviyoOutbox } from "../app/lib/klaviyo-drain.server";
-import { enqueueSavedItem } from "../app/lib/klaviyo-enqueue.server";
+import {
+  cancelScheduledKlaviyoDrainForTests,
+  drainKlaviyoOutbox,
+} from "../app/lib/klaviyo-drain.server";
+import {
+  enqueueImportChanges,
+  enqueueMovedToBag,
+  enqueueRemovedItem,
+  enqueueSavedItem,
+} from "../app/lib/klaviyo-enqueue.server";
+import { deleteSentOutboxEntry } from "../app/lib/klaviyo-outbox.server";
 import { languageIfEnabled } from "../app/lib/klaviyo-language.server";
 import { signAppProxyQuery } from "../app/lib/proxy-auth.server";
 import { existingDefinitionResponse } from "./definition-mocks";
@@ -26,6 +41,7 @@ const NOW = 1_317_327_555;
 const MARKET = "acb9f40e6001";
 
 afterEach(() => {
+  cancelScheduledKlaviyoDrainForTests();
   delete process.env.KLAVIYO_API_KEY;
   delete process.env.KLAVIYO_LIST_ID;
   setKlaviyoTransportForTests(null);
@@ -90,9 +106,11 @@ function settingsAdmin(settings: Record<string, unknown> = {}): AdminGraphqlClie
 }
 
 describe("Klaviyo configuration", () => {
-  it("stays inert without a key or without a list id", () => {
+  it("needs a key for events and a list id for back-in-stock", () => {
+    expect(klaviyoEventsConfigured()).toBe(false);
     expect(klaviyoIsConfigured()).toBe(false);
     process.env.KLAVIYO_API_KEY = "pk_test";
+    expect(klaviyoEventsConfigured()).toBe(true);
     expect(klaviyoIsConfigured()).toBe(false);
     process.env.KLAVIYO_LIST_ID = "LIST1";
     expect(klaviyoIsConfigured()).toBe(true);
@@ -118,30 +136,35 @@ describe("Klaviyo contract payloads", () => {
       contract_version: 1,
       shopify_product_id: "111",
       size_selected: true,
+      price_when_saved_amount: "20.00",
+      price_when_saved_currency: "GBP",
+      market_key: MARKET,
       historical: false,
     });
-    expect(Object.keys(
-      buildEventPayload({
-        productId: "111",
-        variantId: null,
-        productTitle: null,
-        priceWhenSaved: null,
-        marketKey: MARKET,
-        language: null,
-        source: "storefront",
-        surface: "bag",
-        savedAt: "2026-12-24T10:00:00.000Z",
-        historical: false,
-      }),
-    ).sort()).toEqual(
+    const withoutSize = buildEventPayload({
+      productId: "111",
+      variantId: null,
+      productTitle: null,
+      priceWhenSaved: null,
+      marketKey: MARKET,
+      language: null,
+      source: "storefront",
+      surface: "bag",
+      savedAt: "2026-12-24T10:00:00.000Z",
+      historical: false,
+    });
+    expect(withoutSize.size_selected).toBe(false);
+    expect(typeof withoutSize.shopify_product_id).toBe("string");
+    expect(withoutSize.price_when_saved_amount).toBeUndefined();
+    expect(withoutSize.price_when_saved_currency).toBeUndefined();
+    expect(Object.keys(withoutSize).sort()).toEqual(
       [
         "contract_version",
         "shopify_product_id",
         "shopify_variant_id",
         "product_title",
         "size_selected",
-        "price_when_saved",
-        "market",
+        "market_key",
         "language",
         "source",
         "surface",
@@ -176,7 +199,9 @@ describe("Klaviyo contract payloads", () => {
     ).toMatchObject({
       data: {
         relationships: {
-          variant: { data: { id: "$shopify:::$default:::222" } },
+          variant: {
+            data: { type: "catalog-variant", id: "$shopify:::$default:::222" },
+          },
         },
       },
     });
@@ -198,6 +223,11 @@ describe("Klaviyo contract payloads", () => {
         relationships: { list: { data: { id: "LIST1" } } },
       },
     });
+    expect(
+      JSON.stringify(
+        subscribeProfileBody({ email: "shopper@example.com", listId: "LIST1" }),
+      ),
+    ).not.toContain("historical_import");
   });
 });
 
@@ -362,7 +392,7 @@ describe("back-in-stock proxy", () => {
 
     setKlaviyoTransportForTests(async (url) => {
       if (url.includes("back-in-stock")) {
-        return { status: 409, body: "already subscribed", retryAfterMs: null };
+        return { status: 202, body: "", retryAfterMs: null };
       }
       return { status: 202, body: "", retryAfterMs: null };
     });
@@ -413,6 +443,37 @@ describe("back-in-stock proxy", () => {
     );
     expect(response.status).toBe(409);
     expect(await response.json()).toEqual({ error: "cannot_offer" });
+  });
+
+  it("does not treat an unrelated 409 as a duplicate subscription", async () => {
+    process.env.KLAVIYO_API_KEY = "pk_test";
+    process.env.KLAVIYO_LIST_ID = "LIST1";
+    const calls: string[] = [];
+    setKlaviyoTransportForTests(async (url) => {
+      calls.push(url);
+      return { status: 409, body: "conflict", retryAfterMs: null };
+    });
+    const query = signedQuery();
+    const response = await handleBackInStockRequest(
+      new Request(`https://app.example/apps/saved-items/back-in-stock?${query}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          marketKey: MARKET,
+          productId: "111",
+          variantId: "222",
+          consent: true,
+          language: "en",
+        }),
+      }),
+      SECRET,
+      async () => settingsAdmin(),
+      NOW,
+    );
+    expect(response.status).toBe(503);
+    expect(calls).toEqual([
+      "https://a.klaviyo.com/api/back-in-stock-subscriptions",
+    ]);
   });
 });
 
@@ -510,6 +571,9 @@ describe("outbox enqueue and drain", () => {
         if (query.includes("KlaviyoOutboxShop") || query.includes("KlaviyoFaultShop")) {
           return Response.json({ data: { shop: { id: "gid://shopify/Shop/1" } } });
         }
+        if (query.includes("KlaviyoQueueBackoff")) {
+          return Response.json({ data: { shop: { metafield: null } } });
+        }
         if (query.includes("SetKlaviyoOutboxState")) {
           const metafields = (options?.variables?.metafields ?? []) as Array<{
             value: string;
@@ -587,8 +651,11 @@ describe("outbox enqueue and drain", () => {
     };
 
     await drainKlaviyoOutbox(admin, Date.parse("2026-12-24T12:00:00.000Z"));
-    expect(sent).toHaveLength(1);
-    expect(sent[0]).toMatchObject({
+    const event = sent.find(
+      (body) =>
+        (body as { data?: { type?: string } }).data?.type === "event",
+    );
+    expect(event).toMatchObject({
       data: {
         attributes: {
           unique_id: handle,
@@ -597,5 +664,563 @@ describe("outbox enqueue and drain", () => {
         },
       },
     });
+  });
+});
+
+type MemoryRow = {
+  id: string;
+  handle: string;
+  fields: Array<{ key: string; value: string }>;
+};
+
+function memoryOutboxAdmin(options?: {
+  rows?: MemoryRow[];
+  states?: Record<string, Record<string, unknown>>;
+  listDelayMs?: number;
+  failMetaobjectDelete?: boolean;
+  customerIds?: Record<string, string>;
+}): AdminGraphqlClient {
+  const rows = options?.rows ?? [];
+  const states = options?.states ?? {};
+  const digests: Record<string, string> = {};
+  for (const handle of Object.keys(states)) digests[handle] = "d1";
+  let backoff: string | null = null;
+  let nextId = rows.length + 1;
+  let digestSeq = 1;
+  return {
+    async graphql(query, request) {
+      const existing = existingDefinitionResponse(query);
+      if (existing) return existing;
+      if (query.includes("KlaviyoOutboxDefinition")) {
+        return Response.json({
+          data: { metaobjectDefinitionByType: { id: "def" } },
+        });
+      }
+      if (query.includes("CreateKlaviyoOutboxEntry")) {
+        const metaobject = request?.variables?.metaobject as {
+          handle: string;
+          fields: Array<{ key: string; value: string }>;
+        };
+        const row = {
+          id: `gid://shopify/Metaobject/${nextId}`,
+          handle: metaobject.handle,
+          fields: metaobject.fields,
+        };
+        nextId += 1;
+        rows.push(row);
+        return Response.json({
+          data: {
+            metaobjectCreate: {
+              metaobject: { id: row.id, handle: row.handle },
+              userErrors: [],
+            },
+          },
+        });
+      }
+      if (query.includes("ListKlaviyoOutbox")) {
+        if (options?.listDelayMs) {
+          await new Promise((resolve) => setTimeout(resolve, options.listDelayMs));
+        }
+        return Response.json({
+          data: {
+            metaobjects: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: rows,
+            },
+          },
+        });
+      }
+      if (
+        query.includes("KlaviyoOutboxShop") ||
+        query.includes("KlaviyoFaultShop")
+      ) {
+        return Response.json({ data: { shop: { id: "gid://shopify/Shop/1" } } });
+      }
+      if (query.includes("SetKlaviyoOutboxState")) {
+        const metafields = (request?.variables?.metafields ?? []) as Array<{
+          key: string;
+          value: string;
+          compareDigest?: string | null;
+        }>;
+        const handle = metafields[0]!.key.replace("klaviyo_outbox_", "");
+        const expected = metafields[0]!.compareDigest ?? null;
+        const current = digests[handle] ?? null;
+        if (expected !== current) {
+          return Response.json({
+            data: {
+              metafieldsSet: {
+                metafields: [],
+                userErrors: [{ message: "stale", code: "STALE_OBJECT" }],
+              },
+            },
+          });
+        }
+        states[handle] = JSON.parse(metafields[0]!.value) as Record<string, unknown>;
+        digestSeq += 1;
+        digests[handle] = `d${digestSeq}`;
+        return Response.json({
+          data: { metafieldsSet: { metafields: [], userErrors: [] } },
+        });
+      }
+      if (query.includes("KlaviyoOutboxState")) {
+        const key = String(request?.variables?.key ?? "");
+        const handle = key.replace("klaviyo_outbox_", "");
+        const state = states[handle];
+        return Response.json({
+          data: {
+            shop: {
+              metafield: state
+                ? {
+                    value: JSON.stringify(state),
+                    compareDigest: digests[handle] ?? "d1",
+                  }
+                : null,
+            },
+          },
+        });
+      }
+      if (query.includes("KlaviyoQueueBackoff") && query.includes("SetKlaviyo")) {
+        const metafields = (request?.variables?.metafields ?? []) as Array<{
+          value: string;
+        }>;
+        backoff = metafields[0]?.value ?? null;
+        return Response.json({
+          data: { metafieldsSet: { userErrors: [] } },
+        });
+      }
+      if (query.includes("SetKlaviyoQueueBackoff")) {
+        const metafields = (request?.variables?.metafields ?? []) as Array<{
+          value: string;
+        }>;
+        backoff = metafields[0]?.value ?? null;
+        return Response.json({
+          data: { metafieldsSet: { userErrors: [] } },
+        });
+      }
+      if (query.includes("KlaviyoQueueBackoff")) {
+        return Response.json({
+          data: { shop: { metafield: backoff ? { value: backoff } : null } },
+        });
+      }
+      if (query.includes("ShopSavedItemsSettings")) {
+        return Response.json({
+          data: {
+            shop: {
+              id: "gid://shopify/Shop/1",
+              metafield: {
+                value: JSON.stringify({
+                  savedItemsLimit: 250,
+                  sendImportEvents: true,
+                }),
+                compareDigest: "s1",
+              },
+            },
+          },
+        });
+      }
+      if (query.includes("SavedItemsCustomerContact")) {
+        const id = String(request?.variables?.id ?? "");
+        const decimal = id.replace("gid://shopify/Customer/", "");
+        return Response.json({
+          data: {
+            customer: {
+              id,
+              locale: "en",
+              defaultEmailAddress: {
+                emailAddress:
+                  options?.customerIds?.[decimal] ?? `${decimal}@example.com`,
+              },
+            },
+          },
+        });
+      }
+        if (query.includes("CustomerSavedItemsList")) {
+        return Response.json({
+          data: {
+            customer: {
+              id: String(request?.variables?.id ?? "gid://shopify/Customer/42"),
+              metafield: { value: "[]", compareDigest: "l1" },
+            },
+          },
+        });
+      }
+      if (query.includes("SavedItemsProductTitle")) {
+        return Response.json({
+          data: { product: { id: "gid://shopify/Product/111", title: "Coat" } },
+        });
+      }
+      if (query.includes("SavedItemsMarketLanguages")) {
+        return Response.json({
+          data: {
+            markets: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [
+                {
+                  metafield: { value: MARKET },
+                  webPresences: {
+                    nodes: [
+                      { defaultLocale: { locale: "en" }, alternateLocales: [] },
+                    ],
+                  },
+                },
+              ],
+            },
+          },
+        });
+      }
+      if (query.includes("ClearKlaviyoConfigurationFault")) {
+        return Response.json({
+          data: { metafieldsDelete: { userErrors: [] } },
+        });
+      }
+      if (query.includes("DeleteKlaviyoOutboxEntry")) {
+        if (options?.failMetaobjectDelete) {
+          return Response.json({
+            data: {
+              metaobjectDelete: {
+                deletedId: null,
+                userErrors: [{ message: "delete failed" }],
+              },
+            },
+          });
+        }
+        const id = String(request?.variables?.id ?? "");
+        const index = rows.findIndex((row) => row.id === id);
+        if (index >= 0) rows.splice(index, 1);
+        return Response.json({
+          data: { metaobjectDelete: { deletedId: id, userErrors: [] } },
+        });
+      }
+      if (query.includes("DeleteKlaviyoOutboxState")) {
+        return Response.json({
+          data: { metafieldsDelete: { userErrors: [] } },
+        });
+      }
+      return Response.json({ data: {} });
+    },
+  };
+}
+
+function pendingRow(
+  handle: string,
+  customerId: string,
+  eventType: string,
+  extras: Record<string, string> = {},
+): MemoryRow {
+  return {
+    id: `gid://shopify/Metaobject/${handle}`,
+    handle,
+    fields: [
+      { key: "event_id", value: handle },
+      { key: "message_type", value: extras.message_type ?? "event" },
+      { key: "event_type", value: eventType },
+      {
+        key: "payload",
+        value: extras.payload ?? JSON.stringify({ historical: false, language: "en" }),
+      },
+      { key: "customer_id", value: customerId },
+      { key: "market_key", value: MARKET },
+      { key: "occurred_at", value: extras.occurred_at ?? "2026-12-24T10:00:00.000Z" },
+      { key: "enqueued_at", value: extras.enqueued_at ?? "2026-12-24T10:00:00.000Z" },
+      { key: "language_source", value: extras.language_source ?? "shopper" },
+    ],
+  };
+}
+
+const pendingState = {
+  status: "pending",
+  attempts: 0,
+  lastError: null,
+  claimedBy: null,
+  claimedAt: null,
+  sentAt: null,
+  nextAttemptAt: null,
+};
+
+describe("round 1 drain and enqueue reproductions", () => {
+  it("enqueues and delivers a save when the key is set and the list id is missing", async () => {
+    process.env.KLAVIYO_API_KEY = "pk_test";
+    const sent: string[] = [];
+    setKlaviyoTransportForTests(async (url) => {
+      sent.push(url);
+      return { status: 202, body: "", retryAfterMs: null };
+    });
+    const admin = memoryOutboxAdmin();
+    await enqueueSavedItem(
+      {
+        admin,
+        customerId: "42",
+        marketKey: MARKET,
+        locale: "en",
+        languageSource: "shopper",
+      },
+      {
+        p: "111",
+        v: "222",
+        t: "2026-12-24T10:00:00.000Z",
+        i: null,
+        s: "storefront",
+        w: "pdp",
+        pr: { amount: "20.00", currency: "GBP" },
+      },
+    );
+    await drainKlaviyoOutbox(admin);
+    expect(sent.some((url) => url.includes("/api/events"))).toBe(true);
+    expect(sent.some((url) => url.includes("/api/profile-import"))).toBe(true);
+  });
+
+  it("captures save, removal and move Create Event payloads against contract v1", async () => {
+    process.env.KLAVIYO_API_KEY = "pk_test";
+    const sent: Array<{ data: { attributes: Record<string, unknown> } }> = [];
+    setKlaviyoTransportForTests(async (url, init) => {
+      if (url.includes("/api/events")) sent.push(JSON.parse(init.body));
+      return { status: 202, body: "", retryAfterMs: null };
+    });
+    const admin = memoryOutboxAdmin();
+    const item = {
+      p: "111",
+      v: "222",
+      t: "2026-12-24T10:00:00.000Z",
+      i: null,
+      s: "storefront",
+      w: "pdp",
+      pr: { amount: "20.00", currency: "GBP" },
+    };
+    const context = {
+      admin,
+      customerId: "42",
+      marketKey: MARKET,
+      locale: "en",
+      languageSource: "shopper" as const,
+    };
+    await enqueueSavedItem(context, item);
+    await enqueueRemovedItem(context, item, "shopper");
+    await enqueueMovedToBag(context, item);
+    await drainKlaviyoOutbox(admin);
+    const metrics = sent.map(
+      (body) =>
+        (
+          body.data.attributes.metric as {
+            data: { attributes: { name: string } };
+          }
+        ).data.attributes.name,
+    );
+    expect(metrics).toEqual([METRIC_SAVED, METRIC_REMOVED, METRIC_MOVED]);
+    const savedKeys = Object.keys(
+      sent[0]!.data.attributes.properties as Record<string, unknown>,
+    ).sort();
+    expect(savedKeys).toEqual(
+      [
+        "contract_version",
+        "shopify_product_id",
+        "shopify_variant_id",
+        "product_title",
+        "size_selected",
+        "price_when_saved_amount",
+        "price_when_saved_currency",
+        "market_key",
+        "language",
+        "source",
+        "surface",
+        "saved_at",
+        "historical",
+      ].sort(),
+    );
+    expect(sent[0]!.data.attributes.properties).toMatchObject({
+      shopify_product_id: "111",
+      shopify_variant_id: "222",
+      size_selected: true,
+      price_when_saved_amount: "20.00",
+      price_when_saved_currency: "GBP",
+      market_key: MARKET,
+    });
+    expect(
+      typeof (sent[0]!.data.attributes.properties as { shopify_product_id: unknown })
+        .shopify_product_id,
+    ).toBe("string");
+    expect(
+      typeof (sent[0]!.data.attributes.properties as { shopify_variant_id: unknown })
+        .shopify_variant_id,
+    ).toBe("string");
+    expect(sent[1]!.data.attributes.properties).toMatchObject({
+      removal_reason: "shopper",
+    });
+    expect(
+      (sent[2]!.data.attributes.properties as { removal_reason?: string })
+        .removal_reason,
+    ).toBeUndefined();
+  });
+
+  it("emits a historical removal then save when import replaces a variant", async () => {
+    process.env.KLAVIYO_API_KEY = "pk_test";
+    const created: string[] = [];
+    const admin = memoryOutboxAdmin();
+    const original = admin.graphql.bind(admin);
+    admin.graphql = async (query, request) => {
+      if (query.includes("CreateKlaviyoOutboxEntry")) {
+        const fields = (
+          request?.variables?.metaobject as {
+            fields: Array<{ key: string; value: string }>;
+          }
+        ).fields;
+        created.push(fields.find((field) => field.key === "event_type")!.value);
+      }
+      return original(query, request);
+    };
+    await enqueueImportChanges(
+      admin,
+      "42",
+      MARKET,
+      [
+        {
+          p: "111",
+          v: "222",
+          t: "2026-12-24T10:00:00.000Z",
+          i: null,
+          s: "import",
+          pr: null,
+        },
+      ],
+      [
+        {
+          p: "111",
+          v: "333",
+          t: "2026-12-24T11:00:00.000Z",
+          i: "2026-12-24T11:00:00.000Z",
+          s: "import",
+          pr: null,
+        },
+      ],
+      [
+        {
+          action: "delete",
+          productId: "111",
+          variantId: "222",
+          outcome: "deleted",
+        },
+        {
+          action: "add",
+          productId: "111",
+          variantId: "333",
+          outcome: "added",
+        },
+      ],
+    );
+    expect(created.filter((name) => name !== "profile_summary")).toEqual([
+      METRIC_REMOVED,
+      METRIC_SAVED,
+    ]);
+  });
+
+  it("counts a thrown transport error and still delivers the next customer", async () => {
+    process.env.KLAVIYO_API_KEY = "pk_test";
+    const delivered: string[] = [];
+    setKlaviyoTransportForTests(async (_url, init) => {
+      const body = JSON.parse(init.body) as {
+        data: { attributes: { profile?: { data: { attributes: { email: string } } } } };
+      };
+      const email = body.data.attributes.profile?.data.attributes.email;
+      if (email === "42@example.com") throw new Error("socket hang up");
+      if (email) delivered.push(email);
+      return { status: 202, body: "", retryAfterMs: null };
+    });
+    const states = {
+      "evt-a": { ...pendingState },
+      "evt-b": { ...pendingState },
+    };
+    const admin = memoryOutboxAdmin({
+      rows: [
+        pendingRow("evt-a", "42", "Saved Item"),
+        pendingRow("evt-b", "43", "Saved Item", {
+          enqueued_at: "2026-12-24T10:00:01.000Z",
+        }),
+      ],
+      states,
+    });
+    await drainKlaviyoOutbox(admin);
+    expect(states["evt-a"]!.attempts).toBe(1);
+    expect(states["evt-a"]!.lastError).toBe("socket hang up");
+    expect(states["evt-a"]!.status).toBe("pending");
+    expect(delivered).toContain("43@example.com");
+  });
+
+  it("does not mark a row dead on a 429 after seven failures", async () => {
+    process.env.KLAVIYO_API_KEY = "pk_test";
+    setKlaviyoTransportForTests(async () => ({
+      status: 429,
+      body: "rate limited",
+      retryAfterMs: 5_000,
+    }));
+    const states = {
+      "evt-429": { ...pendingState, attempts: 7 },
+    };
+    const admin = memoryOutboxAdmin({
+      rows: [pendingRow("evt-429", "42", "Saved Item")],
+      states,
+    });
+    await drainKlaviyoOutbox(admin);
+    expect(states["evt-429"]!.status).toBe("pending");
+    expect(states["evt-429"]!.attempts).toBe(7);
+  });
+
+  it("lets two workers share a slow scan without double-sending", async () => {
+    process.env.KLAVIYO_API_KEY = "pk_test";
+    let sends = 0;
+    setKlaviyoTransportForTests(async (url) => {
+      if (url.includes("/api/events")) sends += 1;
+      return { status: 202, body: "", retryAfterMs: null };
+    });
+    const admin = memoryOutboxAdmin({
+      rows: [pendingRow("evt-slow", "42", "Saved Item")],
+      states: { "evt-slow": { ...pendingState } },
+      listDelayMs: 30,
+    });
+    await Promise.all([drainKlaviyoOutbox(admin), drainKlaviyoOutbox(admin)]);
+    expect(sends).toBe(1);
+  });
+
+  it("leaves a sent row sent when the retention delete fails", async () => {
+    const admin = memoryOutboxAdmin({
+      rows: [pendingRow("evt-sent", "42", "Saved Item")],
+      states: {
+        "evt-sent": {
+          ...pendingState,
+          status: "sent",
+          sentAt: "2026-12-01T10:00:00.000Z",
+        },
+      },
+      failMetaobjectDelete: true,
+    });
+    await deleteSentOutboxEntry(admin, {
+      id: "gid://shopify/Metaobject/evt-sent",
+      handle: "evt-sent",
+      eventId: "evt-sent",
+      messageType: "event",
+      eventType: "Saved Item",
+      payload: {},
+      customerId: "42",
+      marketKey: MARKET,
+      occurredAt: "2026-12-24T10:00:00.000Z",
+      enqueuedAt: "2026-12-24T10:00:00.000Z",
+      languageSource: "shopper",
+      state: {
+        status: "sent",
+        attempts: 0,
+        lastError: null,
+        claimedBy: null,
+        claimedAt: null,
+        sentAt: "2026-12-01T10:00:00.000Z",
+        nextAttemptAt: null,
+      },
+      stateDigest: "d1",
+    });
+    const listed = await admin.graphql(
+      'query KlaviyoOutboxState { shop { metafield { value } } }',
+      { variables: { key: "klaviyo_outbox_evt-sent" } },
+    );
+    const body = (await listed.json()) as {
+      data: { shop: { metafield: { value: string } | null } };
+    };
+    expect(JSON.parse(body.data.shop.metafield!.value).status).toBe("sent");
   });
 });

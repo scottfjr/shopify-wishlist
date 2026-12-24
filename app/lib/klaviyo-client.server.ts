@@ -1,4 +1,9 @@
-import { KLAVIYO_REVISION, type KlaviyoConfig } from "./klaviyo-config.server";
+import {
+  KLAVIYO_REVISION,
+  type KlaviyoEventsConfig,
+} from "./klaviyo-config.server";
+
+export const KLAVIYO_REQUEST_TIMEOUT_MS = 15_000;
 
 export type KlaviyoHttpResult = {
   status: number;
@@ -34,7 +39,10 @@ async function defaultTransport(
   url: string,
   init: { method: string; headers: Record<string, string>; body: string },
 ): Promise<KlaviyoHttpResult> {
-  const response = await fetch(url, init);
+  const response = await fetch(url, {
+    ...init,
+    signal: AbortSignal.timeout(KLAVIYO_REQUEST_TIMEOUT_MS),
+  });
   return {
     status: response.status,
     body: await response.text(),
@@ -43,21 +51,33 @@ async function defaultTransport(
 }
 
 export async function klaviyoRequest(
-  config: KlaviyoConfig,
+  config: KlaviyoEventsConfig,
   path: string,
   payload: unknown,
 ): Promise<KlaviyoHttpResult> {
   const send = transport ?? defaultTransport;
-  return send(`${config.baseUrl}${path}`, {
-    method: "POST",
-    headers: {
-      Authorization: `Klaviyo-API-Key ${config.apiKey}`,
-      Accept: "application/vnd.api+json",
-      "Content-Type": "application/vnd.api+json",
-      revision: KLAVIYO_REVISION,
-    },
-    body: JSON.stringify(payload),
-  });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      send(`${config.baseUrl}${path}`, {
+        method: "POST",
+        headers: {
+          Authorization: `Klaviyo-API-Key ${config.apiKey}`,
+          Accept: "application/vnd.api+json",
+          "Content-Type": "application/vnd.api+json",
+          revision: KLAVIYO_REVISION,
+        },
+        body: JSON.stringify(payload),
+      }),
+      new Promise<KlaviyoHttpResult>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error("Klaviyo request timed out"));
+        }, KLAVIYO_REQUEST_TIMEOUT_MS);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 export function createEventBody(input: {

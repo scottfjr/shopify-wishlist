@@ -15,8 +15,9 @@ export type SavedItemsEventPayload = {
   shopify_variant_id: string | null;
   product_title: string | null;
   size_selected: boolean;
-  price_when_saved: EventPrice;
-  market: string;
+  price_when_saved_amount?: string;
+  price_when_saved_currency?: string;
+  market_key: string;
   language: string | null;
   source: string;
   surface: string | null;
@@ -56,14 +57,17 @@ export function buildEventPayload(input: {
     shopify_variant_id: input.variantId,
     product_title: input.productTitle,
     size_selected: sizeSelected(input.variantId),
-    price_when_saved: input.priceWhenSaved,
-    market: input.marketKey,
+    market_key: input.marketKey,
     language: input.language,
     source: input.source,
     surface: input.surface,
     saved_at: input.savedAt,
     historical: input.historical,
   };
+  if (input.priceWhenSaved) {
+    payload.price_when_saved_amount = input.priceWhenSaved.amount;
+    payload.price_when_saved_currency = input.priceWhenSaved.currency;
+  }
   if (input.removalReason) payload.removal_reason = input.removalReason;
   return payload;
 }

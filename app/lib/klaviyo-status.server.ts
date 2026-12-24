@@ -32,6 +32,24 @@ const DELETE_FAULT = `#graphql
   }
 `;
 
+const READ_BACKOFF = `#graphql
+  query KlaviyoQueueBackoff {
+    shop {
+      metafield(namespace: "$app", key: "klaviyo_queue_backoff_until") {
+        value
+      }
+    }
+  }
+`;
+
+const SET_BACKOFF = `#graphql
+  mutation SetKlaviyoQueueBackoff($metafields: [MetafieldsSetInput!]!) {
+    metafieldsSet(metafields: $metafields) {
+      userErrors { message }
+    }
+  }
+`;
+
 export async function readConfigurationFault(
   admin: AdminGraphqlClient,
 ): Promise<string | null> {
@@ -54,6 +72,34 @@ export async function writeConfigurationFault(
         key: "klaviyo_configuration_fault",
         type: "single_line_text_field",
         value: reason,
+      },
+    ],
+  });
+}
+
+export async function readQueueBackoffUntil(
+  admin: AdminGraphqlClient,
+): Promise<number> {
+  const data = await adminJson<{
+    shop: { metafield: { value: string } | null } | null;
+  }>(admin, READ_BACKOFF);
+  const parsed = Date.parse(data.shop?.metafield?.value ?? "");
+  return Number.isNaN(parsed) ? 0 : parsed;
+}
+
+export async function writeQueueBackoffUntil(
+  admin: AdminGraphqlClient,
+  untilMs: number,
+): Promise<void> {
+  const shop = await adminJson<{ shop: { id: string } }>(admin, SHOP_ID);
+  await adminJson(admin, SET_BACKOFF, {
+    metafields: [
+      {
+        ownerId: shop.shop.id,
+        namespace: "$app",
+        key: "klaviyo_queue_backoff_until",
+        type: "date_time",
+        value: new Date(untilMs).toISOString(),
       },
     ],
   });
