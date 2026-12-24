@@ -1696,3 +1696,17 @@ Setting the list ID on the settings screen offers back-in-stock
 without a redeployment or restart. A present list ID of the wrong
 type is a damaged settings value.
 
+## D-092 — Published events keep their summary through bookkeeping
+
+Date: 24 Dec 2026
+Status: decided for Brief #10 round 9
+
+Once the event row is published, remaining enqueue bookkeeping cannot
+cost it its profile summary, and a delivered event is not logged as
+failed. Initialisation reuses the shop identity obtained at
+reservation time. An uncertain reservation close is re-read: if the
+close committed, enqueue continues; if it did not, the close is
+retried. A cleanup failure after publication is logged as a cleanup
+failure. The outbox definition query and first-use create use the
+same 30 second request deadline as the rest of the enqueue path.
+

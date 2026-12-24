@@ -280,7 +280,7 @@ async function writeQueueRecord(
 async function reserveCustomerQueueSeq(
   admin: AdminGraphqlClient,
   customerId: string,
-): Promise<{ seq: number; token: string }> {
+): Promise<{ seq: number; token: string; ownerId: string }> {
   for (let attempt = 0; attempt < 8; attempt += 1) {
     const stored = await readQueueRecord(admin, customerId);
     const next = stored.record.seq + 1;
@@ -297,7 +297,7 @@ async function reserveCustomerQueueSeq(
         stored.digest,
         ownerId,
       );
-      if (written) return { seq: next, token };
+      if (written) return { seq: next, token, ownerId };
     } catch (error) {
       releaseReservation(token);
       throw error;
@@ -307,26 +307,61 @@ async function reserveCustomerQueueSeq(
   throw new Error("outbox sequence write failed");
 }
 
+async function reservationStillOpen(
+  admin: AdminGraphqlClient,
+  customerId: string,
+  seq: number,
+): Promise<boolean> {
+  const stored = await readQueueRecord(admin, customerId);
+  return stored.record.open.some((item) => item.seq === seq);
+}
+
 async function closeCustomerQueueSeq(
   admin: AdminGraphqlClient,
   customerId: string,
   seq: number,
+  ownerId?: string,
 ): Promise<void> {
   for (let attempt = 0; attempt < 8; attempt += 1) {
-    const stored = await readQueueRecord(admin, customerId);
-    if (!stored.record.open.some((item) => item.seq === seq)) return;
-    const written = await writeQueueRecord(
-      admin,
-      customerId,
-      {
-        seq: stored.record.seq,
-        open: stored.record.open.filter((item) => item.seq !== seq),
-      },
-      stored.digest,
-    );
-    if (written) return;
+    try {
+      const stored = await readQueueRecord(admin, customerId);
+      if (!stored.record.open.some((item) => item.seq === seq)) return;
+      const written = await writeQueueRecord(
+        admin,
+        customerId,
+        {
+          seq: stored.record.seq,
+          open: stored.record.open.filter((item) => item.seq !== seq),
+        },
+        stored.digest,
+        ownerId,
+      );
+      if (written) return;
+    } catch (error) {
+      if (!(await reservationStillOpen(admin, customerId, seq))) return;
+      if (attempt === 7) throw error;
+    }
   }
   throw new Error("outbox sequence close failed");
+}
+
+async function closePublishedReservation(
+  admin: AdminGraphqlClient,
+  customerId: string,
+  seq: number,
+  ownerId: string,
+  eventId: string,
+): Promise<void> {
+  try {
+    await closeCustomerQueueSeq(admin, customerId, seq, ownerId);
+  } catch (error) {
+    logError("klaviyo_outbox_cleanup_failed", {
+      error: error instanceof Error ? error.message : String(error),
+      eventId,
+      customerId: canonicalCustomerId(customerId),
+      queueSeq: seq,
+    });
+  }
 }
 
 export async function readQueueReservations(
@@ -415,11 +450,11 @@ function parseState(raw: string | null): OutboxState {
 export async function ensureOutboxDefinition(
   admin: AdminGraphqlClient,
 ): Promise<void> {
-  const existing = await adminJson<{
+  const existing = await boundedAdminJson<{
     metaobjectDefinitionByType: { id: string } | null;
   }>(admin, DEFINITION_QUERY, { type: OUTBOX_TYPE });
   if (existing.metaobjectDefinitionByType) return;
-  const created = await adminJson<{
+  const created = await boundedAdminJson<{
     metaobjectDefinitionCreate: {
       userErrors: Array<{ code?: string | null; message: string }>;
     };
@@ -510,6 +545,7 @@ export async function enqueueOutboxEntry(
   const enqueuedAt = new Date().toISOString();
   const reserved = await reserveCustomerQueueSeq(admin, input.customerId);
   const queueSeq = reserved.seq;
+  const ownerId = reserved.ownerId;
   try {
     let created: {
       metaobjectCreate: {
@@ -537,14 +573,14 @@ export async function enqueueOutboxEntry(
         },
       });
     } catch (error) {
-      await closeCustomerQueueSeq(admin, input.customerId, queueSeq);
+      await closeCustomerQueueSeq(admin, input.customerId, queueSeq, ownerId);
       throw error;
     }
     if (
       created.metaobjectCreate.userErrors.length ||
       !created.metaobjectCreate.metaobject
     ) {
-      await closeCustomerQueueSeq(admin, input.customerId, queueSeq);
+      await closeCustomerQueueSeq(admin, input.customerId, queueSeq, ownerId);
       throw new Error(
         created.metaobjectCreate.userErrors.map((error) => error.message).join("; ") ||
           "outbox create failed",
@@ -553,8 +589,15 @@ export async function enqueueOutboxEntry(
     await initializeOutboxState(
       admin,
       created.metaobjectCreate.metaobject.handle,
+      ownerId,
     );
-    await closeCustomerQueueSeq(admin, input.customerId, queueSeq);
+    await closePublishedReservation(
+      admin,
+      input.customerId,
+      queueSeq,
+      ownerId,
+      eventId,
+    );
     return eventId;
   } finally {
     releaseReservation(reserved.token);
@@ -582,8 +625,8 @@ async function readState(
 async function initializeOutboxState(
   admin: AdminGraphqlClient,
   handle: string,
+  ownerId: string,
 ): Promise<void> {
-  const ownerId = await shopId(admin);
   const pending: OutboxState = {
     status: "pending",
     attempts: 0,

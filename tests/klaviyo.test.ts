@@ -694,7 +694,11 @@ function memoryOutboxAdmin(options?: {
   staleHeldList?: boolean;
   initialSequences?: Record<string, string>;
   holdShopLookup?: Promise<void>;
+  holdShopLookupAfterFirst?: Promise<void>;
   holdInitialStateWrite?: Promise<void>;
+  holdDefinition?: Promise<void>;
+  closeReply?: "timeout-after-commit" | "timeout-before-commit";
+  shopLookupCount?: { n: number };
   listId?: string;
   customerIds?: Record<string, string>;
 }): AdminGraphqlClient {
@@ -712,6 +716,8 @@ function memoryOutboxAdmin(options?: {
   let digestSeq = 1;
   let seqDigest = 1;
   let creates = 0;
+  let shopLookups = 0;
+  let closeTimeouts = 0;
   let heldInitialStateWrite = false;
   let heldClaimedRead = false;
   let listFailed = false;
@@ -721,6 +727,22 @@ function memoryOutboxAdmin(options?: {
       const existing = existingDefinitionResponse(query);
       if (existing) return existing;
       if (query.includes("KlaviyoOutboxDefinition")) {
+        if (options?.holdDefinition) {
+          await Promise.race([
+            options.holdDefinition,
+            new Promise((_, reject) => {
+              const signal = request?.signal;
+              if (!signal) return;
+              if (signal.aborted) {
+                reject(signal.reason ?? new Error("aborted"));
+                return;
+              }
+              signal.addEventListener("abort", () => {
+                reject(signal.reason ?? new Error("aborted"));
+              });
+            }),
+          ]);
+        }
         return Response.json({
           data: { metaobjectDefinitionByType: { id: "def" } },
         });
@@ -794,7 +816,25 @@ function memoryOutboxAdmin(options?: {
         query.includes("KlaviyoOutboxShop") ||
         query.includes("KlaviyoFaultShop")
       ) {
+        shopLookups += 1;
+        if (options?.shopLookupCount) options.shopLookupCount.n = shopLookups;
         if (options?.holdShopLookup) await options.holdShopLookup;
+        if (options?.holdShopLookupAfterFirst && shopLookups > 1) {
+          await Promise.race([
+            options.holdShopLookupAfterFirst,
+            new Promise((_, reject) => {
+              const signal = request?.signal;
+              if (!signal) return;
+              if (signal.aborted) {
+                reject(signal.reason ?? new Error("aborted"));
+                return;
+              }
+              signal.addEventListener("abort", () => {
+                reject(signal.reason ?? new Error("aborted"));
+              });
+            }),
+          ]);
+        }
         return Response.json({ data: { shop: { id: "gid://shopify/Shop/1" } } });
       }
       if (query.includes("SetKlaviyoOutboxState")) {
@@ -839,11 +879,23 @@ function memoryOutboxAdmin(options?: {
               },
             });
           }
+          const previous = sequences[key];
           seqDigest += 1;
           sequences[key] = {
             value: metafields[0]!.value,
             digest: `q${seqDigest}`,
           };
+          const written = JSON.parse(metafields[0]!.value) as {
+            open?: Array<{ seq: number }>;
+          };
+          const closing = (written.open ?? []).length === 0;
+          if (closing && options?.closeReply && closeTimeouts === 0) {
+            closeTimeouts += 1;
+            if (options.closeReply === "timeout-before-commit" && previous) {
+              sequences[key] = previous;
+            }
+            throw new Error("reservation close timed out");
+          }
           return Response.json({
             data: { metafieldsSet: { metafields: [], userErrors: [] } },
           });
@@ -2156,5 +2208,122 @@ describe("round 8 initial state and settings list id", () => {
     );
     expect(await offered.json()).toMatchObject({ offered: true });
     delete process.env.KLAVIYO_LIST_ID;
+  });
+});
+
+describe("round 9 publication bookkeeping", () => {
+  const item = {
+    p: "111",
+    v: "222",
+    t: "2026-12-24T10:00:00.000Z",
+    i: null,
+    s: "storefront",
+    w: "pdp" as const,
+    pr: { amount: "20.00", currency: "GBP" },
+  };
+
+  async function saveAndDrain(admin: AdminGraphqlClient) {
+    const sent: string[] = [];
+    setKlaviyoTransportForTests(async (url) => {
+      sent.push(url);
+      return { status: 202, body: "", retryAfterMs: null };
+    });
+    await enqueueSavedItem(
+      {
+        admin,
+        customerId: "42",
+        marketKey: MARKET,
+        locale: "en",
+        languageSource: "shopper",
+      },
+      item,
+    );
+    await drainKlaviyoOutbox(admin);
+    return sent;
+  }
+
+  it("keeps the summary when a later shop lookup times out after delivery", async () => {
+    process.env.KLAVIYO_API_KEY = "pk_test";
+    let releaseLookup: () => void = () => undefined;
+    const holdShopLookupAfterFirst = new Promise<void>((resolve) => {
+      releaseLookup = resolve;
+    });
+    const admin = memoryOutboxAdmin({ holdShopLookupAfterFirst });
+    const sent: string[] = [];
+    setKlaviyoTransportForTests(async (url) => {
+      sent.push(url);
+      return { status: 202, body: "", retryAfterMs: null };
+    });
+    const save = enqueueSavedItem(
+      {
+        admin,
+        customerId: "42",
+        marketKey: MARKET,
+        locale: "en",
+        languageSource: "shopper",
+      },
+      item,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    releaseLookup();
+    await drainKlaviyoOutbox(admin);
+    await save;
+    await drainKlaviyoOutbox(admin);
+    expect(sent.filter((url) => url.includes("/api/events"))).toHaveLength(1);
+    expect(sent.filter((url) => url.includes("/api/profile-import"))).toHaveLength(1);
+  });
+
+  it("does not look the shop up again after reservation", async () => {
+    process.env.KLAVIYO_API_KEY = "pk_test";
+    const shopLookupCount = { n: 0 };
+    const admin = memoryOutboxAdmin({ shopLookupCount });
+    await enqueueSavedItem(
+      {
+        admin,
+        customerId: "42",
+        marketKey: MARKET,
+        locale: "en",
+        languageSource: "shopper",
+      },
+      item,
+    );
+    expect(shopLookupCount.n).toBe(2);
+  });
+
+  it("queues the summary when the close reply times out after commit", async () => {
+    process.env.KLAVIYO_API_KEY = "pk_test";
+    const admin = memoryOutboxAdmin({ closeReply: "timeout-after-commit" });
+    const sent = await saveAndDrain(admin);
+    expect(sent.filter((url) => url.includes("/api/events"))).toHaveLength(1);
+    expect(sent.filter((url) => url.includes("/api/profile-import"))).toHaveLength(1);
+  });
+
+  it("queues the summary when the close reply times out before commit", async () => {
+    process.env.KLAVIYO_API_KEY = "pk_test";
+    const admin = memoryOutboxAdmin({ closeReply: "timeout-before-commit" });
+    const sent = await saveAndDrain(admin);
+    expect(sent.filter((url) => url.includes("/api/events"))).toHaveLength(1);
+    expect(sent.filter((url) => url.includes("/api/profile-import"))).toHaveLength(1);
+  });
+
+  it("times out a stalled preflight and still delivers a later save", async () => {
+    process.env.KLAVIYO_API_KEY = "pk_test";
+    setEnqueueRequestBoundForTests(40);
+    const holdDefinition = new Promise<void>(() => undefined);
+    const stalled = memoryOutboxAdmin({ holdDefinition });
+    await enqueueSavedItem(
+      {
+        admin: stalled,
+        customerId: "42",
+        marketKey: MARKET,
+        locale: "en",
+        languageSource: "shopper",
+      },
+      item,
+    );
+    const admin = memoryOutboxAdmin();
+    const sent = await saveAndDrain(admin);
+    expect(sent.filter((url) => url.includes("/api/events"))).toHaveLength(1);
+    expect(sent.filter((url) => url.includes("/api/profile-import"))).toHaveLength(1);
   });
 });
