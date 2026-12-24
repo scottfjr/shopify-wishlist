@@ -44,27 +44,27 @@ name = "Saved items settings"
 description = "App settings document: launch limit and system maximum"
 access.admin = "merchant_read"
 
-[metaobjects.app.settings_change]
+[metaobjects.app.settings_change_log]
 name = "Settings change"
 description = "Append-only settings change log entry"
 access.admin = "merchant_read"
 
-[metaobjects.app.settings_change.fields.occurred_at]
+[metaobjects.app.settings_change_log.fields.occurred_at]
 name = "Occurred at"
 type = "date_time"
 required = true
 
-[metaobjects.app.settings_change.fields.actor]
+[metaobjects.app.settings_change_log.fields.actor]
 name = "Actor"
 type = "single_line_text_field"
 required = true
 
-[metaobjects.app.settings_change.fields.summary]
+[metaobjects.app.settings_change_log.fields.summary]
 name = "Summary"
 type = "single_line_text_field"
 required = true
 
-[metaobjects.app.settings_change.fields.details]
+[metaobjects.app.settings_change_log.fields.details]
 name = "Details"
 type = "json"
 

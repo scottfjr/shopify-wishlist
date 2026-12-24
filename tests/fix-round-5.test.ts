@@ -35,7 +35,7 @@ function mockAdmin(options?: { failDefinitionCreate?: boolean }) {
         });
       }
       if (query.includes("EnsureSettingsChangeDefinition")) {
-        created.push("settings_change");
+        created.push("settings_change_log");
         if (options?.failDefinitionCreate) {
           return Response.json({
             data: {
@@ -110,7 +110,7 @@ function mockAdmin(options?: { failDefinitionCreate?: boolean }) {
                 userErrors: [
                   {
                     message:
-                      'No metaobject definition exists for type "app--1--settings_change"',
+                      'No metaobject definition exists for type "app--1--settings_change_log"',
                   },
                 ],
               },
@@ -144,7 +144,7 @@ describe("fix round 5 definition recovery", () => {
       write: launchWrite(),
     });
     expect(result.changed).toBeGreaterThan(0);
-    expect(created).toEqual(["settings_change"]);
+    expect(created).toEqual(["settings_change_log"]);
     expect(logs.length).toBeGreaterThan(0);
     expect(writes).toHaveLength(1);
     const details = JSON.parse(
@@ -170,7 +170,7 @@ describe("fix round 5 definition recovery", () => {
         write: launchWrite(),
       }),
     ).rejects.toThrow(/definition create failed/);
-    expect(created).toEqual(["settings_change"]);
+    expect(created).toEqual(["settings_change_log"]);
     expect(logs).toHaveLength(0);
     expect(writes).toHaveLength(0);
   });

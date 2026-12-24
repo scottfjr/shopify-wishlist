@@ -1771,3 +1771,30 @@ is logged as that customer's, and the drain continues dispatching
 for every other customer in the same pass. This applies to both
 reservation reads in the consistency scan.
 
+## D-097 — Change log type renamed after a live-store create refusal
+
+Date: 24 Dec 2026
+Status: decided for Brief #10 round 13 (Scott)
+
+During the Brief #10 live checks, a settings save failed with
+"The change did not take effect. Namespace and key is already in use
+for a set of your metafields." repeated four times. Admin API checks
+on the development store found `metaobjectDefinitionByType` for
+`$app:settings_change` returning null, and a full definition listing
+showing only `import_batch` and `klaviyo_outbox` for this app. The
+four repetitions are the four field definitions: create is refused
+per field because the deleted definition's backing fields still exist
+in Shopify's metafield layer and are not reachable through the API or
+the admin UI.
+
+The repair is to rename the type to `$app:settings_change_log`, so
+ensure-on-use creates it under a fresh namespace. Entries written
+under the old type are not readable under the new one. On the
+development store those entries were already unreachable, and the
+app is installed on no other store.
+
+Definitions are created by ensure-on-use only. The current CLI
+reports `Unsupported section(s) in app configuration: metaobjects`
+and does not process the TOML metaobject sections. The TOML
+declaration is renamed to stay in agreement with the code.
+
