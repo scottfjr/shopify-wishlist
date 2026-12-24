@@ -238,6 +238,19 @@
             if (root.SavedItemsPageBagRefresh) {
               root.SavedItemsPageBagRefresh.refresh(page, payload);
             }
+            if (state.signedIn) {
+              fetch((state.proxyPath || "/apps/saved-items") + "/moved-to-bag", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({
+                  marketKey: state.marketKey,
+                  productId: String(item.p),
+                  variantId: variantId,
+                  surface: "saved-page",
+                  locale: page.getAttribute("data-locale") || "",
+                }),
+              }).catch(function () {});
+            }
             return;
           }
           var reason =

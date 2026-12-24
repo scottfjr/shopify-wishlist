@@ -44,6 +44,8 @@ import {
   resolveMarketSettings,
 } from "./settings-document";
 import { readSettingsDocument } from "./settings.server";
+import { enqueueImportChanges } from "./klaviyo-enqueue.server";
+import { scheduleKlaviyoDrain } from "./klaviyo-drain.server";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -308,6 +310,15 @@ async function processGroup(
         if (interruptAfterWrite) {
           throw new Error("import processing interrupted");
         }
+        await enqueueImportChanges(
+          admin,
+          first.customerId,
+          first.marketKey,
+          stored.items,
+          computed.items,
+          computed.results,
+        );
+        scheduleKlaviyoDrain(admin);
         return {
           results: [...early, ...computed.results],
           checkpointed: false,

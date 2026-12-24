@@ -451,15 +451,35 @@ describe("saved items storage", () => {
       item("Q", "S", "2026-01-02T00:00:00.000Z"),
     ]);
 
+    const list = await changeVariant(admin, CUSTOMER, MARKET_A, "P", "L", {
+      amount: "24.00",
+      currency: "GBP",
+    });
+    expect(list.find((entry) => entry.p === "P")).toMatchObject({
+      p: "P",
+      v: "L",
+      t: "2026-01-01T00:00:00.000Z",
+      pr: { amount: "24.00", currency: "GBP" },
+    });
+    expect(list.map((entry) => entry.p)).toEqual(["Q", "P"]);
+    expect(writes).toHaveLength(1);
+  });
+
+  it("AC-5 size change stores a null price when the new price is unknown", async () => {
+    const { admin, fields } = mockCustomerAdmin();
+    seedList(fields, MARKET_A, [
+      item("P", "M", "2026-01-01T00:00:00.000Z", {
+        pr: { amount: "20.00", currency: "GBP" },
+      }),
+    ]);
+
     const list = await changeVariant(admin, CUSTOMER, MARKET_A, "P", "L");
     expect(list.find((entry) => entry.p === "P")).toMatchObject({
       p: "P",
       v: "L",
       t: "2026-01-01T00:00:00.000Z",
-      pr: { amount: "20.00", currency: "GBP" },
+      pr: null,
     });
-    expect(list.map((entry) => entry.p)).toEqual(["Q", "P"]);
-    expect(writes).toHaveLength(1);
   });
 
   it("AC-9 removing a product that is not in the list succeeds and changes nothing", async () => {

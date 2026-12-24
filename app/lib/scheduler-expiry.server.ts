@@ -4,6 +4,7 @@ import {
   expiryRunInProgress,
   runExpiry,
 } from "./expiry.server";
+import { scheduleKlaviyoDrain } from "./klaviyo-drain.server";
 
 const SHOP_DOMAIN = /^[a-zA-Z0-9][a-zA-Z0-9-]*\.myshopify\.com$/;
 
@@ -74,6 +75,7 @@ export async function handleSchedulerExpiry(
     if ("incomplete" in result) {
       return Response.json({ error: "incomplete" }, { status: 503 });
     }
+    scheduleKlaviyoDrain(admin);
     return Response.json(result);
   } catch {
     return Response.json({ error: "incomplete" }, { status: 503 });

@@ -1,7 +1,7 @@
 import { adminJson, type AdminGraphqlClient } from "./admin";
 import { logError } from "./log.server";
 
-export const CHANGE_LOG_TYPE = "$app:settings_change";
+export const CHANGE_LOG_TYPE = "$app:settings_change_log";
 
 export type ChangeLogDetails = {
   setting: string;
@@ -94,9 +94,9 @@ function fieldMap(
   return out;
 }
 
-// TOML declares this type, but a store that never received the deploy
-// still has no definition. Check, then create; TAKEN means another
-// request created it first.
+// Definitions are created by ensure-on-use only. The current CLI does
+// not process the TOML metaobject sections. Check, then create; TAKEN
+// means another request created it first.
 export type AdminRequest = <T>(
   admin: AdminGraphqlClient,
   query: string,

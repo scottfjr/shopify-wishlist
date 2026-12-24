@@ -149,12 +149,13 @@
     return newestFirst(items);
   }
 
-  function changeGuestVariant(marketKey, productId, variantId, storage) {
+  function changeGuestVariant(marketKey, productId, variantId, storage, price) {
     var items = readGuestList(marketKey, storage).map(copyItem);
     var wanted = String(productId);
     for (var i = 0; i < items.length; i += 1) {
       if (items[i].p === wanted) {
         items[i].v = variantKey(variantId);
+        items[i].pr = parsePrice(price);
       }
     }
     writeGuestList(marketKey, items, storage);

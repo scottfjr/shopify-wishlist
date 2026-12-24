@@ -1,7 +1,7 @@
 export type AdminGraphqlClient = {
   graphql: (
     query: string,
-    options?: { variables?: Record<string, unknown> },
+    options?: { variables?: Record<string, unknown>; signal?: AbortSignal },
   ) => Promise<Response>;
 };
 
@@ -48,8 +48,12 @@ export async function adminJson<T>(
   admin: AdminGraphqlClient,
   query: string,
   variables?: Record<string, unknown>,
+  signal?: AbortSignal,
 ): Promise<T> {
-  const response = await admin.graphql(query, variables ? { variables } : undefined);
+  const response = await admin.graphql(
+    query,
+    variables || signal ? { variables, signal } : undefined,
+  );
   const payload = (await response.json()) as AdminJsonPayload;
   const message = shopifyErrorMessage(payload.errors);
   if (message) {

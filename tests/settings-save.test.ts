@@ -156,6 +156,30 @@ describe("settings save discipline", () => {
     expect(writes).toHaveLength(0);
   });
 
+  it("saves and change-logs the consent list id", async () => {
+    const { admin, logs, writes } = mockAdmin();
+    await saveSettings({
+      admin,
+      actor: "42",
+      version: "digest-1",
+      write: validateSettingsForm({
+        savedItemsLimit: "250",
+        unavailableItems: "show",
+        retentionDays: "365",
+        expiryEnabled: "on",
+        klaviyoListId: "LIST1",
+        markets: {},
+        ...defaultMarkerForm(),
+      }),
+    });
+    const details = logs.map((entry) => {
+      const fields = (entry.fields ?? []) as Array<{ key: string; value: string }>;
+      return fields.find((field) => field.key === "details")?.value ?? "";
+    });
+    expect(details.some((value) => value.includes("klaviyoListId"))).toBe(true);
+    expect(String(writes[0]?.value ?? "")).toContain("LIST1");
+  });
+
   it("AC-29 refuses a stale form version", async () => {
     const { admin, logs, writes } = mockAdmin({ digest: "digest-2" });
     await expect(
