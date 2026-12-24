@@ -5,16 +5,6 @@ import { logError } from "./log.server";
 export const OUTBOX_TYPE = "$app:klaviyo_outbox";
 export const OUTBOX_STATE_NAMESPACE = "$app";
 export const MAX_DELIVERY_ATTEMPTS = 8;
-const DEFAULT_CLAIM_TTL_MS = 2 * 60 * 1000;
-let claimTtlMs = DEFAULT_CLAIM_TTL_MS;
-
-export function setClaimTtlForTests(ms: number | null): void {
-  claimTtlMs = ms ?? DEFAULT_CLAIM_TTL_MS;
-}
-
-export function claimLeaseMs(): number {
-  return claimTtlMs;
-}
 
 export type OutboxStatus = "pending" | "sent" | "dead" | "skipped";
 export type OutboxMessageType = "event" | "profile_summary";
@@ -23,8 +13,6 @@ export type OutboxState = {
   status: OutboxStatus;
   attempts: number;
   lastError: string | null;
-  claimedBy: string | null;
-  claimedAt: string | null;
   sentAt: string | null;
   nextAttemptAt: string | null;
 };
@@ -272,8 +260,6 @@ function parseState(raw: string | null): OutboxState {
       status: "pending",
       attempts: 0,
       lastError: null,
-      claimedBy: null,
-      claimedAt: null,
       sentAt: null,
       nextAttemptAt: null,
     };
@@ -288,8 +274,6 @@ function parseState(raw: string | null): OutboxState {
         : "pending",
     attempts: typeof parsed.attempts === "number" ? parsed.attempts : 0,
     lastError: typeof parsed.lastError === "string" ? parsed.lastError : null,
-    claimedBy: typeof parsed.claimedBy === "string" ? parsed.claimedBy : null,
-    claimedAt: typeof parsed.claimedAt === "string" ? parsed.claimedAt : null,
     sentAt: typeof parsed.sentAt === "string" ? parsed.sentAt : null,
     nextAttemptAt:
       typeof parsed.nextAttemptAt === "string" ? parsed.nextAttemptAt : null,
@@ -393,23 +377,23 @@ export async function enqueueOutboxEntry(
   };
   try {
     created = await adminJson(admin, CREATE_ENTRY, {
-    metaobject: {
-      type: OUTBOX_TYPE,
-      handle: eventId,
-      fields: [
-        { key: "event_id", value: eventId },
-        { key: "message_type", value: input.messageType },
-        { key: "event_type", value: input.eventType },
-        { key: "payload", value: JSON.stringify(input.payload) },
-        { key: "customer_id", value: canonicalCustomerId(input.customerId) },
-        { key: "market_key", value: input.marketKey },
-        { key: "occurred_at", value: input.occurredAt },
-        { key: "enqueued_at", value: enqueuedAt },
-        { key: "queue_seq", value: String(queueSeq) },
-        { key: "language_source", value: input.languageSource },
-      ],
-    },
-  });
+      metaobject: {
+        type: OUTBOX_TYPE,
+        handle: eventId,
+        fields: [
+          { key: "event_id", value: eventId },
+          { key: "message_type", value: input.messageType },
+          { key: "event_type", value: input.eventType },
+          { key: "payload", value: JSON.stringify(input.payload) },
+          { key: "customer_id", value: canonicalCustomerId(input.customerId) },
+          { key: "market_key", value: input.marketKey },
+          { key: "occurred_at", value: input.occurredAt },
+          { key: "enqueued_at", value: enqueuedAt },
+          { key: "queue_seq", value: String(queueSeq) },
+          { key: "language_source", value: input.languageSource },
+        ],
+      },
+    });
   } catch (error) {
     await closeCustomerQueueSeq(admin, input.customerId, queueSeq);
     throw error;
@@ -433,8 +417,6 @@ export async function enqueueOutboxEntry(
       status: "pending",
       attempts: 0,
       lastError: null,
-      claimedBy: null,
-      claimedAt: null,
       sentAt: null,
       nextAttemptAt: null,
     },
@@ -445,13 +427,6 @@ export async function enqueueOutboxEntry(
   }
   await closeCustomerQueueSeq(admin, input.customerId, queueSeq);
   return eventId;
-}
-
-export async function readOutboxClaim(
-  admin: AdminGraphqlClient,
-  handle: string,
-): Promise<OutboxState> {
-  return (await readState(admin, handle)).state;
 }
 
 async function readState(
@@ -520,98 +495,13 @@ export async function listOutboxEntries(
   return entries;
 }
 
-function claimExpired(state: OutboxState, nowMs: number): boolean {
-  if (!state.claimedAt) return true;
-  const claimed = Date.parse(state.claimedAt);
-  return Number.isNaN(claimed) || nowMs - claimed > claimTtlMs;
-}
-
-export function claimHasTimeForRequest(
-  state: OutboxState,
-  claimId: string,
-  nowMs: number,
-  requestMs: number,
-): boolean {
-  if (state.claimedBy !== claimId || state.status !== "pending") return false;
-  if (!state.claimedAt) return false;
-  const claimed = Date.parse(state.claimedAt);
-  if (Number.isNaN(claimed)) return false;
-  const remaining = claimTtlMs - (nowMs - claimed);
-  const needed =
-    claimTtlMs >= requestMs ? requestMs : Math.max(1, Math.floor(claimTtlMs / 2));
-  return remaining >= needed;
-}
-
-export async function refreshOutboxClaim(
-  admin: AdminGraphqlClient,
-  entry: OutboxEntry,
-  claimId: string,
-  nowMs: number,
-): Promise<OutboxEntry | null> {
-  const stored = await readState(admin, entry.handle);
-  if (
-    stored.state.claimedBy !== claimId ||
-    stored.state.status !== "pending" ||
-    claimExpired(stored.state, nowMs)
-  ) {
-    return null;
-  }
-  const ownerId = await shopId(admin);
-  const next: OutboxState = {
-    ...stored.state,
-    claimedBy: claimId,
-    claimedAt: new Date(nowMs).toISOString(),
-  };
-  const written = await writeState(
-    admin,
-    ownerId,
-    entry.handle,
-    next,
-    stored.digest,
-  );
-  if (written !== "written") return null;
-  const confirmed = await readState(admin, entry.handle);
-  if (confirmed.state.claimedBy !== claimId) return null;
-  return { ...entry, state: confirmed.state, stateDigest: confirmed.digest };
-}
-
-export async function claimOutboxEntry(
-  admin: AdminGraphqlClient,
-  entry: OutboxEntry,
-  claimId: string,
-  nowMs: number,
-): Promise<OutboxEntry | null> {
-  if (entry.state.status !== "pending") return null;
-  if (entry.state.claimedBy && !claimExpired(entry.state, nowMs)) return null;
-  const ownerId = await shopId(admin);
-  const next: OutboxState = {
-    ...entry.state,
-    claimedBy: claimId,
-    claimedAt: new Date(nowMs).toISOString(),
-  };
-  const written = await writeState(
-    admin,
-    ownerId,
-    entry.handle,
-    next,
-    entry.stateDigest,
-  );
-  if (written !== "written") return null;
-  const stored = await readState(admin, entry.handle);
-  if (stored.state.claimedBy !== claimId) return null;
-  return { ...entry, state: stored.state, stateDigest: stored.digest };
-}
-
 export async function updateOutboxState(
   admin: AdminGraphqlClient,
   entry: OutboxEntry,
   state: OutboxState,
 ): Promise<boolean> {
   const stored = await readState(admin, entry.handle);
-  if (
-    entry.state.claimedBy &&
-    stored.state.claimedBy !== entry.state.claimedBy
-  ) {
+  if (stored.state.status !== "pending" && entry.state.status === "pending") {
     return false;
   }
   const ownerId = await shopId(admin);

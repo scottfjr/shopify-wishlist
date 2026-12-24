@@ -30,10 +30,7 @@ import {
   enqueueRemovedItem,
   enqueueSavedItem,
 } from "../app/lib/klaviyo-enqueue.server";
-import {
-  deleteSentOutboxEntry,
-  setClaimTtlForTests,
-} from "../app/lib/klaviyo-outbox.server";
+import { deleteSentOutboxEntry } from "../app/lib/klaviyo-outbox.server";
 import { languageIfEnabled } from "../app/lib/klaviyo-language.server";
 import { signAppProxyQuery } from "../app/lib/proxy-auth.server";
 import { existingDefinitionResponse } from "./definition-mocks";
@@ -44,7 +41,6 @@ const MARKET = "acb9f40e6001";
 
 afterEach(() => {
   cancelScheduledKlaviyoDrainForTests();
-  setClaimTtlForTests(null);
   delete process.env.KLAVIYO_API_KEY;
   delete process.env.KLAVIYO_LIST_ID;
   setKlaviyoTransportForTests(null);
@@ -525,8 +521,6 @@ describe("outbox enqueue and drain", () => {
       status: "pending",
       attempts: 0,
       lastError: null,
-      claimedBy: null,
-      claimedAt: null,
       sentAt: null,
       nextAttemptAt: null,
     };
@@ -691,6 +685,7 @@ function memoryOutboxAdmin(options?: {
   failMetaobjectDelete?: boolean;
   failSentWrite?: boolean;
   failBackoffWrite?: boolean;
+  failListOnce?: boolean;
   customerIds?: Record<string, string>;
 }): AdminGraphqlClient {
   const rows = options?.rows ?? [];
@@ -705,6 +700,7 @@ function memoryOutboxAdmin(options?: {
   let seqDigest = 1;
   let creates = 0;
   let heldClaimedRead = false;
+  let listFailed = false;
   return {
     async graphql(query, request) {
       const existing = existingDefinitionResponse(query);
@@ -745,6 +741,10 @@ function memoryOutboxAdmin(options?: {
         });
       }
       if (query.includes("ListKlaviyoOutbox")) {
+        if (options?.failListOnce && !listFailed) {
+          listFailed = true;
+          throw new Error("outbox list failed");
+        }
         if (options?.listDelayMs) {
           await new Promise((resolve) => setTimeout(resolve, options.listDelayMs));
         }
@@ -1060,8 +1060,6 @@ const pendingState = {
   status: "pending",
   attempts: 0,
   lastError: null,
-  claimedBy: null,
-  claimedAt: null,
   sentAt: null,
   nextAttemptAt: null,
 };
@@ -1274,20 +1272,42 @@ describe("round 1 drain and enqueue reproductions", () => {
     expect(states["evt-429"]!.attempts).toBe(7);
   });
 
-  it("lets two workers share a slow scan without double-sending", async () => {
+  it("treats a second drain during a running drain as a no-op", async () => {
     process.env.KLAVIYO_API_KEY = "pk_test";
+    const order: string[] = [];
+    let releaseSend: () => void = () => undefined;
+    const holdSend = new Promise<void>((resolve) => {
+      releaseSend = resolve;
+    });
     let sends = 0;
-    setKlaviyoTransportForTests(async (url) => {
-      if (url.includes("/api/events")) sends += 1;
+    setKlaviyoTransportForTests(async (url, init) => {
+      if (!url.includes("/api/events")) {
+        return { status: 202, body: "", retryAfterMs: null };
+      }
+      sends += 1;
+      if (sends === 1) await holdSend;
+      const body = JSON.parse(init.body) as {
+        data: { attributes: { unique_id: string } };
+      };
+      order.push(body.data.attributes.unique_id);
       return { status: 202, body: "", retryAfterMs: null };
     });
     const admin = memoryOutboxAdmin({
-      rows: [pendingRow("evt-slow", "42", "Saved Item")],
-      states: { "evt-slow": { ...pendingState } },
-      listDelayMs: 30,
+      rows: [
+        pendingRow("evt-first", "42", "Saved Item", { queue_seq: "1" }),
+        pendingRow("evt-second", "42", "Saved Item", { queue_seq: "2" }),
+      ],
+      states: {
+        "evt-first": { ...pendingState },
+        "evt-second": { ...pendingState },
+      },
     });
-    await Promise.all([drainKlaviyoOutbox(admin), drainKlaviyoOutbox(admin)]);
-    expect(sends).toBe(1);
+    const running = drainKlaviyoOutbox(admin);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await drainKlaviyoOutbox(admin);
+    releaseSend();
+    await running;
+    expect(order).toEqual(["evt-first", "evt-second"]);
   });
 
   it("leaves a sent row sent when the retention delete fails", async () => {
@@ -1319,8 +1339,6 @@ describe("round 1 drain and enqueue reproductions", () => {
         status: "sent",
         attempts: 0,
         lastError: null,
-        claimedBy: null,
-        claimedAt: null,
         sentAt: "2026-12-01T10:00:00.000Z",
         nextAttemptAt: null,
       },
@@ -1410,23 +1428,6 @@ describe("round 2 drain and size-change reproductions", () => {
     expect(order).toEqual(["evt-first", "evt-later"]);
   });
 
-  it("does not send after a read held past the lease", async () => {
-    process.env.KLAVIYO_API_KEY = "pk_test";
-    let sends = 0;
-    setKlaviyoTransportForTests(async (url) => {
-      if (url.includes("/api/events")) sends += 1;
-      return { status: 202, body: "", retryAfterMs: null };
-    });
-    setClaimTtlForTests(30);
-    const admin = memoryOutboxAdmin({
-      rows: [pendingRow("evt-lease", "42", "Saved Item")],
-      states: { "evt-lease": { ...pendingState } },
-      contactDelayMs: 60,
-    });
-    await drainKlaviyoOutbox(admin);
-    expect(sends).toBe(0);
-  });
-
   it("does not send the next row when the sent transition is rejected", async () => {
     process.env.KLAVIYO_API_KEY = "pk_test";
     const order: string[] = [];
@@ -1471,6 +1472,101 @@ describe("round 2 drain and size-change reproductions", () => {
     });
     await drainKlaviyoOutbox(admin);
     expect(sends).toBe(0);
+  });
+});
+
+describe("round 4 singleton drain", () => {
+  it("delivers a row enqueued while the drain is running, in queue order", async () => {
+    process.env.KLAVIYO_API_KEY = "pk_test";
+    const order: string[] = [];
+    let releaseSend: () => void = () => undefined;
+    const holdSend = new Promise<void>((resolve) => {
+      releaseSend = resolve;
+    });
+    let sends = 0;
+    setKlaviyoTransportForTests(async (url, init) => {
+      if (!url.includes("/api/events")) {
+        return { status: 202, body: "", retryAfterMs: null };
+      }
+      sends += 1;
+      if (sends === 1) await holdSend;
+      const body = JSON.parse(init.body) as {
+        data: { attributes: { properties: { shopify_product_id: string } } };
+      };
+      order.push(body.data.attributes.properties.shopify_product_id);
+      return { status: 202, body: "", retryAfterMs: null };
+    });
+    const admin = memoryOutboxAdmin();
+    const context = {
+      admin,
+      customerId: "42",
+      marketKey: MARKET,
+      locale: "en",
+      languageSource: "shopper" as const,
+    };
+    await enqueueSavedItem(context, {
+      p: "111",
+      v: "222",
+      t: "2026-12-24T10:00:00.000Z",
+      i: null,
+      s: "storefront",
+      w: "pdp",
+      pr: { amount: "20.00", currency: "GBP" },
+    });
+    const running = drainKlaviyoOutbox(admin);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await enqueueSavedItem(context, {
+      p: "333",
+      v: "444",
+      t: "2026-12-24T10:00:01.000Z",
+      i: null,
+      s: "storefront",
+      w: "pdp",
+      pr: { amount: "20.00", currency: "GBP" },
+    });
+    releaseSend();
+    await running;
+    expect(order).toEqual(["111", "333"]);
+  });
+
+  it("releases the guard when a drain throws so the next trigger can drain", async () => {
+    process.env.KLAVIYO_API_KEY = "pk_test";
+    let sends = 0;
+    setKlaviyoTransportForTests(async (url) => {
+      if (url.includes("/api/events")) sends += 1;
+      return { status: 202, body: "", retryAfterMs: null };
+    });
+    const admin = memoryOutboxAdmin({
+      rows: [pendingRow("evt-throw", "42", "Saved Item")],
+      states: { "evt-throw": { ...pendingState } },
+      failListOnce: true,
+    });
+    await drainKlaviyoOutbox(admin);
+    expect(sends).toBe(0);
+    await drainKlaviyoOutbox(admin);
+    expect(sends).toBe(1);
+  });
+
+  it("parks the queue on a 429 without charging an attempt", async () => {
+    process.env.KLAVIYO_API_KEY = "pk_test";
+    let sends = 0;
+    setKlaviyoTransportForTests(async () => {
+      sends += 1;
+      return { status: 429, body: "rate limited", retryAfterMs: 60_000 };
+    });
+    const states = {
+      "evt-park": { ...pendingState, attempts: 2 },
+    };
+    const admin = memoryOutboxAdmin({
+      rows: [pendingRow("evt-park", "42", "Saved Item")],
+      states,
+    });
+    await drainKlaviyoOutbox(admin);
+    expect(sends).toBe(1);
+    expect(states["evt-park"]!.status).toBe("pending");
+    expect(states["evt-park"]!.attempts).toBe(2);
+    await drainKlaviyoOutbox(admin);
+    expect(sends).toBe(1);
   });
 });
 
@@ -1522,89 +1618,6 @@ describe("round 3 drain gate reproductions", () => {
     expect(order.indexOf("Saved Item")).toBeLessThan(
       order.indexOf("Removed Saved Item"),
     );
-  });
-
-  it("does not send on an ownership read that returns after the lease", async () => {
-    process.env.KLAVIYO_API_KEY = "pk_test";
-    let sends = 0;
-    setKlaviyoTransportForTests(async (url) => {
-      if (url.includes("/api/events") || url.includes("/api/profile-import")) {
-        sends += 1;
-      }
-      return { status: 202, body: "", retryAfterMs: null };
-    });
-    setClaimTtlForTests(40);
-    const admin = memoryOutboxAdmin({
-      rows: [pendingRow("evt-gate", "42", "Saved Item")],
-      states: { "evt-gate": { ...pendingState } },
-      holdClaimedStateReadMs: 80,
-    });
-    const first = drainKlaviyoOutbox(admin);
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    await drainKlaviyoOutbox(admin);
-    await first;
-    expect(sends).toBe(1);
-  });
-
-  it("still delivers another customer after a local lease expiry", async () => {
-    process.env.KLAVIYO_API_KEY = "pk_test";
-    const delivered: string[] = [];
-    setKlaviyoTransportForTests(async (url, init) => {
-      if (!url.includes("/api/events")) {
-        return { status: 202, body: "", retryAfterMs: null };
-      }
-      const body = JSON.parse(init.body) as {
-        data: {
-          attributes: { profile: { data: { attributes: { email: string } } } };
-        };
-      };
-      delivered.push(body.data.attributes.profile.data.attributes.email);
-      return { status: 202, body: "", retryAfterMs: null };
-    });
-    setClaimTtlForTests(30);
-    const admin = memoryOutboxAdmin({
-      rows: [
-        pendingRow("evt-a", "42", "Saved Item"),
-        pendingRow("evt-b", "43", "Saved Item", {
-          enqueued_at: "2026-12-24T10:00:01.000Z",
-        }),
-      ],
-      states: {
-        "evt-a": { ...pendingState },
-        "evt-b": { ...pendingState },
-      },
-      contactDelayMs: 60,
-      contactDelayCustomer: "42",
-    });
-    await drainKlaviyoOutbox(admin);
-    expect(delivered).toEqual(["43@example.com"]);
-  });
-
-  it("does not send after backoff is persisted during the claim refresh", async () => {
-    process.env.KLAVIYO_API_KEY = "pk_test";
-    let sends = 0;
-    setKlaviyoTransportForTests(async () => {
-      sends += 1;
-      return { status: 202, body: "", retryAfterMs: null };
-    });
-    let releaseRefresh: () => void = () => undefined;
-    const holdRefreshWrite = new Promise<void>((resolve) => {
-      releaseRefresh = resolve;
-    });
-    const admin = memoryOutboxAdmin({
-      rows: [pendingRow("evt-refresh", "42", "Saved Item")],
-      states: { "evt-refresh": { ...pendingState } },
-      holdRefreshWrite,
-    });
-    const draining = drainKlaviyoOutbox(admin);
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    const { writeQueueBackoffUntil } = await import(
-      "../app/lib/klaviyo-status.server"
-    );
-    await writeQueueBackoffUntil(admin, Date.now() + 90_000);
-    releaseRefresh();
-    await draining;
-    expect(sends).toBe(0);
   });
 
   it("keeps a 429 pending when the backoff write is rejected", async () => {

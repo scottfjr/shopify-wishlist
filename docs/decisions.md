@@ -1462,7 +1462,7 @@ Least-privilege private key scopes:
 ## D-076 — Outbox claim uses shop metafield compare-and-swap
 
 Date: 24 Dec 2026
-Status: decided for Brief #10
+Status: superseded by D-086 for the claim; state storage remains
 
 Metaobject updates are not compare-and-swap. Each outbox row's
 delivery state lives on a shop `$app` metafield keyed by the
@@ -1510,7 +1510,7 @@ the new all-in save cost here.
 ## D-080 — Drain claims settle before the next row
 
 Date: 24 Dec 2026
-Status: decided for Brief #10 round 1
+Status: superseded by D-086 for the claim; retry and 429 accounting remain
 
 Each outbox claim is timestamped when it is acquired. The drain
 persists that claim's outcome before touching another row. A thrown
@@ -1572,7 +1572,7 @@ variant's price is not kept. A re-save still replaces the whole item.
 ## D-085 — Dispatch gate reads fresh facts
 
 Date: 24 Dec 2026
-Status: decided for Brief #10 round 3
+Status: superseded by D-086 for the gate and lease; the reservation barrier and 429 accounting remain
 
 A reserved queue position stays open until the row is published or the
 reservation is abandoned. The drain does not pass an unpublished
@@ -1583,4 +1583,31 @@ row without charging an attempt. A local lease or order failure stops
 that customer only. Shared backoff stops the pass. A 429 never uses
 delivery-failure accounting: the row stays pending, a backoff write
 error is logged, and dispatch stops while the pause is unresolved.
+
+## D-086 — The drain is a singleton per app process
+
+Date: 24 Dec 2026
+Status: decided (Scott, Brief #10 round 4)
+
+The drain is a singleton per app process. At most one drain runs at a
+time. A drain attempt that finds one already running returns
+immediately; queued rows stay queued. The running drain loops until a
+full pass finds no deliverable rows, then stops. The guard is set and
+cleared synchronously around that loop, and released in a `finally`, so
+a drain that throws cannot wedge the queue. Rows are processed one at a
+time in `queue_seq` order. Per-row claims, leases, and the final
+dispatch gate are removed. At-most-once delivery is the single drain
+plus Klaviyo `unique_id` dedupe. Retry, the eight-attempt dead
+transition, and the queue-wide 429 backoff stay. A 429 is never charged
+as a delivery failure. A row whose backoff has not elapsed is skipped
+for that pass and does not block later rows for other customers.
+
+This assumes a single server process. A multi-instance deployment would
+need the lock held in durable storage instead. That is a hosting
+question (OQ-1) for handover.
+
+A scheduled backstop drain every n minutes is a noted future
+enhancement and is not built here. A queue left by a quiet period would
+otherwise wait for the next shopper event. It belongs with the hosting
+decision, alongside the expiry schedule.
 
