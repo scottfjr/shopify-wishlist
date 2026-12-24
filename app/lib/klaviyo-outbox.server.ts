@@ -139,45 +139,115 @@ function sequenceKey(customerId: string): string {
   return `klaviyo_qseq_${canonicalCustomerId(customerId)}`.slice(0, 64);
 }
 
-async function nextCustomerQueueSeq(
+type QueueRecord = { seq: number; open: number[] };
+
+function parseQueueRecord(raw: string | null): QueueRecord {
+  if (!raw) return { seq: 0, open: [] };
+  if (/^\d+$/.test(raw)) return { seq: Number(raw), open: [] };
+  try {
+    const parsed = JSON.parse(raw) as { seq?: unknown; open?: unknown };
+    const seq = typeof parsed.seq === "number" && Number.isFinite(parsed.seq) ? parsed.seq : 0;
+    const open = Array.isArray(parsed.open)
+      ? parsed.open.filter((value): value is number => typeof value === "number")
+      : [];
+    return { seq, open };
+  } catch {
+    return { seq: 0, open: [] };
+  }
+}
+
+async function readQueueRecord(
+  admin: AdminGraphqlClient,
+  customerId: string,
+): Promise<{ record: QueueRecord; digest: string | null }> {
+  const stored = await adminJson<{
+    shop: { metafield: { value: string; compareDigest: string } | null };
+  }>(admin, READ_STATE, { key: sequenceKey(customerId) });
+  return {
+    record: parseQueueRecord(stored.shop.metafield?.value ?? null),
+    digest: stored.shop.metafield?.compareDigest ?? null,
+  };
+}
+
+async function writeQueueRecord(
+  admin: AdminGraphqlClient,
+  customerId: string,
+  record: QueueRecord,
+  digest: string | null,
+): Promise<boolean> {
+  const ownerId = await shopId(admin);
+  const written = await adminJson<{
+    metafieldsSet: {
+      userErrors: Array<{ code?: string | null; message: string }>;
+    };
+  }>(admin, SET_STATE, {
+    metafields: [
+      {
+        ownerId,
+        namespace: OUTBOX_STATE_NAMESPACE,
+        key: sequenceKey(customerId),
+        type: "single_line_text_field",
+        value: JSON.stringify(record),
+        compareDigest: digest,
+      },
+    ],
+  });
+  if (!written.metafieldsSet.userErrors.length) return true;
+  if (
+    written.metafieldsSet.userErrors.some((error) => error.code === "STALE_OBJECT")
+  ) {
+    return false;
+  }
+  throw new Error(
+    written.metafieldsSet.userErrors.map((error) => error.message).join("; "),
+  );
+}
+
+async function reserveCustomerQueueSeq(
   admin: AdminGraphqlClient,
   customerId: string,
 ): Promise<number> {
-  const ownerId = await shopId(admin);
-  const key = sequenceKey(customerId);
   for (let attempt = 0; attempt < 8; attempt += 1) {
-    const stored = await adminJson<{
-      shop: { metafield: { value: string; compareDigest: string } | null };
-    }>(admin, READ_STATE, { key });
-    const current = Number(stored.shop.metafield?.value ?? "0");
-    const next = (Number.isFinite(current) ? current : 0) + 1;
-    const written = await adminJson<{
-      metafieldsSet: {
-        userErrors: Array<{ code?: string | null; message: string }>;
-      };
-    }>(admin, SET_STATE, {
-      metafields: [
-        {
-          ownerId,
-          namespace: OUTBOX_STATE_NAMESPACE,
-          key,
-          type: "single_line_text_field",
-          value: String(next),
-          compareDigest: stored.shop.metafield?.compareDigest ?? null,
-        },
-      ],
-    });
-    if (!written.metafieldsSet.userErrors.length) return next;
-    if (
-      written.metafieldsSet.userErrors.some((error) => error.code === "STALE_OBJECT")
-    ) {
-      continue;
-    }
-    throw new Error(
-      written.metafieldsSet.userErrors.map((error) => error.message).join("; "),
+    const stored = await readQueueRecord(admin, customerId);
+    const next = stored.record.seq + 1;
+    const written = await writeQueueRecord(
+      admin,
+      customerId,
+      { seq: next, open: [...stored.record.open, next] },
+      stored.digest,
     );
+    if (written) return next;
   }
   throw new Error("outbox sequence write failed");
+}
+
+async function closeCustomerQueueSeq(
+  admin: AdminGraphqlClient,
+  customerId: string,
+  seq: number,
+): Promise<void> {
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const stored = await readQueueRecord(admin, customerId);
+    if (!stored.record.open.includes(seq)) return;
+    const written = await writeQueueRecord(
+      admin,
+      customerId,
+      {
+        seq: stored.record.seq,
+        open: stored.record.open.filter((value) => value !== seq),
+      },
+      stored.digest,
+    );
+    if (written) return;
+  }
+  throw new Error("outbox sequence close failed");
+}
+
+export async function readOpenQueueSeqs(
+  admin: AdminGraphqlClient,
+  customerId: string,
+): Promise<number[]> {
+  return (await readQueueRecord(admin, customerId)).record.open;
 }
 
 export function canonicalCustomerId(customerId: string): string {
@@ -314,13 +384,15 @@ export async function enqueueOutboxEntry(
   await ensureOutboxDefinition(admin);
   const eventId = input.eventId ?? randomUUID();
   const enqueuedAt = new Date().toISOString();
-  const queueSeq = await nextCustomerQueueSeq(admin, input.customerId);
-  const created = await adminJson<{
+  const queueSeq = await reserveCustomerQueueSeq(admin, input.customerId);
+  let created: {
     metaobjectCreate: {
       metaobject: { id: string; handle: string } | null;
       userErrors: Array<{ message: string }>;
     };
-  }>(admin, CREATE_ENTRY, {
+  };
+  try {
+    created = await adminJson(admin, CREATE_ENTRY, {
     metaobject: {
       type: OUTBOX_TYPE,
       handle: eventId,
@@ -338,10 +410,15 @@ export async function enqueueOutboxEntry(
       ],
     },
   });
+  } catch (error) {
+    await closeCustomerQueueSeq(admin, input.customerId, queueSeq);
+    throw error;
+  }
   if (
     created.metaobjectCreate.userErrors.length ||
     !created.metaobjectCreate.metaobject
   ) {
+    await closeCustomerQueueSeq(admin, input.customerId, queueSeq);
     throw new Error(
       created.metaobjectCreate.userErrors.map((error) => error.message).join("; ") ||
         "outbox create failed",
@@ -366,7 +443,15 @@ export async function enqueueOutboxEntry(
   if (written !== "written") {
     throw new Error("outbox state create failed");
   }
+  await closeCustomerQueueSeq(admin, input.customerId, queueSeq);
   return eventId;
+}
+
+export async function readOutboxClaim(
+  admin: AdminGraphqlClient,
+  handle: string,
+): Promise<OutboxState> {
+  return (await readState(admin, handle)).state;
 }
 
 async function readState(
@@ -441,16 +526,20 @@ function claimExpired(state: OutboxState, nowMs: number): boolean {
   return Number.isNaN(claimed) || nowMs - claimed > claimTtlMs;
 }
 
-export async function ownsOutboxClaim(
-  admin: AdminGraphqlClient,
-  handle: string,
+export function claimHasTimeForRequest(
+  state: OutboxState,
   claimId: string,
   nowMs: number,
-): Promise<boolean> {
-  const stored = await readState(admin, handle);
-  if (stored.state.claimedBy !== claimId) return false;
-  if (claimExpired(stored.state, nowMs)) return false;
-  return stored.state.status === "pending";
+  requestMs: number,
+): boolean {
+  if (state.claimedBy !== claimId || state.status !== "pending") return false;
+  if (!state.claimedAt) return false;
+  const claimed = Date.parse(state.claimedAt);
+  if (Number.isNaN(claimed)) return false;
+  const remaining = claimTtlMs - (nowMs - claimed);
+  const needed =
+    claimTtlMs >= requestMs ? requestMs : Math.max(1, Math.floor(claimTtlMs / 2));
+  return remaining >= needed;
 }
 
 export async function refreshOutboxClaim(

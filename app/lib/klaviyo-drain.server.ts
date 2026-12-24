@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { AdminGraphqlClient } from "./admin";
 import { readCustomerContact } from "./klaviyo-customer.server";
 import {
+  KLAVIYO_REQUEST_TIMEOUT_MS,
   createEventBody,
   klaviyoRequest,
   profileImportBody,
@@ -15,10 +16,12 @@ import {
 import {
   MAX_DELIVERY_ATTEMPTS,
   canonicalCustomerId,
+  claimHasTimeForRequest,
   claimOutboxEntry,
   deleteSentOutboxEntry,
   listOutboxEntries,
-  ownsOutboxClaim,
+  readOpenQueueSeqs,
+  readOutboxClaim,
   refreshOutboxClaim,
   updateOutboxState,
   type OutboxEntry,
@@ -84,6 +87,21 @@ function earlierPending(entries: OutboxEntry[], entry: OutboxEntry): boolean {
   );
 }
 
+async function unpublishedPredecessor(
+  admin: AdminGraphqlClient,
+  entries: OutboxEntry[],
+  entry: OutboxEntry,
+): Promise<boolean> {
+  if (!entry.customerId) return false;
+  const open = await readOpenQueueSeqs(admin, entry.customerId);
+  const published = new Set(
+    entries
+      .filter((other) => customerKey(other) === customerKey(entry))
+      .map((other) => other.queueSeq),
+  );
+  return open.some((seq) => seq < entry.queueSeq && !published.has(seq));
+}
+
 function heldTooLong(entry: OutboxEntry, nowMs: number): boolean {
   const enqueued = Date.parse(entry.enqueuedAt);
   return !Number.isNaN(enqueued) && nowMs - enqueued > HOLD_MS;
@@ -146,11 +164,12 @@ async function deliverEvent(
       payload.language = payload.language ?? null;
     }
   }
-  if (!(await readyToDispatch(admin, entry))) {
+  const gate = await readyToDispatch(admin, entry);
+  if (gate !== "ok") {
     return {
       ok: false,
       retry: true,
-      error: "deferred",
+      error: gate,
       status: 0,
       retryAfterMs: null,
     };
@@ -215,11 +234,12 @@ async function deliverSummary(
   }
   const list = await getList(admin, entry.customerId, entry.marketKey);
   const summary = summaryFromList(list);
-  if (!(await readyToDispatch(admin, entry))) {
+  const gate = await readyToDispatch(admin, entry);
+  if (gate !== "ok") {
     return {
       ok: false,
       retry: true,
-      error: "deferred",
+      error: gate,
       status: 0,
       retryAfterMs: null,
     };
@@ -267,13 +287,29 @@ async function sweepSent(
 async function readyToDispatch(
   admin: AdminGraphqlClient,
   entry: OutboxEntry,
-): Promise<boolean> {
-  if (Date.now() < (await readQueueBackoffUntil(admin))) return false;
+): Promise<"ok" | "lease" | "backoff" | "order"> {
   const claimId = entry.state.claimedBy;
-  if (!claimId) return false;
+  if (!claimId) return "lease";
   const refreshed = await refreshOutboxClaim(admin, entry, claimId, Date.now());
-  if (!refreshed) return false;
-  return ownsOutboxClaim(admin, entry.handle, claimId, Date.now());
+  if (!refreshed) return "lease";
+  const claimed = await readOutboxClaim(admin, entry.handle);
+  const backoffUntil = await readQueueBackoffUntil(admin);
+  const listed = await listOutboxEntries(admin);
+  const blockedAhead = await unpublishedPredecessor(admin, listed, entry);
+  const nowMs = Date.now();
+  if (nowMs < backoffUntil) return "backoff";
+  if (blockedAhead || earlierPending(listed, entry)) return "order";
+  if (
+    !claimHasTimeForRequest(
+      claimed,
+      claimId,
+      nowMs,
+      KLAVIYO_REQUEST_TIMEOUT_MS,
+    )
+  ) {
+    return "lease";
+  }
+  return "ok";
 }
 
 async function settleFailure(
@@ -296,12 +332,43 @@ async function settleFailure(
   if (!written) throw new Error("outbox state write was not confirmed");
 }
 
+async function settleRateLimit(
+  admin: AdminGraphqlClient,
+  entries: OutboxEntry[],
+  claimed: OutboxEntry,
+  result: Extract<DeliveryResult, { ok: false }>,
+): Promise<"rate_limited" | "blocked"> {
+  const wait = result.retryAfterMs ?? DEFAULT_RATE_LIMIT_MS;
+  const until = Date.now() + wait;
+  try {
+    await writeQueueBackoffUntil(admin, until);
+  } catch (error) {
+    logError("klaviyo_backoff_write_failed", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+  try {
+    await persistState(admin, entries, claimed, {
+      ...claimed.state,
+      lastError: result.error,
+      claimedBy: null,
+      claimedAt: null,
+      nextAttemptAt: new Date(until).toISOString(),
+    });
+  } catch (error) {
+    logError("klaviyo_backoff_release_failed", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+  return "rate_limited";
+}
+
 async function settleClaim(
   admin: AdminGraphqlClient,
   entries: OutboxEntry[],
   claimed: OutboxEntry,
   nowMs: number,
-): Promise<"continue" | "rate_limited" | "blocked" | "deferred"> {
+): Promise<"continue" | "rate_limited" | "blocked"> {
   try {
     if (!claimed.customerId) {
       const written = await persistState(admin, entries, claimed, {
@@ -341,11 +408,6 @@ async function settleClaim(
       return written ? "continue" : "blocked";
     }
 
-    if (Date.now() < (await readQueueBackoffUntil(admin))) {
-      const released = await releaseClaim(admin, entries, claimed);
-      return released ? "deferred" : "blocked";
-    }
-
     const historical =
       claimed.payload.historical === true || heldTooLong(claimed, nowMs);
     const result =
@@ -359,9 +421,13 @@ async function settleClaim(
             historical,
           );
 
-    if (!result.ok && result.error === "deferred") {
+    if (!result.ok && (result.error === "lease" || result.error === "order")) {
       const released = await releaseClaim(admin, entries, claimed);
-      return released ? "deferred" : "blocked";
+      return released ? "blocked" : "blocked";
+    }
+    if (!result.ok && result.error === "backoff") {
+      const released = await releaseClaim(admin, entries, claimed);
+      return released ? "rate_limited" : "blocked";
     }
 
     if (result.ok) {
@@ -377,19 +443,11 @@ async function settleClaim(
       return written ? "continue" : "blocked";
     }
 
-    logError("klaviyo_delivery_failed", { error: result.error });
     if (result.status === 429) {
-      const wait = result.retryAfterMs ?? DEFAULT_RATE_LIMIT_MS;
-      await writeQueueBackoffUntil(admin, Date.now() + wait);
-      const written = await persistState(admin, entries, claimed, {
-        ...claimed.state,
-        lastError: result.error,
-        claimedBy: null,
-        claimedAt: null,
-        nextAttemptAt: new Date(Date.now() + wait).toISOString(),
-      });
-      return written ? "rate_limited" : "blocked";
+      return settleRateLimit(admin, entries, claimed, result);
     }
+
+    logError("klaviyo_delivery_failed", { error: result.error });
 
     await settleFailure(admin, entries, claimed, result.error, nowMs);
     return "continue";
@@ -432,6 +490,10 @@ export async function drainKlaviyoOutbox(
       if (blockedCustomers.has(customerKey(current))) continue;
       if (current.state.status !== "pending") continue;
       if (earlierPending(entries, current)) continue;
+      if (await unpublishedPredecessor(admin, entries, current)) {
+        blockedCustomers.add(customerKey(current));
+        continue;
+      }
       const resolved = resolveMarketSettings(parsed, current.marketKey);
       if (!resolved.klaviyoEnabled || resolved.klaviyoDamaged) continue;
       if (
@@ -451,7 +513,7 @@ export async function drainKlaviyoOutbox(
       replaceEntry(entries, claimed);
 
       const outcome = await settleClaim(admin, entries, claimed, nowMs);
-      if (outcome === "rate_limited" || outcome === "deferred") break;
+      if (outcome === "rate_limited") break;
       if (outcome === "blocked") blockedCustomers.add(customerKey(claimed));
     }
   } catch (error) {

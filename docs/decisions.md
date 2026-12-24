@@ -1569,3 +1569,18 @@ A size change keeps the saved date and sets `pr` to the new variant's
 price. If that price cannot be determined, `pr` is null. The previous
 variant's price is not kept. A re-save still replaces the whole item.
 
+## D-085 — Dispatch gate reads fresh facts
+
+Date: 24 Dec 2026
+Status: decided for Brief #10 round 3
+
+A reserved queue position stays open until the row is published or the
+reservation is abandoned. The drain does not pass an unpublished
+predecessor. Immediately before a Klaviyo request, one gate rereads
+ownership, the shared backoff, and queue position, then judges the
+remaining lease after those reads finish. A stale gate releases the
+row without charging an attempt. A local lease or order failure stops
+that customer only. Shared backoff stops the pass. A 429 never uses
+delivery-failure accounting: the row stays pending, a backoff write
+error is logged, and dispatch stops while the pause is unresolved.
+
