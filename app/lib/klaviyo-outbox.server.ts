@@ -130,8 +130,11 @@ function sequenceKey(customerId: string): string {
 export type OpenReservation = { seq: number; at: string | null };
 type QueueRecord = { seq: number; open: OpenReservation[] };
 
+export const ENQUEUE_REQUEST_BOUND_MS = 30_000;
 const DEFAULT_RESERVATION_ABANDON_MS = 2 * 60 * 1000;
 let reservationAbandonMs = DEFAULT_RESERVATION_ABANDON_MS;
+let enqueueRequestBoundMs = ENQUEUE_REQUEST_BOUND_MS;
+const activeReservations = new Set<string>();
 
 export function setReservationAbandonMsForTests(ms: number | null): void {
   reservationAbandonMs = ms ?? DEFAULT_RESERVATION_ABANDON_MS;
@@ -139,6 +142,43 @@ export function setReservationAbandonMsForTests(ms: number | null): void {
 
 export function reservationAbandonAfterMs(): number {
   return reservationAbandonMs;
+}
+
+export function setEnqueueRequestBoundForTests(ms: number | null): void {
+  enqueueRequestBoundMs = ms ?? ENQUEUE_REQUEST_BOUND_MS;
+}
+
+function reservationKey(customerId: string, seq: number): string {
+  return `${canonicalCustomerId(customerId)}:${seq}`;
+}
+
+function holdReservation(customerId: string, seq: number): void {
+  activeReservations.add(reservationKey(customerId, seq));
+}
+
+function releaseReservation(customerId: string, seq: number): void {
+  activeReservations.delete(reservationKey(customerId, seq));
+}
+
+export function reservationIsActive(customerId: string, seq: number): boolean {
+  return activeReservations.has(reservationKey(customerId, seq));
+}
+
+export function clearActiveReservationsForTests(): void {
+  activeReservations.clear();
+}
+
+async function boundedAdminJson<T>(
+  admin: AdminGraphqlClient,
+  query: string,
+  variables?: Record<string, unknown>,
+): Promise<T> {
+  return adminJson<T>(
+    admin,
+    query,
+    variables,
+    AbortSignal.timeout(enqueueRequestBoundMs),
+  );
 }
 
 function parseOpen(raw: unknown): OpenReservation[] {
@@ -187,7 +227,7 @@ async function readQueueRecord(
   admin: AdminGraphqlClient,
   customerId: string,
 ): Promise<{ record: QueueRecord; digest: string | null }> {
-  const stored = await adminJson<{
+  const stored = await boundedAdminJson<{
     shop: { metafield: { value: string; compareDigest: string } | null };
   }>(admin, READ_STATE, { key: sequenceKey(customerId) });
   return {
@@ -203,7 +243,7 @@ async function writeQueueRecord(
   digest: string | null,
 ): Promise<boolean> {
   const ownerId = await shopId(admin);
-  const written = await adminJson<{
+  const written = await boundedAdminJson<{
     metafieldsSet: {
       userErrors: Array<{ code?: string | null; message: string }>;
     };
@@ -237,16 +277,23 @@ async function reserveCustomerQueueSeq(
   for (let attempt = 0; attempt < 8; attempt += 1) {
     const stored = await readQueueRecord(admin, customerId);
     const next = stored.record.seq + 1;
-    const written = await writeQueueRecord(
-      admin,
-      customerId,
-      {
-        seq: next,
-        open: [...stored.record.open, { seq: next, at: new Date().toISOString() }],
-      },
-      stored.digest,
-    );
-    if (written) return next;
+    holdReservation(customerId, next);
+    try {
+      const written = await writeQueueRecord(
+        admin,
+        customerId,
+        {
+          seq: next,
+          open: [...stored.record.open, { seq: next, at: new Date().toISOString() }],
+        },
+        stored.digest,
+      );
+      if (written) return next;
+    } catch (error) {
+      releaseReservation(customerId, next);
+      throw error;
+    }
+    releaseReservation(customerId, next);
   }
   throw new Error("outbox sequence write failed");
 }
@@ -303,6 +350,7 @@ export async function abandonStaleReservations(
   const stored = await readQueueRecord(admin, customerId);
   for (const item of stored.record.open) {
     if (publishedSeqs.has(item.seq)) continue;
+    if (reservationIsActive(customerId, item.seq)) continue;
     const reservedAt = item.at ? Date.parse(item.at) : Number.NaN;
     const stale =
       item.at == null ||
@@ -444,64 +492,68 @@ export async function enqueueOutboxEntry(
   const eventId = input.eventId ?? randomUUID();
   const enqueuedAt = new Date().toISOString();
   const queueSeq = await reserveCustomerQueueSeq(admin, input.customerId);
-  let created: {
-    metaobjectCreate: {
-      metaobject: { id: string; handle: string } | null;
-      userErrors: Array<{ message: string }>;
-    };
-  };
   try {
-    created = await adminJson(admin, CREATE_ENTRY, {
-      metaobject: {
-        type: OUTBOX_TYPE,
-        handle: eventId,
-        fields: [
-          { key: "event_id", value: eventId },
-          { key: "message_type", value: input.messageType },
-          { key: "event_type", value: input.eventType },
-          { key: "payload", value: JSON.stringify(input.payload) },
-          { key: "customer_id", value: canonicalCustomerId(input.customerId) },
-          { key: "market_key", value: input.marketKey },
-          { key: "occurred_at", value: input.occurredAt },
-          { key: "enqueued_at", value: enqueuedAt },
-          { key: "queue_seq", value: String(queueSeq) },
-          { key: "language_source", value: input.languageSource },
-        ],
+    let created: {
+      metaobjectCreate: {
+        metaobject: { id: string; handle: string } | null;
+        userErrors: Array<{ message: string }>;
+      };
+    };
+    try {
+      created = await boundedAdminJson(admin, CREATE_ENTRY, {
+        metaobject: {
+          type: OUTBOX_TYPE,
+          handle: eventId,
+          fields: [
+            { key: "event_id", value: eventId },
+            { key: "message_type", value: input.messageType },
+            { key: "event_type", value: input.eventType },
+            { key: "payload", value: JSON.stringify(input.payload) },
+            { key: "customer_id", value: canonicalCustomerId(input.customerId) },
+            { key: "market_key", value: input.marketKey },
+            { key: "occurred_at", value: input.occurredAt },
+            { key: "enqueued_at", value: enqueuedAt },
+            { key: "queue_seq", value: String(queueSeq) },
+            { key: "language_source", value: input.languageSource },
+          ],
+        },
+      });
+    } catch (error) {
+      await closeCustomerQueueSeq(admin, input.customerId, queueSeq);
+      throw error;
+    }
+    if (
+      created.metaobjectCreate.userErrors.length ||
+      !created.metaobjectCreate.metaobject
+    ) {
+      await closeCustomerQueueSeq(admin, input.customerId, queueSeq);
+      throw new Error(
+        created.metaobjectCreate.userErrors.map((error) => error.message).join("; ") ||
+          "outbox create failed",
+      );
+    }
+    const ownerId = await shopId(admin);
+    const written = await writeState(
+      admin,
+      ownerId,
+      created.metaobjectCreate.metaobject.handle,
+      {
+        status: "pending",
+        attempts: 0,
+        lastError: null,
+        sentAt: null,
+        nextAttemptAt: null,
       },
-    });
-  } catch (error) {
-    await closeCustomerQueueSeq(admin, input.customerId, queueSeq);
-    throw error;
-  }
-  if (
-    created.metaobjectCreate.userErrors.length ||
-    !created.metaobjectCreate.metaobject
-  ) {
-    await closeCustomerQueueSeq(admin, input.customerId, queueSeq);
-    throw new Error(
-      created.metaobjectCreate.userErrors.map((error) => error.message).join("; ") ||
-        "outbox create failed",
+      null,
     );
+    if (written !== "written") {
+      throw new Error("outbox state create failed");
+    }
+    await closeCustomerQueueSeq(admin, input.customerId, queueSeq);
+    return eventId;
+  } finally {
+    releaseReservation(input.customerId, queueSeq);
   }
-  const ownerId = await shopId(admin);
-  const written = await writeState(
-    admin,
-    ownerId,
-    created.metaobjectCreate.metaobject.handle,
-    {
-      status: "pending",
-      attempts: 0,
-      lastError: null,
-      sentAt: null,
-      nextAttemptAt: null,
-    },
-    null,
-  );
-  if (written !== "written") {
-    throw new Error("outbox state create failed");
-  }
-  await closeCustomerQueueSeq(admin, input.customerId, queueSeq);
-  return eventId;
 }
 
 async function readState(

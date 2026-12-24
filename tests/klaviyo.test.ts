@@ -31,7 +31,9 @@ import {
   enqueueSavedItem,
 } from "../app/lib/klaviyo-enqueue.server";
 import {
+  clearActiveReservationsForTests,
   deleteSentOutboxEntry,
+  setEnqueueRequestBoundForTests,
   setReservationAbandonMsForTests,
 } from "../app/lib/klaviyo-outbox.server";
 import { languageIfEnabled } from "../app/lib/klaviyo-language.server";
@@ -45,6 +47,8 @@ const MARKET = "acb9f40e6001";
 afterEach(() => {
   cancelScheduledKlaviyoDrainForTests();
   setReservationAbandonMsForTests(null);
+  setEnqueueRequestBoundForTests(null);
+  clearActiveReservationsForTests();
   delete process.env.KLAVIYO_API_KEY;
   delete process.env.KLAVIYO_LIST_ID;
   setKlaviyoTransportForTests(null);
@@ -726,7 +730,20 @@ function memoryOutboxAdmin(options?: {
       if (query.includes("CreateKlaviyoOutboxEntry")) {
         creates += 1;
         if (creates === 1 && options?.holdFirstCreate) {
-          await options.holdFirstCreate;
+          await Promise.race([
+            options.holdFirstCreate,
+            new Promise((_, reject) => {
+              const signal = request?.signal;
+              if (!signal) return;
+              if (signal.aborted) {
+                reject(signal.reason ?? new Error("aborted"));
+                return;
+              }
+              signal.addEventListener("abort", () => {
+                reject(signal.reason ?? new Error("aborted"));
+              });
+            }),
+          ]);
         }
         if (creates === 1 && options?.holdFirstCreateMs) {
           await new Promise((resolve) =>
@@ -1870,5 +1887,57 @@ describe("round 5 scan and bookkeeping reproductions", () => {
     await drainKlaviyoOutbox(admin);
     expect(delivered).toContain("evt-a");
     expect(delivered).toContain("evt-b");
+  });
+});
+
+describe("round 6 live reservation recovery", () => {
+  it("does not abandon a create held open across the recovery cutoff", async () => {
+    process.env.KLAVIYO_API_KEY = "pk_test";
+    const order: string[] = [];
+    setKlaviyoTransportForTests(async (url, init) => {
+      if (!url.includes("/api/events")) {
+        return { status: 202, body: "", retryAfterMs: null };
+      }
+      const body = JSON.parse(init.body) as {
+        data: { attributes: { metric: { data: { attributes: { name: string } } } } };
+      };
+      order.push(body.data.attributes.metric.data.attributes.name);
+      return { status: 202, body: "", retryAfterMs: null };
+    });
+    setReservationAbandonMsForTests(40);
+    let releaseCreate: () => void = () => undefined;
+    const holdFirstCreate = new Promise<void>((resolve) => {
+      releaseCreate = resolve;
+    });
+    const admin = memoryOutboxAdmin({ holdFirstCreate });
+    const context = {
+      admin,
+      customerId: "42",
+      marketKey: MARKET,
+      locale: "en",
+      languageSource: "shopper" as const,
+    };
+    const item = {
+      p: "111",
+      v: "222",
+      t: "2026-12-24T10:00:00.000Z",
+      i: null,
+      s: "storefront",
+      w: "pdp" as const,
+      pr: { amount: "20.00", currency: "GBP" },
+    };
+    const save = enqueueSavedItem(context, item);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await enqueueRemovedItem(context, item, "shopper");
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    await drainKlaviyoOutbox(admin);
+    expect(order).toEqual([]);
+    releaseCreate();
+    await save;
+    await drainKlaviyoOutbox(admin);
+    expect(order[0]).toBe("Saved Item");
+    expect(order.indexOf("Saved Item")).toBeLessThan(
+      order.indexOf("Removed Saved Item"),
+    );
   });
 });

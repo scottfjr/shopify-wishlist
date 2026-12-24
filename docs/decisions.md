@@ -1629,3 +1629,23 @@ state conflict blocks that customer for the pass and leaves other
 customers free to send. A queue-wide halt stays reserved for shared
 rate limiting.
 
+## D-088 — Live enqueues are bounded and held until they finish
+
+Date: 24 Dec 2026
+Status: decided for Brief #10 round 6
+
+The reservation write and the outbox row create each carry a 30 second
+request deadline through the Admin client's abort signal. A create that
+exceeds that bound fails on the established enqueue-failure path: the
+shopper operation still succeeds, the payload is logged for replay, and
+the reservation is released.
+
+While an enqueue is in flight in this process, its reservation is
+registered as active from the reservation write until the row is
+published or the enqueue fails. Recovery skips an actively held
+position. A position is abandoned only when it is not actively held and
+is older than two minutes, measured from the reservation start. Two
+minutes sits safely beyond the 30 second request bound. A stranded
+reservation, whose response was lost or whose process exited, is not
+actively held, so recovery still reaches it.
+
