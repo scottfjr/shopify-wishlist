@@ -134,7 +134,7 @@ export const ENQUEUE_REQUEST_BOUND_MS = 30_000;
 const DEFAULT_RESERVATION_ABANDON_MS = 2 * 60 * 1000;
 let reservationAbandonMs = DEFAULT_RESERVATION_ABANDON_MS;
 let enqueueRequestBoundMs = ENQUEUE_REQUEST_BOUND_MS;
-const activeReservations = new Set<string>();
+const activeReservations = new Map<string, string>();
 
 export function setReservationAbandonMsForTests(ms: number | null): void {
   reservationAbandonMs = ms ?? DEFAULT_RESERVATION_ABANDON_MS;
@@ -152,16 +152,22 @@ function reservationKey(customerId: string, seq: number): string {
   return `${canonicalCustomerId(customerId)}:${seq}`;
 }
 
-function holdReservation(customerId: string, seq: number): void {
-  activeReservations.add(reservationKey(customerId, seq));
+function holdReservation(customerId: string, seq: number): string {
+  const token = randomUUID();
+  activeReservations.set(token, reservationKey(customerId, seq));
+  return token;
 }
 
-function releaseReservation(customerId: string, seq: number): void {
-  activeReservations.delete(reservationKey(customerId, seq));
+function releaseReservation(token: string): void {
+  activeReservations.delete(token);
 }
 
 export function reservationIsActive(customerId: string, seq: number): boolean {
-  return activeReservations.has(reservationKey(customerId, seq));
+  const key = reservationKey(customerId, seq);
+  for (const held of activeReservations.values()) {
+    if (held === key) return true;
+  }
+  return false;
 }
 
 export function clearActiveReservationsForTests(): void {
@@ -241,8 +247,9 @@ async function writeQueueRecord(
   customerId: string,
   record: QueueRecord,
   digest: string | null,
+  ownerId?: string,
 ): Promise<boolean> {
-  const ownerId = await shopId(admin);
+  const shop = ownerId ?? (await shopId(admin));
   const written = await boundedAdminJson<{
     metafieldsSet: {
       userErrors: Array<{ code?: string | null; message: string }>;
@@ -250,10 +257,10 @@ async function writeQueueRecord(
   }>(admin, SET_STATE, {
     metafields: [
       {
-        ownerId,
-        namespace: OUTBOX_STATE_NAMESPACE,
-        key: sequenceKey(customerId),
-        type: "single_line_text_field",
+          ownerId: shop,
+          namespace: OUTBOX_STATE_NAMESPACE,
+          key: sequenceKey(customerId),
+          type: "single_line_text_field",
         value: JSON.stringify(record),
         compareDigest: digest,
       },
@@ -273,12 +280,13 @@ async function writeQueueRecord(
 async function reserveCustomerQueueSeq(
   admin: AdminGraphqlClient,
   customerId: string,
-): Promise<number> {
+): Promise<{ seq: number; token: string }> {
   for (let attempt = 0; attempt < 8; attempt += 1) {
     const stored = await readQueueRecord(admin, customerId);
     const next = stored.record.seq + 1;
-    holdReservation(customerId, next);
+    const token = holdReservation(customerId, next);
     try {
+      const ownerId = await shopId(admin);
       const written = await writeQueueRecord(
         admin,
         customerId,
@@ -287,13 +295,14 @@ async function reserveCustomerQueueSeq(
           open: [...stored.record.open, { seq: next, at: new Date().toISOString() }],
         },
         stored.digest,
+        ownerId,
       );
-      if (written) return next;
+      if (written) return { seq: next, token };
     } catch (error) {
-      releaseReservation(customerId, next);
+      releaseReservation(token);
       throw error;
     }
-    releaseReservation(customerId, next);
+    releaseReservation(token);
   }
   throw new Error("outbox sequence write failed");
 }
@@ -439,7 +448,7 @@ export async function ensureOutboxDefinition(
 }
 
 async function shopId(admin: AdminGraphqlClient): Promise<string> {
-  const data = await adminJson<{ shop: { id: string } }>(admin, SHOP_ID);
+  const data = await boundedAdminJson<{ shop: { id: string } }>(admin, SHOP_ID);
   return data.shop.id;
 }
 
@@ -491,7 +500,8 @@ export async function enqueueOutboxEntry(
   await ensureOutboxDefinition(admin);
   const eventId = input.eventId ?? randomUUID();
   const enqueuedAt = new Date().toISOString();
-  const queueSeq = await reserveCustomerQueueSeq(admin, input.customerId);
+  const reserved = await reserveCustomerQueueSeq(admin, input.customerId);
+  const queueSeq = reserved.seq;
   try {
     let created: {
       metaobjectCreate: {
@@ -552,7 +562,7 @@ export async function enqueueOutboxEntry(
     await closeCustomerQueueSeq(admin, input.customerId, queueSeq);
     return eventId;
   } finally {
-    releaseReservation(input.customerId, queueSeq);
+    releaseReservation(reserved.token);
   }
 }
 

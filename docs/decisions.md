@@ -1649,3 +1649,17 @@ minutes sits safely beyond the 30 second request bound. A stranded
 reservation, whose response was lost or whose process exited, is not
 actively held, so recovery still reaches it.
 
+## D-089 — Each enqueue attempt owns its reservation registration
+
+Date: 24 Dec 2026
+Status: decided for Brief #10 round 7
+
+Each reservation attempt registers under its own token. A position
+stays active while any attempt that registered it is still in flight.
+A failed compare-and-swap removes only that attempt's token, so the
+winner's registration stays until its own publication or failure. The
+shop lookup on the enqueue path uses the same 30 second request
+deadline as the reservation write and the row create, and the
+reservation is dated only after that lookup returns. From the dated
+moment, every remaining enqueue step is deadline-bound.
+

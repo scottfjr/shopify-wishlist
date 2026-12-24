@@ -33,6 +33,7 @@ import {
 import {
   clearActiveReservationsForTests,
   deleteSentOutboxEntry,
+  reservationIsActive,
   setEnqueueRequestBoundForTests,
   setReservationAbandonMsForTests,
 } from "../app/lib/klaviyo-outbox.server";
@@ -699,6 +700,7 @@ function memoryOutboxAdmin(options?: {
   holdList?: Promise<void>;
   staleHeldList?: boolean;
   initialSequences?: Record<string, string>;
+  holdShopLookup?: Promise<void>;
   customerIds?: Record<string, string>;
 }): AdminGraphqlClient {
   const rows = options?.rows ?? [];
@@ -796,6 +798,7 @@ function memoryOutboxAdmin(options?: {
         query.includes("KlaviyoOutboxShop") ||
         query.includes("KlaviyoFaultShop")
       ) {
+        if (options?.holdShopLookup) await options.holdShopLookup;
         return Response.json({ data: { shop: { id: "gid://shopify/Shop/1" } } });
       }
       if (query.includes("SetKlaviyoOutboxState")) {
@@ -1934,6 +1937,104 @@ describe("round 6 live reservation recovery", () => {
     expect(order).toEqual([]);
     releaseCreate();
     await save;
+    await drainKlaviyoOutbox(admin);
+    expect(order[0]).toBe("Saved Item");
+    expect(order.indexOf("Saved Item")).toBeLessThan(
+      order.indexOf("Removed Saved Item"),
+    );
+  });
+});
+
+describe("round 7 contended reservation registration", () => {
+  it("keeps the winner active when a competing write loses", async () => {
+    process.env.KLAVIYO_API_KEY = "pk_test";
+    let releaseShop: () => void = () => undefined;
+    const holdShopLookup = new Promise<void>((resolve) => {
+      releaseShop = resolve;
+    });
+    let releaseCreate: () => void = () => undefined;
+    const holdFirstCreate = new Promise<void>((resolve) => {
+      releaseCreate = resolve;
+    });
+    const admin = memoryOutboxAdmin({ holdShopLookup, holdFirstCreate });
+    const context = {
+      admin,
+      customerId: "42",
+      marketKey: MARKET,
+      locale: "en",
+      languageSource: "shopper" as const,
+    };
+    const item = {
+      p: "111",
+      v: "222",
+      t: "2026-12-24T10:00:00.000Z",
+      i: null,
+      s: "storefront",
+      w: "pdp" as const,
+      pr: { amount: "20.00", currency: "GBP" },
+    };
+    const save = enqueueSavedItem(context, item);
+    const removal = enqueueRemovedItem(context, item, "shopper");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    releaseShop();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(reservationIsActive("42", 1)).toBe(true);
+    releaseCreate();
+    await Promise.all([save, removal]);
+    expect(reservationIsActive("42", 1)).toBe(false);
+  });
+
+  it("delivers save then removal when contending enqueues wait past the cutoff", async () => {
+    process.env.KLAVIYO_API_KEY = "pk_test";
+    const order: string[] = [];
+    setKlaviyoTransportForTests(async (url, init) => {
+      if (!url.includes("/api/events")) {
+        return { status: 202, body: "", retryAfterMs: null };
+      }
+      const body = JSON.parse(init.body) as {
+        data: { attributes: { metric: { data: { attributes: { name: string } } } } };
+      };
+      order.push(body.data.attributes.metric.data.attributes.name);
+      return { status: 202, body: "", retryAfterMs: null };
+    });
+    setReservationAbandonMsForTests(40);
+    let releaseShop: () => void = () => undefined;
+    const holdShopLookup = new Promise<void>((resolve) => {
+      releaseShop = resolve;
+    });
+    let releaseCreate: () => void = () => undefined;
+    const holdFirstCreate = new Promise<void>((resolve) => {
+      releaseCreate = resolve;
+    });
+    const admin = memoryOutboxAdmin({ holdShopLookup, holdFirstCreate });
+    const context = {
+      admin,
+      customerId: "42",
+      marketKey: MARKET,
+      locale: "en",
+      languageSource: "shopper" as const,
+    };
+    const item = {
+      p: "111",
+      v: "222",
+      t: "2026-12-24T10:00:00.000Z",
+      i: null,
+      s: "storefront",
+      w: "pdp" as const,
+      pr: { amount: "20.00", currency: "GBP" },
+    };
+    const save = enqueueSavedItem(context, item);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const removal = enqueueRemovedItem(context, item, "shopper");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    releaseShop();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await drainKlaviyoOutbox(admin);
+    expect(order).toEqual([]);
+    expect(reservationIsActive("42", 1)).toBe(true);
+    releaseCreate();
+    await Promise.all([save, removal]);
     await drainKlaviyoOutbox(admin);
     expect(order[0]).toBe("Saved Item");
     expect(order.indexOf("Saved Item")).toBeLessThan(
