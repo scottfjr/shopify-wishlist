@@ -1759,3 +1759,15 @@ A durable queue service would change this layer. These limitations
 are recorded for revisit at the hosting decision (OQ-1) and Brief
 #11.
 
+## D-096 — Unreadable reservations stay that customer's barrier
+
+Date: 24 Dec 2026
+Status: decided for Brief #10 round 12
+
+A reservation that cannot be read is treated as unstable for that
+customer only. Nothing for that customer is dispatched past it, and
+the reservation is never treated as absent or complete. The failure
+is logged as that customer's, and the drain continues dispatching
+for every other customer in the same pass. This applies to both
+reservation reads in the consistency scan.
+

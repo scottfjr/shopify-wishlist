@@ -706,6 +706,9 @@ function memoryOutboxAdmin(options?: {
   failCloseAndReread?: boolean;
   failCloseCustomer?: string;
   closeWritesFail?: { on: boolean };
+  failReservationReadCustomer?: string;
+  reservationReadsFail?: { on: boolean };
+  failReservationReadsAfter?: number;
   shopLookupCount?: { n: number };
   listId?: string;
   customerIds?: Record<string, string>;
@@ -728,6 +731,7 @@ function memoryOutboxAdmin(options?: {
   let closeTimeouts = 0;
   let closeFailures = 0;
   let failNextQueueRead = false;
+  let reservationReads = 0;
   let stateConflicted = false;
   let heldInitialStateWrite = false;
   let heldClaimedRead = false;
@@ -1004,6 +1008,18 @@ function memoryOutboxAdmin(options?: {
           if (failNextQueueRead) {
             failNextQueueRead = false;
             throw new Error("reservation re-read failed");
+          }
+          if (
+            options?.failReservationReadCustomer &&
+            key === `klaviyo_qseq_${options.failReservationReadCustomer}`
+          ) {
+            reservationReads += 1;
+            if (
+              (options.reservationReadsFail?.on ?? true) &&
+              reservationReads > (options.failReservationReadsAfter ?? 0)
+            ) {
+              throw new Error("reservation read failed");
+            }
           }
           const stored = sequences[key];
           return Response.json({
@@ -2601,5 +2617,97 @@ describe("round 11 cleanup isolation", () => {
     expect(await readOpenQueueSeqs(admin, "42")).toEqual([]);
     expect(events.filter((email) => email === "42@example.com")).toHaveLength(1);
     expect(summaries.filter((email) => email === "42@example.com")).toHaveLength(1);
+  });
+});
+
+describe("round 12 reservation read isolation", () => {
+  const item = {
+    p: "111",
+    v: "222",
+    t: "2026-12-24T10:00:00.000Z",
+    i: null,
+    s: "storefront",
+    w: "pdp" as const,
+    pr: { amount: "20.00", currency: "GBP" },
+  };
+
+  it("delivers a healthy customer while another customer's reservation reads fail", async () => {
+    process.env.KLAVIYO_API_KEY = "pk_test";
+    const reservationReadsFail = { on: true };
+    const admin = memoryOutboxAdmin({
+      rows: [
+        pendingRow("evt-42", "42", "Saved Item"),
+        pendingRow("sum-42", "42", "profile_summary", {
+          message_type: "profile_summary",
+          queue_seq: "2",
+          enqueued_at: "2026-12-24T10:00:01.000Z",
+        }),
+      ],
+      states: {
+        "evt-42": { ...pendingState },
+        "sum-42": { ...pendingState },
+      },
+      initialSequences: {
+        klaviyo_qseq_42: JSON.stringify({
+          seq: 2,
+          open: [{ seq: 1, at: new Date().toISOString() }],
+        }),
+      },
+      failReservationReadCustomer: "42",
+      reservationReadsFail,
+      failReservationReadsAfter: 2,
+    });
+    const events: string[] = [];
+    const summaries: string[] = [];
+    setKlaviyoTransportForTests(async (url, init) => {
+      const body = JSON.parse(init.body) as {
+        data: {
+          attributes: {
+            email?: string;
+            profile?: { data: { attributes: { email: string } } };
+          };
+        };
+      };
+      const email =
+        body.data.attributes.email ??
+        body.data.attributes.profile?.data.attributes.email;
+      if (email && url.includes("/api/events")) events.push(email);
+      if (email && url.includes("/api/profile-import")) summaries.push(email);
+      return { status: 202, body: "", retryAfterMs: null };
+    });
+    await enqueueSavedItem(
+      {
+        admin,
+        customerId: "43",
+        marketKey: MARKET,
+        locale: "en",
+        languageSource: "shopper",
+      },
+      item,
+    );
+    await drainKlaviyoOutbox(admin);
+    expect(events.filter((email) => email === "43@example.com")).toHaveLength(1);
+    expect(summaries.filter((email) => email === "43@example.com")).toHaveLength(1);
+    expect(events.filter((email) => email === "42@example.com")).toHaveLength(0);
+    await enqueueSavedItem(
+      {
+        admin,
+        customerId: "43",
+        marketKey: MARKET,
+        locale: "en",
+        languageSource: "shopper",
+      },
+      { ...item, t: "2026-12-24T10:00:01.000Z" },
+    );
+    await drainKlaviyoOutbox(admin);
+    expect(events.filter((email) => email === "43@example.com")).toHaveLength(2);
+    expect(summaries.filter((email) => email === "43@example.com")).toHaveLength(2);
+    expect(events.filter((email) => email === "42@example.com")).toHaveLength(0);
+    reservationReadsFail.on = false;
+    await drainKlaviyoOutbox(admin);
+    expect(events.filter((email) => email === "42@example.com")).toHaveLength(1);
+    expect(summaries.filter((email) => email === "42@example.com")).toHaveLength(1);
+    expect(events.filter((email) => email === "43@example.com")).toHaveLength(2);
+    expect(await readOpenQueueSeqs(admin, "42")).toEqual([]);
   });
 });

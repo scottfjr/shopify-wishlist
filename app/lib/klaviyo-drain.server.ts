@@ -116,15 +116,30 @@ function customerIds(entries: OutboxEntry[]): string[] {
   ];
 }
 
+function logReservationReadFailure(customerId: string, error: unknown): void {
+  logError("klaviyo_outbox_cleanup_failed", {
+    error: error instanceof Error ? error.message : String(error),
+    customerId: canonicalCustomerId(customerId),
+  });
+}
+
 async function reservationTokens(
   admin: AdminGraphqlClient,
   ids: string[],
-): Promise<Map<string, string>> {
+): Promise<{ tokens: Map<string, string>; unreadable: Set<string> }> {
   const tokens = new Map<string, string>();
+  const unreadable = new Set<string>();
   for (const id of ids) {
-    tokens.set(id, (await readQueueReservations(admin, id)).token);
+    try {
+      tokens.set(id, (await readQueueReservations(admin, id)).token);
+    } catch (error) {
+      // An unreadable reservation stays that customer's barrier. It is
+      // never treated as absent, and it must not abort the scan.
+      logReservationReadFailure(id, error);
+      unreadable.add(id);
+    }
   }
-  return tokens;
+  return { tokens, unreadable };
 }
 
 async function listConsistentOutbox(admin: AdminGraphqlClient): Promise<{
@@ -141,18 +156,30 @@ async function listConsistentOutbox(admin: AdminGraphqlClient): Promise<{
     entries = await listOutboxEntries(admin);
     const afterIds = customerIds(entries);
     const after = new Map<string, string>();
+    const unreadable = new Set(before.unreadable);
     openByCustomer = new Map();
     for (const id of afterIds) {
-      const reserved = await readQueueReservations(admin, id);
-      after.set(id, reserved.token);
-      openByCustomer.set(
-        id,
-        reserved.open.map((item) => item.seq),
-      );
+      try {
+        const reserved = await readQueueReservations(admin, id);
+        after.set(id, reserved.token);
+        openByCustomer.set(
+          id,
+          reserved.open.map((item) => item.seq),
+        );
+      } catch (error) {
+        logReservationReadFailure(id, error);
+        unreadable.add(id);
+      }
     }
     unstable.clear();
     for (const id of afterIds) {
-      if ((before.get(id) ?? "") !== (after.get(id) ?? "")) unstable.add(id);
+      if (unreadable.has(id)) {
+        unstable.add(id);
+        continue;
+      }
+      if ((before.tokens.get(id) ?? "") !== (after.get(id) ?? "")) {
+        unstable.add(id);
+      }
     }
     if (!unstable.size) return { entries, unstable, openByCustomer };
   }
