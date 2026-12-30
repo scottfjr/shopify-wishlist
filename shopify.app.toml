@@ -44,27 +44,27 @@ name = "Saved items settings"
 description = "App settings document: launch limit and system maximum"
 access.admin = "merchant_read"
 
-[metaobjects.app.settings_change]
+[metaobjects.app.settings_change_log]
 name = "Settings change"
 description = "Append-only settings change log entry"
 access.admin = "merchant_read"
 
-[metaobjects.app.settings_change.fields.occurred_at]
+[metaobjects.app.settings_change_log.fields.occurred_at]
 name = "Occurred at"
 type = "date_time"
 required = true
 
-[metaobjects.app.settings_change.fields.actor]
+[metaobjects.app.settings_change_log.fields.actor]
 name = "Actor"
 type = "single_line_text_field"
 required = true
 
-[metaobjects.app.settings_change.fields.summary]
+[metaobjects.app.settings_change_log.fields.summary]
 name = "Summary"
 type = "single_line_text_field"
 required = true
 
-[metaobjects.app.settings_change.fields.details]
+[metaobjects.app.settings_change_log.fields.details]
 name = "Details"
 type = "json"
 
@@ -169,6 +169,60 @@ type = "json"
 [metaobjects.app.import_batch.fields.progress]
 name = "Progress"
 type = "json"
+
+[metaobjects.app.klaviyo_outbox]
+name = "Klaviyo outbox"
+description = "Pending Klaviyo event and profile-summary deliveries"
+access.admin = "merchant_read"
+
+[metaobjects.app.klaviyo_outbox.fields.event_id]
+name = "Event ID"
+type = "single_line_text_field"
+required = true
+
+[metaobjects.app.klaviyo_outbox.fields.message_type]
+name = "Message type"
+type = "single_line_text_field"
+required = true
+
+[metaobjects.app.klaviyo_outbox.fields.event_type]
+name = "Event type"
+type = "single_line_text_field"
+required = true
+
+[metaobjects.app.klaviyo_outbox.fields.payload]
+name = "Payload"
+type = "json"
+required = true
+
+[metaobjects.app.klaviyo_outbox.fields.customer_id]
+name = "Customer ID"
+type = "single_line_text_field"
+
+[metaobjects.app.klaviyo_outbox.fields.market_key]
+name = "Market key"
+type = "single_line_text_field"
+required = true
+
+[metaobjects.app.klaviyo_outbox.fields.occurred_at]
+name = "Occurred at"
+type = "date_time"
+required = true
+
+[metaobjects.app.klaviyo_outbox.fields.enqueued_at]
+name = "Enqueued at"
+type = "date_time"
+required = true
+
+[metaobjects.app.klaviyo_outbox.fields.queue_seq]
+name = "Queue sequence"
+type = "single_line_text_field"
+required = true
+
+[metaobjects.app.klaviyo_outbox.fields.language_source]
+name = "Language source"
+type = "single_line_text_field"
+required = true
 
 [webhooks]
 api_version = "2027-01"

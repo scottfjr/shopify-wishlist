@@ -49,6 +49,9 @@
     "page_move_to_bag": {
       "label": "Move to bag label"
     },
+    "page_notify_me": {
+      "label": "Notify me label"
+    },
     "cart_move_to_saved": {
       "label": "Move to saved items label"
     },

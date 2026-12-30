@@ -52,6 +52,10 @@
   if label_size == blank
     assign label_size = "saved_page_size" | t
   endif
+  assign label_notify = block.settings.label_notify_me
+  if label_notify == blank
+    assign label_notify = "saved_page_notify_me" | t
+  endif
   assign label_move = block.settings.label_move_to_bag
   if label_move == blank
     assign label_move = "saved_page_move_to_bag" | t
@@ -78,6 +82,8 @@
   data-unavailable-items="{{ unavailable_items }}"
   data-empty-link="{{ empty_link | escape }}"
   data-cart-sections="{{ cart_sections | escape }}"
+  data-locale="{{ request.locale.iso_code | escape }}"
+  data-market-key="{{ market_key | escape }}"
 >
   <h1 class="saved-items-page__heading">{{ heading }}</h1>
   {%- if market_key == blank -%}
@@ -110,6 +116,14 @@
     <span data-label-max>{{ "bag_max_quantity" | t }}</span>
     <span data-label-full>{{ "bag_full" | t }}</span>
     <span data-label-bag-failed>{{ "bag_failed" | t }}</span>
+    <span data-label-notify>{{ label_notify }}</span>
+    <span data-label-notify-email>{{ "saved_page_notify_email" | t }}</span>
+    <span data-label-notify-size>{{ "saved_page_notify_size" | t }}</span>
+    <span data-label-notify-consent>{{ "saved_page_notify_consent_required" | t }}</span>
+    <span data-label-notify-success>{{ "saved_page_notify_success" | t }}</span>
+    <span data-label-notify-cannot>{{ "saved_page_notify_cannot_offer" | t }}</span>
+    <span data-label-notify-submit>{{ "saved_page_notify_submit" | t }}</span>
+    <span data-label-notify-failed>{{ "save_item_failed" | t }}</span>
   </template>
 </section>
 
@@ -139,6 +153,12 @@
       "type": "text",
       "id": "label_size",
       "label": "t:settings.page_size.label",
+      "info": "t:settings.label_save.info"
+    },
+    {
+      "type": "text",
+      "id": "label_notify_me",
+      "label": "t:settings.page_notify_me.label",
       "info": "t:settings.label_save.info"
     },
     {

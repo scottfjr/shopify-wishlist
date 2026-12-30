@@ -202,10 +202,15 @@
       .fetch(base + "/merge", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          marketKey: state.marketKey,
-          items: submittedItems,
-        }),
+        body: JSON.stringify(
+          state.locale
+            ? {
+                marketKey: state.marketKey,
+                items: submittedItems,
+                locale: state.locale,
+              }
+            : { marketKey: state.marketKey, items: submittedItems },
+        ),
       })
       .then(function (response) {
         if (!response.ok) throw new Error("merge_failed");

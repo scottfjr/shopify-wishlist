@@ -16,6 +16,8 @@ import {
   resolveMarketSettings,
 } from "./settings-document";
 import { readStoredSettingsWithCost } from "./settings.server";
+import { enqueueExpiryRemovals } from "./klaviyo-enqueue.server";
+import { scheduleKlaviyoDrain } from "./klaviyo-drain.server";
 
 export const EXPIRY_WRITE_BATCH = 25;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -464,7 +466,19 @@ async function writeOneList(
   for (let attempt = attemptsUsed; attempt <= MAX_WRITE_ATTEMPTS; attempt += 1) {
     if (!pending) return { removed: 0, skipped: false };
     const outcome = await writeBatch(admin, [pending]);
-    if (outcome.written) return { removed: pending.removed, skipped: false };
+    if (outcome.written) {
+      const written = pending;
+      const removedItems = written.items.filter(
+        (item) => !written.next.some((kept) => kept.p === item.p && kept.t === item.t),
+      );
+      await enqueueExpiryRemovals(
+        admin,
+        written.customerGid,
+        written.marketKey,
+        removedItems,
+      );
+      return { removed: written.removed, skipped: false };
+    }
     pending = await refreshPlan(admin, pending, parsed, nowMs);
   }
   if (!pending) return { removed: 0, skipped: false };
@@ -491,6 +505,17 @@ async function applyPlans(
     const outcome = await writeBatch(admin, batch);
     if (outcome.written) {
       itemsRemoved += batch.reduce((sum, list) => sum + list.removed, 0);
+      for (const list of batch) {
+        const removedItems = list.items.filter(
+          (item) => !list.next.some((kept) => kept.p === item.p && kept.t === item.t),
+        );
+        await enqueueExpiryRemovals(
+          admin,
+          list.customerGid,
+          list.marketKey,
+          removedItems,
+        );
+      }
       continue;
     }
     for (let index = 0; index < batch.length; index += 1) {
@@ -647,6 +672,7 @@ export async function runExpiry(input: {
       callAdmin,
     );
     logInfo("expiry_run_completed", { ...report });
+    scheduleKlaviyoDrain(input.admin);
     return report;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

@@ -378,13 +378,14 @@ values, including regional codes such as `PT_BR`.
 ## D-016 — Size change keeps saved date and price-when-saved
 
 Date: 22 Dec 2026
-Status: implemented
+Status: superseded for price by D-084
 
 Changing size on the saved items page updates only `v`. The entry keeps
-`t`, `pr`, and its newest-first position. Signed-in shoppers write
+`t` and its newest-first position. Signed-in shoppers write
 through `/apps/saved-items/size` and `changeVariant`; guests update
 `localStorage` once. Re-saving from the product page still goes through
-`addItem` and refreshes `t`, as in Brief #3.
+`addItem` and refreshes `t`, as in Brief #3. D-084 replaces the rule
+that a size change kept `pr`.
 
 ## D-017 — Unavailable-item setting lives on the shop settings document
 
@@ -528,7 +529,7 @@ move.
 ## D-023 — Move-to-bag event transport is Brief #10
 
 Date: 22 Dec 2026
-Status: recorded for Brief #5
+Status: closed by Brief #10
 
 Design note section 8 makes events server-side, and a move to the bag
 is its own event. The endpoint map has no route for it, and this piece
@@ -708,7 +709,7 @@ Exact timestamp ties keep the account entry, as Brief #6 recorded.
 ## D-029 — Merge event transport stays in Brief #10
 
 Date: 22 Dec 2026
-Status: recorded for Brief #6
+Status: closed by Brief #10
 
 Merge-caused additions and not-kept drops are event sources under
 FR-KLV-01. This piece performs the merge as one server-side write and
@@ -1385,4 +1386,415 @@ marker clears that marker. Adoption and completion both do this. A
 failed clear is logged and left for the next observer. A completed
 batch is not fully re-read on later submissions once the marker is
 gone.
+
+## D-072 — Documented Klaviyo back-in-stock form, copied as server calls
+
+Date: 24 Dec 2026
+Status: decided (Scott / orchestrator ruling, Brief #10)
+
+The product-page form this project copies is Klaviyo's standard
+back-in-stock form as documented by Klaviyo on 24 Dec 2026
+(https://help.klaviyo.com/hc/en-us/articles/38767539287323), not a
+capture of the development store or the production Topshop form.
+
+Documented client-side operations of that form:
+
+- A back-in-stock subscription for the selected variant. Klaviyo later
+  logs `Subscribed to Back in Stock`.
+- An optional email marketing checkbox that subscribes the profile to
+  the list chosen on the form.
+- Double opt-in as a setting on that list, not a flag on either call.
+
+The saved-items form uses the server equivalents, through the signed
+app proxy: `POST /api/back-in-stock-subscriptions` and
+`POST /api/profile-subscription-bulk-create-jobs`, carrying
+`email.marketing.consent: SUBSCRIBED` exactly as captured. The
+storefront never calls Klaviyo. AC-38 is the record above plus those
+implemented calls. The live Topshop form remains a handover check in
+`docs/klaviyo-contract.md`.
+
+Our consent checkbox is required (FR-KLV-08, AC-33). Klaviyo's
+standard form treats that checkbox as optional. That difference is
+also a handover check.
+
+## D-073 — Create Event idempotency is unique_id
+
+Date: 24 Dec 2026
+Status: decided for Brief #10
+
+Checked against Klaviyo Create Event revision `2026-10-15`
+(https://developers.klaviyo.com/en/reference/create_event). The client
+supplies `unique_id`. Klaviyo deduplicates on
+`(profile, metric, unique_id)`. The outbox event id is that
+`unique_id`, so a retry of the same outbox row cannot create a second
+event.
+
+## D-074 — Historical events use Create Event backfill
+
+Date: 24 Dec 2026
+Status: decided (Scott / orchestrator ruling, Brief #10)
+
+Any event sent with `historical: true` — import-originated events, and
+held events resent after 24 hours — is sent with Create Event
+`backfill: true`, so it cannot trigger flows. The payload still
+carries `historical` for segments and the contract.
+
+## D-075 — Klaviyo list id, inert when missing, and key scopes
+
+Date: 24 Dec 2026
+Status: decided (Scott / orchestrator ruling, Brief #10); amended by
+round 1 dispatch, 24 Dec 2026
+
+The consent list is configuration: `KLAVIYO_LIST_ID`. With no list id,
+back-in-stock is not offered and the settings screen shows the
+integration as not configured. A missing list id does not stop events
+or profile summaries: only a missing `KLAVIYO_API_KEY` makes the whole
+integration inert. Double opt-in follows that list.
+
+Least-privilege private key scopes:
+
+- `events:write`
+- `profiles:write`
+- `catalogs:write`
+- `lists:write`
+- `subscriptions:write`
+
+## D-076 — Outbox claim uses shop metafield compare-and-swap
+
+Date: 24 Dec 2026
+Status: superseded by D-086 for the claim; state storage remains
+
+Metaobject updates are not compare-and-swap. Each outbox row's
+delivery state lives on a shop `$app` metafield keyed by the
+metaobject handle, written with `compareDigest`. A drain claims a
+pending row before sending, delivers in enqueue order per customer,
+retries with backoff, marks a row `dead` after 8 attempts, skips a
+customer with no email, and leaves a row pending on a level 2
+configuration fault. A 429 backs off the whole queue.
+
+## D-077 — Market languages come from Market.webPresences
+
+Date: 24 Dec 2026
+Status: decided for Brief #10
+
+Shopper locale is accepted only when it is one of the market's
+enabled web-presence languages (`defaultLocale` and
+`alternateLocales`). That read uses the existing `read_markets`
+scope. Background deliveries use the customer's locale at send time.
+
+## D-078 — Guest back-in-stock rate limit
+
+Date: 24 Dec 2026
+Status: decided for Brief #10
+
+A guest may request a restock alert. The submitted email must look
+like an email, and the same email and product may submit at most 5
+times an hour in this process. A signed-in shopper's email is read
+from the customer record, never from the request body.
+
+## D-079 — Brief #10 load test could not run in this session
+
+Date: 24 Dec 2026
+Status: recorded; figures not measured
+
+AC-39 asks for the Brief #2 load test to be re-run with the
+integration enabled, and for the all-in cost of a save with events
+on to be recorded here. This session has no `prisma/dev.sqlite`
+offline session, no `SHOPIFY_SHOP_DOMAIN` / customer / market
+environment, and no store sign-in. The load test was not run. The
+Brief #2 figures in D-007 remain the last measured save costs.
+Re-run `npm run test:load` against the development store once a
+fresh offline session exists, with Klaviyo configured, and record
+the new all-in save cost here.
+
+## D-080 — Drain claims settle before the next row
+
+Date: 24 Dec 2026
+Status: superseded by D-086 for the claim; retry and 429 accounting remain
+
+Each outbox claim is timestamped when it is acquired. The drain
+persists that claim's outcome before touching another row. A thrown
+Klaviyo request counts as a failed attempt. A 429 does not count as a
+failure: the claim is released pending and a shop metafield holds the
+queue-wide backoff, honouring Retry-After. Customer IDs are stored and
+grouped as the decimal Shopify ID. The retention sweep deletes the
+metaobject before its state metafield.
+
+## D-081 — Back-in-stock duplicates are Klaviyo's 202
+
+Date: 24 Dec 2026
+Status: decided for Brief #10 round 1
+
+Klaviyo's Create Back In Stock Subscription guide for revision
+`2026-10-15` says a second request for the same profile and variant is
+not accepted as a new subscription, and a successful request returns
+202 with no body. The app treats 202 or 200 as the duplicate-or-new
+success condition. Any other status, including 409, is a failure.
+
+## D-082 — Event properties flattened for Klaviyo segments
+
+Date: 24 Dec 2026
+Status: decided for Brief #10 round 1 supplement
+
+Klaviyo cannot use nested object values as ordinary event-property
+segment filters. Saved-item events now carry
+`price_when_saved_amount` and `price_when_saved_currency` instead of a
+`price_when_saved` object. When the item holds no price, both
+properties are absent. The market property is `market_key`, the
+app-owned market key. Profile summary property names are unchanged.
+Shopify product and variant IDs in event properties are strings.
+The back-in-stock request already places
+`$shopify:::$default:::<variantId>` on the `catalog-variant`
+relationship. The list subscription does not send
+`historical_import: true`.
+
+## D-083 — Per-customer outbox order is a durable sequence
+
+Date: 24 Dec 2026
+Status: decided for Brief #10 round 2
+
+Each enqueue assigns the next integer on a per-customer shop metafield
+under compare-and-swap. Drain order uses that sequence, so two rows
+cannot tie. A retry keeps the original sequence. Immediately before a
+Klaviyo request the drain rechecks the shared backoff and refreshes
+the claim. A lost or expired claim does not send. A successor is
+touched only after the current row's state write is confirmed.
+
+## D-084 — Size change refreshes the price when saved
+
+Date: 24 Dec 2026
+Status: decided (orchestrator ruling, Brief #10 round 2)
+
+A size change keeps the saved date and sets `pr` to the new variant's
+price. If that price cannot be determined, `pr` is null. The previous
+variant's price is not kept. A re-save still replaces the whole item.
+
+## D-085 — Dispatch gate reads fresh facts
+
+Date: 24 Dec 2026
+Status: superseded by D-086 for the gate and lease; the reservation barrier and 429 accounting remain
+
+A reserved queue position stays open until the row is published or the
+reservation is abandoned. The drain does not pass an unpublished
+predecessor. Immediately before a Klaviyo request, one gate rereads
+ownership, the shared backoff, and queue position, then judges the
+remaining lease after those reads finish. A stale gate releases the
+row without charging an attempt. A local lease or order failure stops
+that customer only. Shared backoff stops the pass. A 429 never uses
+delivery-failure accounting: the row stays pending, a backoff write
+error is logged, and dispatch stops while the pause is unresolved.
+
+## D-086 — The drain is a singleton per app process
+
+Date: 24 Dec 2026
+Status: decided (Scott, Brief #10 round 4)
+
+The drain is a singleton per app process. At most one drain runs at a
+time. A drain attempt that finds one already running returns
+immediately; queued rows stay queued. The running drain loops until a
+full pass finds no deliverable rows, then stops. The guard is set and
+cleared synchronously around that loop, and released in a `finally`, so
+a drain that throws cannot wedge the queue. Rows are processed one at a
+time in `queue_seq` order. Per-row claims, leases, and the final
+dispatch gate are removed. At-most-once delivery is the single drain
+plus Klaviyo `unique_id` dedupe. Retry, the eight-attempt dead
+transition, and the queue-wide 429 backoff stay. A 429 is never charged
+as a delivery failure. A row whose backoff has not elapsed is skipped
+for that pass and does not block later rows for other customers.
+
+This assumes a single server process. A multi-instance deployment would
+need the lock held in durable storage instead. That is a hosting
+question (OQ-1) for handover.
+
+A scheduled backstop drain every n minutes is a noted future
+enhancement and is not built here. A queue left by a quiet period would
+otherwise wait for the next shopper event. It belongs with the hosting
+decision, alongside the expiry schedule.
+
+## D-087 — Drain scan, reservation recovery, and process backoff
+
+Date: 24 Dec 2026
+Status: decided for Brief #10 round 5
+
+The drain captures each customer's reservation record before the row
+scan and checks it again after. If the record changed, that customer is
+rescanned before any of its rows are sent. A reservation stores when it
+was made. One that is still open, has no row, and is older than two
+minutes is abandoned, which is well beyond a single bounded create. A
+429 deadline is kept in process memory as well as in the persisted
+record, so a rejected write still pauses later triggers in this
+process. Eligibility and the 24-hour cutoff use the current time.
+Backoff deadlines and sent timestamps use the completion time. A local
+state conflict blocks that customer for the pass and leaves other
+customers free to send. A queue-wide halt stays reserved for shared
+rate limiting.
+
+## D-088 — Live enqueues are bounded and held until they finish
+
+Date: 24 Dec 2026
+Status: decided for Brief #10 round 6
+
+The reservation write and the outbox row create each carry a 30 second
+request deadline through the Admin client's abort signal. A create that
+exceeds that bound fails on the established enqueue-failure path: the
+shopper operation still succeeds, the payload is logged for replay, and
+the reservation is released.
+
+While an enqueue is in flight in this process, its reservation is
+registered as active from the reservation write until the row is
+published or the enqueue fails. Recovery skips an actively held
+position. A position is abandoned only when it is not actively held and
+is older than two minutes, measured from the reservation start. Two
+minutes sits safely beyond the 30 second request bound. A stranded
+reservation, whose response was lost or whose process exited, is not
+actively held, so recovery still reaches it.
+
+## D-089 — Each enqueue attempt owns its reservation registration
+
+Date: 24 Dec 2026
+Status: decided for Brief #10 round 7
+
+Each reservation attempt registers under its own token. A position
+stays active while any attempt that registered it is still in flight.
+A failed compare-and-swap removes only that attempt's token, so the
+winner's registration stays until its own publication or failure. The
+shop lookup on the enqueue path uses the same 30 second request
+deadline as the reservation write and the row create, and the
+reservation is dated only after that lookup returns. From the dated
+moment, every remaining enqueue step is deadline-bound.
+
+## D-090 — Initial outbox state adopts a drain write
+
+Date: 24 Dec 2026
+Status: decided for Brief #10 round 8
+
+The initial state write after the outbox row is created uses the same
+30 second request deadline as the rest of the enqueue sequence. A
+drain that sees the row before that state exists treats it as pending
+and can deliver the event. If the enqueue's create-only write then
+conflicts, or the write times out and a state for that row already
+exists, initialisation adopts the existing state, leaves whatever the
+drain recorded, closes the reservation, and continues to the profile
+summary. The summary is queued once. A delivered event is not logged
+as failed.
+
+## D-091 — Consent list ID lives in settings
+
+Date: 24 Dec 2026
+Status: decided (Scott, 24 Dec 2026)
+
+The Klaviyo consent list ID is a settings document value, edited on
+the admin settings screen with the same validation, compare-and-swap
+and change log as the other settings. `KLAVIYO_LIST_ID` is no longer
+read. `KLAVIYO_API_KEY` and `KLAVIYO_API_BASE_URL` stay in the
+environment: secrets live in the host's secret store, never in the
+settings document or the change log. D-075's treatment of the list ID
+as environment configuration is superseded for the list ID only; its
+key scopes stand. With a key and no list ID, events and profile
+summaries still enqueue and drain, and back-in-stock is not offered.
+Setting the list ID on the settings screen offers back-in-stock
+without a redeployment or restart. A present list ID of the wrong
+type is a damaged settings value.
+
+## D-092 — Published events keep their summary through bookkeeping
+
+Date: 24 Dec 2026
+Status: decided for Brief #10 round 9
+
+Once the event row is published, remaining enqueue bookkeeping cannot
+cost it its profile summary, and a delivered event is not logged as
+failed. Initialisation reuses the shop identity obtained at
+reservation time. An uncertain reservation close is re-read: if the
+close committed, enqueue continues; if it did not, the close is
+retried. A cleanup failure after publication is logged as a cleanup
+failure. The outbox definition query and first-use create use the
+same 30 second request deadline as the rest of the enqueue path.
+
+## D-093 — Failure paths require confirmed non-publication
+
+Date: 24 Dec 2026
+Status: decided for Brief #10 round 10
+
+The enqueue takes a failure path only when the row is confirmed
+unpublished. An uncertain create is re-read by handle first. Once the
+row is published, an initialisation error cannot abort the sequence:
+cleanup is attempted and the profile summary is still queued. A
+failure log entry is written only for an event that was never
+published. A later drain closes a published position that is still
+open and not held by an active enqueue. Unpublished positions keep
+the existing age-based recovery, and an actively held position is
+never touched.
+
+## D-094 — Cleanup failure stays with its own position
+
+Date: 24 Dec 2026
+Status: decided for Brief #10 round 11
+
+A reservation-close or recovery failure is caught at that position,
+logged as that customer's cleanup failure, and left open for a later
+pass. The drain continues to dispatch for every other customer in the
+same pass. One customer's bookkeeping cannot abort another customer's
+delivery.
+
+## D-095 — Unresolved creates after failed handle reads
+
+Date: 24 Dec 2026
+Status: accepted limitation (Scott, 24 Dec 2026); revisit at OQ-1 and Brief #11
+
+Both cases arise only when a create times out and both reconciliation
+reads by handle also fail, so Shopify cannot resolve the outcome
+during that enqueue. No behaviour change is made for either case in
+round 11.
+
+An unresolved event create is treated as published. A removal can
+then be delivered before its save if the row becomes visible only on
+a later pass. If the create never committed, no event payload is
+recorded for replay.
+
+An unresolved summary create in the same conditions is dropped with
+no durable marker. That customer's profile summary can stay stale
+until their next saved-items activity.
+
+A durable queue service would change this layer. These limitations
+are recorded for revisit at the hosting decision (OQ-1) and Brief
+#11.
+
+## D-096 — Unreadable reservations stay that customer's barrier
+
+Date: 24 Dec 2026
+Status: decided for Brief #10 round 12
+
+A reservation that cannot be read is treated as unstable for that
+customer only. Nothing for that customer is dispatched past it, and
+the reservation is never treated as absent or complete. The failure
+is logged as that customer's, and the drain continues dispatching
+for every other customer in the same pass. This applies to both
+reservation reads in the consistency scan.
+
+## D-097 — Change log type renamed after a live-store create refusal
+
+Date: 24 Dec 2026
+Status: decided for Brief #10 round 13 (Scott)
+
+During the Brief #10 live checks, a settings save failed with
+"The change did not take effect. Namespace and key is already in use
+for a set of your metafields." repeated four times. Admin API checks
+on the development store found `metaobjectDefinitionByType` for
+`$app:settings_change` returning null, and a full definition listing
+showing only `import_batch` and `klaviyo_outbox` for this app. The
+four repetitions are the four field definitions: create is refused
+per field because the deleted definition's backing fields still exist
+in Shopify's metafield layer and are not reachable through the API or
+the admin UI.
+
+The repair is to rename the type to `$app:settings_change_log`, so
+ensure-on-use creates it under a fresh namespace. Entries written
+under the old type are not readable under the new one. On the
+development store those entries were already unreachable, and the
+app is installed on no other store.
+
+Definitions are created by ensure-on-use only. The current CLI
+reports `Unsupported section(s) in app configuration: metaobjects`
+and does not process the TOML metaobject sections. The TOML
+declaration is renamed to stay in agreement with the code.
 

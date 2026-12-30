@@ -90,6 +90,13 @@
                             ),
                             "data-saved-items-page-bag",
                           );
+                          loadScript(
+                            src.replace(
+                              /saved-items-page\.js/,
+                              "saved-items-page-notify.js",
+                            ),
+                            "data-saved-items-page-notify",
+                          );
                         },
                       );
                     },

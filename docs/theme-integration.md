@@ -18,7 +18,13 @@ IDs and cart line association stay in the theme editor.
 2. Add the **Save item** app block to the product template.
 3. Create a storefront page for saved items, assign a template that
    contains the **Saved items page** app block, and link that page from
-   the theme if shoppers should open it from the header.
+   the theme if shoppers should open it from the header. Out-of-stock
+   saved items can offer **Notify me**. That form posts only to the
+   signed app proxy (`/apps/saved-items/back-in-stock`). The storefront
+   never calls Klaviyo. A successful signed-in move to the bag posts
+   `/apps/saved-items/moved-to-bag` so the CRM event can be recorded.
+   Every storefront request that reaches the app goes only through
+   Shopify's signed app proxy (NFR-SEC-04).
 4. Add the **Saved items cart** app block to the cart template.
 
 The product-page control needs no theme code change. Tile controls need
@@ -349,3 +355,20 @@ the correct state.
   added the documented price marker.
 - Count missing: the theme has no `data-saved-items-count` element.
 - After a theme switch: update the markers in app settings.
+- Notify me missing: the item is in stock; `KLAVIYO_API_KEY` is unset
+  or the settings list ID is empty; the market switch is off; or no
+  consent label is set for the shopper's language.
+
+## Back-in-stock on the saved items page
+
+The Notify me control appears on a saved entry whose saved variant is
+out of stock. A product-only entry shows it only when every size is out
+of stock. Activating it opens a form. A signed-in shopper sees their
+account email, not editable. A guest is asked for an email. A
+product-only entry asks the shopper to choose an out-of-stock size.
+
+The consent checkbox label comes from app settings, per language, with
+an optional per-market override. Set those labels to match the product
+page form for each language, so the two routes capture the same consent.
+If no label exists for the shopper's language, the form is not offered.
+The Notify me button label itself is a saved items page block setting.

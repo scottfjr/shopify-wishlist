@@ -30,7 +30,9 @@
       .fetch((state.proxyPath || "/apps/saved-items") + "/save", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify(body),
+        body: JSON.stringify(
+          state.locale ? Object.assign({ locale: state.locale }, body) : body,
+        ),
       })
       .then(function (response) {
         if (!response.ok) throw new Error("proxy_failed");

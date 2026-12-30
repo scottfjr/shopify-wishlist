@@ -283,6 +283,23 @@ function currentComparable(parsed: ParsedSettings): Record<string, unknown> {
       "importBatchRetentionDays",
       DEFAULT_SETTINGS.importBatchRetentionDays,
     ),
+    sendImportEvents: storedOrDefault(
+      raw,
+      "sendImportEvents",
+      DEFAULT_SETTINGS.sendImportEvents,
+    ),
+    klaviyoEnabled: storedOrDefault(
+      raw,
+      "klaviyoEnabled",
+      DEFAULT_SETTINGS.klaviyoEnabled,
+    ),
+    klaviyoOutboxRetentionDays: storedOrDefault(
+      raw,
+      "klaviyoOutboxRetentionDays",
+      DEFAULT_SETTINGS.klaviyoOutboxRetentionDays,
+    ),
+    klaviyoListId: storedOrDefault(raw, "klaviyoListId", DEFAULT_SETTINGS.klaviyoListId),
+    backInStockConsentLabels: storedOrDefault(raw, "backInStockConsentLabels", {}),
     markets: raw.markets,
     tileContainerSelector: storedOrDefault(
       raw,
@@ -397,6 +414,19 @@ function collectChanges(
       current.importBatchRetentionDays,
       next.importBatchRetentionDays,
     ],
+    ["sendImportEvents", current.sendImportEvents, next.sendImportEvents],
+    ["klaviyoEnabled", current.klaviyoEnabled, next.klaviyoEnabled],
+    [
+      "klaviyoOutboxRetentionDays",
+      current.klaviyoOutboxRetentionDays,
+      next.klaviyoOutboxRetentionDays,
+    ],
+    ["klaviyoListId", current.klaviyoListId, next.klaviyoListId],
+    [
+      "backInStockConsentLabels",
+      current.backInStockConsentLabels,
+      next.backInStockConsentLabels,
+    ],
   ];
   for (const [setting, oldValue, newValue] of globals) {
     if (!sameValue(oldValue, newValue)) {
@@ -455,6 +485,8 @@ function collectChanges(
       "unavailableItems",
       "retentionDays",
       "expiryEnabled",
+      "klaviyoEnabled",
+      "backInStockConsentLabels",
     ] as const) {
       const oldPresent = field in rawEntry;
       const newPresent = field in after;
@@ -494,6 +526,11 @@ function nextDocument(
     retentionDays: next.retentionDays,
     expiryEnabled: next.expiryEnabled,
     importBatchRetentionDays: next.importBatchRetentionDays,
+    sendImportEvents: next.sendImportEvents,
+    klaviyoEnabled: next.klaviyoEnabled,
+    klaviyoOutboxRetentionDays: next.klaviyoOutboxRetentionDays,
+    klaviyoListId: next.klaviyoListId,
+    backInStockConsentLabels: next.backInStockConsentLabels,
     ...next.markers,
   };
   if (Object.keys(next.markets).length) stored.markets = next.markets;

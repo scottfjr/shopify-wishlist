@@ -424,6 +424,7 @@ describe("size proxy", () => {
           productId: "111",
           variantId: "333",
           customerId: "999",
+          priceWhenSaved: { amount: "24.00", currency: "GBP" },
         }),
       },
     );
@@ -435,6 +436,44 @@ describe("size proxy", () => {
       "acb9f40e6001",
       "111",
       "333",
+      { amount: "24.00", currency: "GBP" },
+    );
+  });
+
+  it("stores a null price when the size change cannot determine one", async () => {
+    changeVariantMock.mockResolvedValue([
+      {
+        p: "111",
+        v: "333",
+        t: "2026-12-21T12:00:00.000Z",
+        i: null,
+        s: "storefront",
+        w: "pdp",
+        pr: null,
+      },
+    ]);
+    const query = signedQuery();
+    const request = new Request(
+      `https://app.example/apps/saved-items/size?${query}`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          marketKey: "acb9f40e6001",
+          productId: "111",
+          variantId: "333",
+        }),
+      },
+    );
+    const response = await handleSizeRequest(request, SECRET, getAdmin, NOW);
+    expect(response.status).toBe(200);
+    expect(changeVariantMock).toHaveBeenCalledWith(
+      expect.anything(),
+      "42",
+      "acb9f40e6001",
+      "111",
+      "333",
+      null,
     );
   });
 });
@@ -479,13 +518,19 @@ describe("FR-KLV-02 removal events use the stored record", () => {
     );
     await handleSaveRequest(request, SECRET, getAdmin, NOW);
     expect(addItemMock).toHaveBeenCalled();
-    expect(removedOldestMock).toHaveBeenCalledWith({
-      productId: "111",
-      variantId: "333",
-      marketKey: "acb9f40e6001",
-      surface: "pdp",
-      priceWhenSaved: { amount: "20.00", currency: "GBP" },
-    });
+    expect(removedOldestMock).toHaveBeenCalledWith(
+      expect.anything(),
+      "42",
+      {
+        productId: "111",
+        variantId: "333",
+        marketKey: "acb9f40e6001",
+        surface: "pdp",
+        priceWhenSaved: { amount: "20.00", currency: "GBP" },
+      },
+      expect.objectContaining({ p: "111", v: "333" }),
+      null,
+    );
   });
 
   it("records the removed item's stored price on an explicit remove", async () => {
@@ -515,13 +560,19 @@ describe("FR-KLV-02 removal events use the stored record", () => {
       },
     );
     await handleRemoveRequest(request, SECRET, getAdmin, NOW);
-    expect(removedMock).toHaveBeenCalledWith({
-      productId: "111",
-      variantId: "333",
-      marketKey: "acb9f40e6001",
-      surface: "pdp",
-      priceWhenSaved: { amount: "20.00", currency: "GBP" },
-    });
+    expect(removedMock).toHaveBeenCalledWith(
+      expect.anything(),
+      "42",
+      {
+        productId: "111",
+        variantId: "333",
+        marketKey: "acb9f40e6001",
+        surface: "pdp",
+        priceWhenSaved: { amount: "20.00", currency: "GBP" },
+      },
+      expect.objectContaining({ p: "111", v: "333" }),
+      null,
+    );
   });
 });
 

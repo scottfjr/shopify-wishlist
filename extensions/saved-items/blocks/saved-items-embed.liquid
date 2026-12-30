@@ -108,6 +108,7 @@
       "marketEnabled": {% if market_enabled %}true{% else %}false{% endif %},
       "resolutionFailed": {% if resolution_failed %}true{% else %}false{% endif %},
       "proxyPath": {{ block.settings.proxy_path | default: "/apps/saved-items" | json }},
+      "locale": {{ request.locale.iso_code | json }},
       "strings": {
         "save": {{ "save_item_label" | t | json }},
         "saved": {{ "save_item_saved" | t | json }},
