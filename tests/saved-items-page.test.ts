@@ -1708,6 +1708,100 @@ describe("saved items page", () => {
       window.document.querySelector("[data-saved-items-price]")?.textContent,
     ).toContain("25.0");
   });
+
+  it("AC-7/9 links an available entry's image and title, leaving the other controls outside", async () => {
+    const html = pageHtml({
+      signedIn: true,
+      items: [{ p: "11", v: "111", t: "2026-12-22T10:00:00.000Z", pr: null }],
+    }).replace(
+      'data-language="EN"',
+      'data-language="EN" data-root="/"',
+    );
+    const window = loadPage(html);
+    mockFetch(window, () => ({
+      data: { nodes: [productFixture({ id: "11", title: "Coat" })] },
+    }));
+    startPage(window);
+    await vi.waitFor(() =>
+      expect(window.document.body.textContent).toContain("Coat"),
+    );
+    const entry = window.document.querySelector("[data-saved-items-entry]");
+    const links = [...(entry?.querySelectorAll("a") || [])];
+    expect(links).toHaveLength(2);
+    expect(links.every((link) => link.getAttribute("href") === "/products/coat")).toBe(
+      true,
+    );
+    expect(entry?.querySelector("h2 a")?.textContent).toBe("Coat");
+    expect(entry?.querySelector("a img.saved-items-page__image")).toBeTruthy();
+    expect(
+      entry?.querySelector("a img.saved-items-page__image")?.closest("a")?.getAttribute(
+        "aria-label",
+      ),
+    ).toBe("Coat");
+    expect(
+      entry?.querySelector("[data-saved-items-size]")?.closest("a"),
+    ).toBeNull();
+    expect(
+      entry?.querySelector("[data-saved-items-page-remove]")?.closest("a"),
+    ).toBeNull();
+    expect(fetches.every((call) => call.url.includes("/api/2026-07/graphql.json"))).toBe(
+      true,
+    );
+  });
+
+  it("AC-8 leaves an unavailable or failed entry unlinked", async () => {
+    const failed = loadPage(
+      pageHtml({
+        signedIn: true,
+        items: [{ p: "11", v: "111", t: "2026-12-22T10:00:00.000Z", pr: null }],
+      }).replace('data-language="EN"', 'data-language="EN" data-root="/"'),
+    );
+    mockFetch(failed, () => {
+      throw new Error("catalogue down");
+    });
+    startPage(failed);
+    await vi.waitFor(() =>
+      expect(failed.document.body.textContent).toContain(
+        "This item could not be loaded.",
+      ),
+    );
+    expect(failed.document.querySelector("[data-saved-items-entry] a")).toBeNull();
+
+    const missing = loadPage(
+      pageHtml({
+        signedIn: true,
+        items: [{ p: "11", v: "111", t: "2026-12-22T10:00:00.000Z", pr: null }],
+      }).replace('data-language="EN"', 'data-language="EN" data-root="/"'),
+    );
+    mockFetch(missing, () => ({ data: { nodes: [null] } }));
+    startPage(missing);
+    await vi.waitFor(() =>
+      expect(missing.document.body.textContent).toContain("No longer available"),
+    );
+    expect(missing.document.querySelector("[data-saved-items-entry] a")).toBeNull();
+  });
+
+  it("AC-10 builds the product link from a non-default market and language root", async () => {
+    const html = pageHtml({
+      signedIn: true,
+      items: [{ p: "11", v: "111", t: "2026-12-22T10:00:00.000Z", pr: null }],
+    })
+      .replace('data-country="GB"', 'data-country="FR"')
+      .replace('data-language="EN"', 'data-language="FR" data-root="/fr/"');
+    const window = loadPage(html);
+    mockFetch(window, () => ({
+      data: { nodes: [productFixture({ id: "11", title: "Manteau" })] },
+    }));
+    startPage(window);
+    await vi.waitFor(() =>
+      expect(window.document.body.textContent).toContain("Manteau"),
+    );
+    const hrefs = [
+      ...(window.document.querySelectorAll("[data-saved-items-entry] a") || []),
+    ].map((link) => link.getAttribute("href"));
+    expect(hrefs).toEqual(["/fr/products/manteau", "/fr/products/manteau"]);
+    expect(hrefs.every((href) => href !== "/products/manteau")).toBe(true);
+  });
 });
 
 describe("fix round 7 saved page", () => {

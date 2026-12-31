@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import {
   adminJsonWithCost,
+  isThrottledError,
   throttleStatusFromError,
+  waitAfterThrottle,
   waitForReserve,
 } from "./admin-cost.server";
 import type { AdminGraphqlClient } from "./admin";
@@ -85,12 +87,8 @@ export async function callAdmin<T>(
       await waitForReserve(result.throttleStatus);
       return result.data;
     } catch (error) {
-      const throttle = throttleStatusFromError(error);
-      if (throttle) {
-        await waitForReserve({
-          ...throttle,
-          currentlyAvailable: 0,
-        });
+      if (isThrottledError(error)) {
+        await waitAfterThrottle(throttleStatusFromError(error));
         continue;
       }
       throw error;

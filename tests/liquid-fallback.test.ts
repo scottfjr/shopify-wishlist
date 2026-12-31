@@ -178,6 +178,7 @@ describe("Saved items page Liquid", () => {
     expect(shown).toContain('data-empty-link="/"');
     expect(shown).toContain('data-country="GB"');
     expect(shown).toContain('data-language="EN"');
+    expect(shown).toContain('data-root="/"');
 
     const regional = await engine.parseAndRender(source, {
       ...storefrontContext("acb9f40e6001"),
@@ -188,6 +189,20 @@ describe("Saved items page Liquid", () => {
       block: { settings: {} },
     });
     expect(regional).toContain('data-language="PT-BR"');
+
+    const french = await engine.parseAndRender(source, {
+      ...storefrontContext("acb9f40e6001"),
+      routes: { root_url: "/fr/" },
+      localization: {
+        ...storefrontContext("acb9f40e6001").localization,
+        country: { iso_code: "FR" },
+        language: { iso_code: "fr" },
+      },
+      block: { settings: {} },
+    });
+    expect(french).toContain('data-root="/fr/"');
+    expect(french).toContain('data-country="FR"');
+    expect(french).toContain('data-language="FR"');
 
     const hidden = await engine.parseAndRender(source, {
       ...storefrontContext("acb9f40e6001"),

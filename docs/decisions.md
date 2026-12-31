@@ -1798,3 +1798,101 @@ reports `Unsupported section(s) in app configuration: metaobjects`
 and does not process the TOML metaobject sections. The TOML
 declaration is renamed to stay in agreement with the code.
 
+## D-098 — AC-39 load-test figures with Klaviyo events on
+
+Date: 30 Dec 2026
+Status: measured (Scott, 30 Dec 2026, at head `a38de9d`). Recorded
+here as the first commit of the clean-up brief (Scott, 30 Dec 2026),
+so the review-cleared Brief #10 head was not moved. There is no pass
+threshold (OQ-5 remains open).
+
+Brief #10's AC-39 load test was re-run live with Klaviyo events on.
+The figures were posted to PR #10 and added to §9 of the technical
+design note. D-079 recorded that this session could not run the test;
+these are the measured figures.
+
+Inputs:
+
+- shop domain: `sfjr-wishlist-dev.myshopify.com`
+- market key: UK `2da7ccbd47d8`
+- Klaviyo events: on
+- test customer: a development-store test customer
+
+Measured points:
+
+| Operation | Points | What the figure includes |
+|---|---|---|
+| Save, all-in | 18 | Storage core 13, unchanged from D-007 (customer list read 2 + metafield write 11), plus 5 for the Klaviyo event enqueue |
+| Removal | 16 | Storage core 13 plus 3 for the Klaviyo event enqueue |
+| Forced-retry save | 49 | Unchanged from D-007 |
+
+Restore rate: 200 points/second. At the measured save cost,
+200 / 18 ≈ 11.1 sustained saves/second.
+
+Event delivery is asynchronous: the outbox drain runs after the
+shopper's response and spends no Admin API points on the shopper
+path. The enqueue write is the only added cost on that path.
+
+## D-099 — Single-variant fallback uses a complete catalogue list
+
+Date: 31 Dec 2026
+Status: decided for the clean-up brief
+
+Move to bag uses the catalogue product already fetched for the entry.
+When the entry has no size select and no saved variant, the single
+variant is used only when that product's variant list is present,
+holds exactly one node, `pageInfo` is present, and
+`pageInfo.hasNextPage === false`. Missing pagination metadata leaves
+completeness unknown, not a confirmed single-variant product.
+Once that variant is chosen, the existing availability check and
+FR-BAG-04 refusal messages apply, including the sold-out message.
+
+## D-100 — Saved-item product links use the Liquid market root
+
+Date: 31 Dec 2026
+Status: decided for the clean-up brief
+
+Each available entry's image and title link to
+`{root}products/{handle}`. The root is the page's `data-root`, rendered
+from Liquid `routes.root_url` for the shopper's market and language.
+If that attribute is absent, `Shopify.routes.root` is used when the
+storefront has set it. The handle comes from the catalogue product
+already fetched for the entry. The handle is encoded with
+`encodeURIComponent`. If the root or the handle cannot be determined,
+the entry stays unlinked. The catalogue is not asked for
+`onlineStoreUrl`, and no extra request is made.
+
+## D-101 — Admin throttle classification uses the THROTTLED code
+
+Date: 31 Dec 2026
+Status: decided for the clean-up brief
+
+An Admin API error is throttling only when the GraphQL errors carry
+`extensions.code` `THROTTLED`, the Partner-style `"429"` code, or the
+HTTP status is 429. The installed SDK also throws `GraphqlQueryError`
+with codes at `body.errors.graphQLErrors[].extensions.code`, and
+`HttpThrottlingError` with `response.code === 429`; both are
+recognised. The presence of `extensions.cost.throttleStatus` on an
+error is not enough. Successful responses still read that status for
+the 25% reserve and `waitForReserve`. Import processing and expiry
+retry only genuine throttling. When a throttled error carries no
+readable throttle status, the caller waits one second, the backoff
+Shopify documents for rate-limit retries. `MAX_COST_EXCEEDED` is not
+treated as throttling.
+
+## D-102 — Market-unavailable bag refusal uses a locale string
+
+Date: 31 Dec 2026
+Status: decided for the clean-up brief fix round 1
+
+Shopify's Ajax Cart returns HTTP 422 with description
+`Cannot find variant` when the variant cannot be added, including
+when it is not sold in the shopper's market. That refusal is its own
+FR-BAG-04 reason. The shopper message is the locale string
+`bag_unavailable_market`, default
+`This item isn't available in this market.`, rendered into the saved
+items page labels the same way as the sold-out, maximum-quantity,
+full-bag, and generic failure messages. It is not a theme-editor
+setting. The theme guide does not list the move messages, so it is
+unchanged.
+
