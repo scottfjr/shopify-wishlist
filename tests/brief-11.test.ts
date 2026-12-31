@@ -2,6 +2,7 @@ import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { Window } from "happy-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AdminGraphqlClient } from "../app/lib/admin";
 import {
@@ -666,6 +667,66 @@ describe("storefront analytics artefacts", () => {
     const docs = readFileSync(join(root, "docs/analytics.md"), "utf8");
     expect(docs).toContain("unknown");
     expect(docs).toContain("saved_items:diagnostic");
+  });
+
+  it("emits a bag-page removal with the stored surface, variant, and price", async () => {
+    const window = new Window({ url: "https://shop.example/apps/saved-items" });
+    window.document.body.innerHTML = `
+      <script type="application/json" data-saved-items-state>${JSON.stringify({
+        marketKey: "640264ab53e5",
+        signedIn: true,
+        customerId: "101",
+        items: [
+          {
+            p: "11",
+            v: "22",
+            t: "2026-12-22T12:00:00.000Z",
+            w: "bag",
+            pr: { amount: "19.99", currency: "GBP" },
+          },
+        ],
+        proxyPath: "/apps/saved-items",
+        locale: "en",
+      })}</script>
+      <div data-saved-items-page></div>
+    `;
+    const published: Array<{ name: string; data: Record<string, unknown> }> = [];
+    (window as unknown as { Shopify: unknown }).Shopify = {
+      analytics: {
+        publish(name: string, data: Record<string, unknown>) {
+          published.push({ name, data });
+        },
+      },
+    };
+    window.fetch = (async () =>
+      new Response(JSON.stringify({ items: [], count: 0 }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      })) as unknown as typeof window.fetch;
+    (globalThis as unknown as { window: Window }).window = window;
+    (globalThis as unknown as { document: typeof window.document }).document =
+      window.document;
+    window.eval(
+      readFileSync(
+        join(root, "extensions/saved-items/assets/saved-items-analytics.js"),
+        "utf8",
+      ),
+    );
+    await window.fetch("/apps/saved-items/remove", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        marketKey: "640264ab53e5",
+        productId: "11",
+        surface: "saved-page",
+      }),
+    });
+    const removal = published.find((entry) => entry.name === "saved_items:remove");
+    expect(removal?.data.surface).toBe("bag");
+    expect(removal?.data.variant_id).toBe("22");
+    expect(removal?.data.price_amount).toBe("19.99");
+    expect(removal?.data.price_currency).toBe("GBP");
+    expect(removal?.data.product_id).toBe("11");
   });
 });
 
