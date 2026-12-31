@@ -1798,3 +1798,38 @@ reports `Unsupported section(s) in app configuration: metaobjects`
 and does not process the TOML metaobject sections. The TOML
 declaration is renamed to stay in agreement with the code.
 
+## D-098 — AC-39 load-test figures with Klaviyo events on
+
+Date: 30 Dec 2026
+Status: measured (Scott, 30 Dec 2026, at head `a38de9d`). Recorded
+here as the first commit of the clean-up brief (Scott, 30 Dec 2026),
+so the review-cleared Brief #10 head was not moved. There is no pass
+threshold (OQ-5 remains open).
+
+Brief #10's AC-39 load test was re-run live with Klaviyo events on.
+The figures were posted to PR #10 and added to §9 of the technical
+design note. D-079 recorded that this session could not run the test;
+these are the measured figures.
+
+Inputs:
+
+- shop domain: `sfjr-wishlist-dev.myshopify.com`
+- market key: UK `2da7ccbd47d8`
+- Klaviyo events: on
+- test customer: a development-store test customer
+
+Measured points:
+
+| Operation | Points | What the figure includes |
+|---|---|---|
+| Save, all-in | 18 | Storage core 13, unchanged from D-007 (customer list read 2 + metafield write 11), plus 5 for the Klaviyo event enqueue |
+| Removal | 16 | Storage core 13 plus 3 for the Klaviyo event enqueue |
+| Forced-retry save | 49 | Unchanged from D-007 |
+
+Restore rate: 200 points/second. At the measured save cost,
+200 / 18 ≈ 11.1 sustained saves/second.
+
+Event delivery is asynchronous: the outbox drain runs after the
+shopper's response and spends no Admin API points on the shopper
+path. The enqueue write is the only added cost on that path.
+
