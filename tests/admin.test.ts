@@ -102,7 +102,7 @@ describe("Admin API throttle classification", () => {
     expect(waits).toEqual([]);
   });
 
-  it("AC-14 retries and backs off a THROTTLED payload", async () => {
+  it("AC-14 retries and backs off a GraphqlQueryError-shaped THROTTLED error", async () => {
     let calls = 0;
     const waits: number[] = [];
     setThrottleSleepForTests(async (ms) => {
@@ -112,10 +112,26 @@ describe("Admin API throttle classification", () => {
       async graphql() {
         calls += 1;
         if (calls === 1) {
-          return Response.json({
-            errors: [{ message: "Throttled", extensions: { code: "THROTTLED" } }],
+          const error = new Error("Throttled") as Error & {
+            body: {
+              errors: {
+                graphQLErrors: Array<{
+                  message: string;
+                  extensions: { code: string };
+                }>;
+              };
+              extensions: { cost: typeof COST };
+            };
+          };
+          error.body = {
+            errors: {
+              graphQLErrors: [
+                { message: "Throttled", extensions: { code: "THROTTLED" } },
+              ],
+            },
             extensions: { cost: COST },
-          });
+          };
+          throw error;
         }
         return Response.json({
           data: { shop: { id: "gid://shopify/Shop/1" } },
@@ -129,5 +145,77 @@ describe("Admin API throttle classification", () => {
     });
     expect(calls).toBe(2);
     expect(waits.length).toBeGreaterThan(0);
+  });
+
+  it("AC-14 retries an HttpThrottlingError-shaped 429", async () => {
+    let calls = 0;
+    const waits: number[] = [];
+    setThrottleSleepForTests(async (ms) => {
+      waits.push(ms);
+    });
+    const admin: AdminGraphqlClient = {
+      async graphql() {
+        calls += 1;
+        if (calls === 1) {
+          const error = new Error("Shopify is throttling requests") as Error & {
+            response: { code: number; statusText: string };
+          };
+          error.response = { code: 429, statusText: "Too Many Requests" };
+          throw error;
+        }
+        return Response.json({
+          data: { shop: { id: "gid://shopify/Shop/1" } },
+          extensions: { cost: COST },
+        });
+      },
+    };
+
+    await expect(callAdmin(admin, "{ shop { id } }")).resolves.toEqual({
+      shop: { id: "gid://shopify/Shop/1" },
+    });
+    expect(calls).toBe(2);
+    expect(waits.length).toBeGreaterThan(0);
+  });
+
+  it("AC-11/14 surfaces a GraphqlQueryError-shaped ACCESS_DENIED with cost and does not retry", async () => {
+    let calls = 0;
+    const waits: number[] = [];
+    setThrottleSleepForTests(async (ms) => {
+      waits.push(ms);
+    });
+    const admin: AdminGraphqlClient = {
+      async graphql() {
+        calls += 1;
+        const error = new Error("Access denied for customer field.") as Error & {
+          body: {
+            errors: {
+              graphQLErrors: Array<{
+                message: string;
+                extensions: { code: string };
+              }>;
+            };
+            extensions: { cost: typeof COST };
+          };
+        };
+        error.body = {
+          errors: {
+            graphQLErrors: [
+              {
+                message: "Access denied for customer field.",
+                extensions: { code: "ACCESS_DENIED" },
+              },
+            ],
+          },
+          extensions: { cost: COST },
+        };
+        throw error;
+      },
+    };
+
+    await expect(callAdmin(admin, "{ shop { id } }")).rejects.toThrow(
+      "Access denied for customer field.",
+    );
+    expect(calls).toBe(1);
+    expect(waits).toEqual([]);
   });
 });

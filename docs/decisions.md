@@ -1841,8 +1841,9 @@ Status: decided for the clean-up brief
 Move to bag uses the catalogue product already fetched for the entry.
 When the entry has no size select and no saved variant, the single
 variant is used only when that product's variant list is present,
-holds exactly one node, and `pageInfo.hasNextPage` is not true. An
-incomplete list is unknown, not a confirmed single-variant product.
+holds exactly one node, `pageInfo` is present, and
+`pageInfo.hasNextPage === false`. Missing pagination metadata leaves
+completeness unknown, not a confirmed single-variant product.
 Once that variant is chosen, the existing availability check and
 FR-BAG-04 refusal messages apply, including the sold-out message.
 
@@ -1868,11 +1869,30 @@ Status: decided for the clean-up brief
 
 An Admin API error is throttling only when the GraphQL errors carry
 `extensions.code` `THROTTLED`, the Partner-style `"429"` code, or the
-HTTP status is 429. The presence of `extensions.cost.throttleStatus`
-on an error is not enough. Successful responses still read that
-status for the 25% reserve and `waitForReserve`. Import processing
-and expiry retry only genuine throttling. When a throttled error
-carries no readable throttle status, the caller waits one second, the
-backoff Shopify documents for rate-limit retries. `MAX_COST_EXCEEDED`
-is not treated as throttling.
+HTTP status is 429. The installed SDK also throws `GraphqlQueryError`
+with codes at `body.errors.graphQLErrors[].extensions.code`, and
+`HttpThrottlingError` with `response.code === 429`; both are
+recognised. The presence of `extensions.cost.throttleStatus` on an
+error is not enough. Successful responses still read that status for
+the 25% reserve and `waitForReserve`. Import processing and expiry
+retry only genuine throttling. When a throttled error carries no
+readable throttle status, the caller waits one second, the backoff
+Shopify documents for rate-limit retries. `MAX_COST_EXCEEDED` is not
+treated as throttling.
+
+## D-102 — Market-unavailable bag refusal uses a locale string
+
+Date: 31 Dec 2026
+Status: decided for the clean-up brief fix round 1
+
+Shopify's Ajax Cart returns HTTP 422 with description
+`Cannot find variant` when the variant cannot be added, including
+when it is not sold in the shopper's market. That refusal is its own
+FR-BAG-04 reason. The shopper message is the locale string
+`bag_unavailable_market`, default
+`This item isn't available in this market.`, rendered into the saved
+items page labels the same way as the sold-out, maximum-quantity,
+full-bag, and generic failure messages. It is not a theme-editor
+setting. The theme guide does not list the move messages, so it is
+unchanged.
 

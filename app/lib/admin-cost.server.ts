@@ -60,12 +60,14 @@ function errorCodes(errors: unknown): string[] {
     const record = errors as {
       extensions?: { code?: unknown };
       errors?: unknown;
+      graphQLErrors?: unknown;
     };
     const codes: string[] = [];
     if (typeof record.extensions?.code === "string") {
       codes.push(record.extensions.code);
     }
     if ("errors" in record) codes.push(...errorCodes(record.errors));
+    if ("graphQLErrors" in record) codes.push(...errorCodes(record.graphQLErrors));
     return codes;
   }
   return [];
@@ -77,9 +79,14 @@ function hasThrottleCode(errors: unknown): boolean {
 
 function statusOf(value: unknown): number | null {
   if (!value || typeof value !== "object") return null;
-  const record = value as { status?: unknown; statusCode?: unknown };
+  const record = value as {
+    status?: unknown;
+    statusCode?: unknown;
+    code?: unknown;
+  };
   if (typeof record.status === "number") return record.status;
   if (typeof record.statusCode === "number") return record.statusCode;
+  if (typeof record.code === "number") return record.code;
   return null;
 }
 

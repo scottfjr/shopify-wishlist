@@ -32,6 +32,7 @@
       soldOut: text("sold-out"),
       max: text("max"),
       full: text("full"),
+      market: text("market"),
       failed: text("bag-failed"),
     };
   }
@@ -60,18 +61,19 @@
       : item.v
         ? String(item.v)
         : "";
-    // A product-only save of a confirmed single-variant product has no size
-    // to choose. Use that variant only when the catalogue list is complete.
     if (!candidate && !select) {
       var nodes =
         product.variants && Array.isArray(product.variants.nodes)
           ? product.variants.nodes
           : [];
-      var more =
-        product.variants &&
-        product.variants.pageInfo &&
-        product.variants.pageInfo.hasNextPage;
-      if (!more && nodes.length === 1 && nodes[0] && nodes[0].id) {
+      var info = product.variants && product.variants.pageInfo;
+      if (
+        info &&
+        info.hasNextPage === false &&
+        nodes.length === 1 &&
+        nodes[0] &&
+        nodes[0].id
+      ) {
         candidate = catalog.numericId(nodes[0].id);
       }
     }
@@ -111,6 +113,7 @@
     if (text.indexOf("lines must be less than or equal to 500") >= 0) {
       return "full";
     }
+    if (text.indexOf("cannot find variant") >= 0) return "market";
     return "";
   }
 
@@ -118,6 +121,7 @@
     if (reason === "soldOut") return strings.soldOut;
     if (reason === "max") return strings.max;
     if (reason === "full") return strings.full;
+    if (reason === "market") return strings.market;
     return strings.failed;
   }
 

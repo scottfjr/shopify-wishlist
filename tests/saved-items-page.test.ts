@@ -1734,6 +1734,11 @@ describe("saved items page", () => {
     expect(entry?.querySelector("h2 a")?.textContent).toBe("Coat");
     expect(entry?.querySelector("a img.saved-items-page__image")).toBeTruthy();
     expect(
+      entry?.querySelector("a img.saved-items-page__image")?.closest("a")?.getAttribute(
+        "aria-label",
+      ),
+    ).toBe("Coat");
+    expect(
       entry?.querySelector("[data-saved-items-size]")?.closest("a"),
     ).toBeNull();
     expect(

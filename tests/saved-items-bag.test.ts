@@ -125,6 +125,7 @@ function pageHtml(options: {
         <span data-label-sold-out>That size sold out.</span>
         <span data-label-max>The maximum quantity of this item is already in the bag.</span>
         <span data-label-full>The bag is full.</span>
+        <span data-label-market>This item isn't available in this market.</span>
         <span data-label-bag-failed>Could not add this item to the bag. Please try again.</span>
       </template>
     </section>
@@ -600,6 +601,71 @@ describe("bag moves", () => {
       "Could not add this item to the bag. Please try again.",
     );
     expect(fetches.every((call) => !call.url.includes("cart/add.js"))).toBe(true);
+  });
+
+  it("does not move a single returned variant when pagination metadata is missing", async () => {
+    const item = {
+      p: "11",
+      v: null,
+      t: "2026-12-22T10:00:00.000Z",
+      pr: null,
+    };
+    const product = productFixture({ id: "11", title: "Pin", sized: false });
+    delete (product.variants as { pageInfo?: unknown }).pageInfo;
+    const window = prepareSavedPage(pageHtml({ signedIn: true, items: [item] }));
+    mockFetch(window, (call) => {
+      if (call.url.includes("cart/add.js")) {
+        throw new Error("cart should not be called");
+      }
+      return catalogue(call, product) || {};
+    });
+    startSavedPage(window);
+    await readyMove(window);
+    click(window, "[data-saved-items-page-bag]");
+    expect(window.document.body.textContent).toContain(
+      "Choose a size before moving this item to the bag.",
+    );
+    expect(fetches.every((call) => !call.url.includes("cart/add.js"))).toBe(true);
+  });
+
+  it("AC-6 shows the market refusal when cart add cannot find the variant", async () => {
+    const item = {
+      p: "11",
+      v: null,
+      t: "2026-12-22T10:00:00.000Z",
+      pr: null,
+    };
+    const window = prepareSavedPage(pageHtml({ signedIn: true, items: [item] }));
+    mockFetch(window, (call) => {
+      if (call.url.includes("cart/add.js")) {
+        return {
+          status: 422,
+          body: {
+            status: 422,
+            message: "Cart Error",
+            description: "Cannot find variant",
+          },
+        };
+      }
+      return (
+        catalogue(call, productFixture({ id: "11", title: "Pin", sized: false })) ||
+        {}
+      );
+    });
+    startSavedPage(window);
+    await readyMove(window);
+    click(window, "[data-saved-items-page-bag]");
+    await vi.waitFor(() =>
+      expect(window.document.body.textContent).toContain(
+        "This item isn't available in this market.",
+      ),
+    );
+    expect(window.document.body.textContent).not.toContain(
+      "Could not add this item to the bag. Please try again.",
+    );
+    expect(window.document.body.textContent).not.toContain(
+      "Choose a size before moving this item to the bag.",
+    );
   });
 
   it("AC-3 shows the sold-out refusal and refreshes availability", async () => {

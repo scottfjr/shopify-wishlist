@@ -235,12 +235,21 @@ function mockImportAdmin(options?: {
         threwThrottle = true;
         const error = new Error("Throttled") as Error & {
           body: {
-            errors: Array<{ message: string; extensions: { code: string } }>;
+            errors: {
+              graphQLErrors: Array<{
+                message: string;
+                extensions: { code: string };
+              }>;
+            };
             extensions: { cost: typeof callCost };
           };
         };
         error.body = {
-          errors: [{ message: "Throttled", extensions: { code: "THROTTLED" } }],
+          errors: {
+            graphQLErrors: [
+              { message: "Throttled", extensions: { code: "THROTTLED" } },
+            ],
+          },
           extensions: { cost: callCost },
         };
         throw error;

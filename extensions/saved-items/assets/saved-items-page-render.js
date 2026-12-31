@@ -125,7 +125,14 @@
         '" alt="">'
       : "";
     if (href && imageTag) {
-      imageTag = '<a href="' + escapeHtml(href) + '">' + imageTag + "</a>";
+      imageTag =
+        '<a href="' +
+        escapeHtml(href) +
+        '" aria-label="' +
+        escapeHtml(product.title) +
+        '">' +
+        imageTag +
+        "</a>";
     }
     var headingTag = escapeHtml(heading);
     if (href) {
