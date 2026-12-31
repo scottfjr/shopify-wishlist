@@ -41,6 +41,24 @@
     return price ? escapeHtml(price.currency + " " + price.amount) : "";
   }
 
+  function productHref(page, product) {
+    var handle =
+      product && typeof product.handle === "string" ? product.handle.trim() : "";
+    if (!handle) return "";
+    var storeRoot = page ? page.getAttribute("data-root") : "";
+    if (
+      !storeRoot &&
+      root.Shopify &&
+      root.Shopify.routes &&
+      root.Shopify.routes.root
+    ) {
+      storeRoot = root.Shopify.routes.root;
+    }
+    if (!storeRoot) return "";
+    if (storeRoot.charAt(storeRoot.length - 1) !== "/") storeRoot += "/";
+    return storeRoot + "products/" + encodeURIComponent(handle);
+  }
+
   function cheaper(current, saved) {
     return Boolean(
       current &&
@@ -57,7 +75,7 @@
     if (list) list.hidden = empty;
   }
 
-  function entryHtml(item, detail, strings, hideUnavailable) {
+  function entryHtml(item, detail, strings, hideUnavailable, page) {
     var product = detail && detail.product;
     var failed = detail && detail.error;
     var missing = detail && !detail.error && !product;
@@ -100,6 +118,19 @@
         : failed
           ? strings.failed
           : strings.unavailable;
+    var href = product && !failed && !missing ? productHref(page, product) : "";
+    var imageTag = image
+      ? '<img class="saved-items-page__image" src="' +
+        escapeHtml(image) +
+        '" alt="">'
+      : "";
+    if (href && imageTag) {
+      imageTag = '<a href="' + escapeHtml(href) + '">' + imageTag + "</a>";
+    }
+    var headingTag = escapeHtml(heading);
+    if (href) {
+      headingTag = '<a href="' + escapeHtml(href) + '">' + headingTag + "</a>";
+    }
     var status = !detail
       ? strings.loading
       : failed
@@ -162,13 +193,9 @@
       '" data-saved-items-entry data-product-id="' +
       escapeHtml(item.p) +
       '">' +
-      (image
-        ? '<img class="saved-items-page__image" src="' +
-          escapeHtml(image) +
-          '" alt="">'
-        : "") +
+      imageTag +
       '<div class="saved-items-page__body"><h2>' +
-      escapeHtml(heading) +
+      headingTag +
       "</h2>" +
       (colour
         ? "<p>" + escapeHtml(strings.colour) + ": " + escapeHtml(colour) + "</p>"
@@ -232,9 +259,9 @@
     for (var i = 0; i < items.length; i += 1) {
       var markup = "";
       try {
-        markup = entryHtml(items[i], details[items[i].p], strings, hide);
+        markup = entryHtml(items[i], details[items[i].p], strings, hide, page);
       } catch (error) {
-        markup = entryHtml(items[i], { error: true }, strings, false);
+        markup = entryHtml(items[i], { error: true }, strings, false, page);
       }
       if (markup) {
         html += markup;
