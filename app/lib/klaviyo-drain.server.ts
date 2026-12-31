@@ -3,6 +3,7 @@ import { readCustomerContact } from "./klaviyo-customer.server";
 import {
   createEventBody,
   klaviyoRequest,
+  klaviyoRequestTimeout,
   profileImportBody,
 } from "./klaviyo-client.server";
 import { readKlaviyoEventsConfig } from "./klaviyo-config.server";
@@ -15,11 +16,14 @@ import {
   MAX_DELIVERY_ATTEMPTS,
   abandonStaleReservations,
   canonicalCustomerId,
+  claimCanFinishSend,
+  claimOutboxEntry,
   deleteSentOutboxEntry,
   listOutboxEntries,
   outboxEntryIsDeliverable,
   readQueueReservations,
   updateOutboxState,
+  waitForDrainClaimPauseForTests,
   type OutboxEntry,
   type OutboxState,
 } from "./klaviyo-outbox.server";
@@ -277,6 +281,9 @@ async function deliverEvent(
   if (!(await stillDeliverable(admin, entry.handle))) {
     return { ok: false, skipped: true };
   }
+  if (!claimCanFinishSend(entry.state, klaviyoRequestTimeout())) {
+    return { ok: false, skipped: true };
+  }
   const result = await klaviyoRequest(
     config,
     "/api/events",
@@ -343,6 +350,9 @@ async function deliverSummary(
   if (!(await stillDeliverable(admin, entry.handle))) {
     return { ok: false, skipped: true };
   }
+  if (!claimCanFinishSend(entry.state, klaviyoRequestTimeout())) {
+    return { ok: false, skipped: true };
+  }
   const result = await klaviyoRequest(
     config,
     "/api/profile-import",
@@ -397,6 +407,8 @@ async function settleFailure(
     lastError: error,
     status: attempts >= MAX_DELIVERY_ATTEMPTS ? "dead" : "pending",
     nextAttemptAt: new Date(Date.now() + backoffMs(attempts)).toISOString(),
+    claimedBy: null,
+    claimedAt: null,
   });
   if (!written) throw new Error("outbox state write was not confirmed");
 }
@@ -422,6 +434,8 @@ async function settleRateLimit(
       ...entry.state,
       lastError: result.error,
       nextAttemptAt: new Date(until).toISOString(),
+      claimedBy: null,
+      claimedAt: null,
     });
   } catch (error) {
     logError("klaviyo_backoff_release_failed", {
@@ -462,41 +476,65 @@ async function settleRow(
         ...entry.state,
         status: "skipped",
         lastError: "no email available",
+        claimedBy: null,
+        claimedAt: null,
       });
       return written ? "continue" : "blocked";
     }
 
+    const claimed = await claimOutboxEntry(admin, entry.handle, "drain");
+    if (claimed !== "claimed") return "skipped";
+    const claimedEntry = {
+      ...entry,
+      state: {
+        ...entry.state,
+        claimedBy: "drain" as const,
+        claimedAt: new Date().toISOString(),
+      },
+    };
+    replaceEntry(entries, claimedEntry);
+    await waitForDrainClaimPauseForTests();
+
     const historical =
       entry.payload.historical === true || heldTooLong(entry, Date.now());
     const result =
-      entry.messageType === "profile_summary"
-        ? await deliverSummary(admin, entry, contact.email)
+      claimedEntry.messageType === "profile_summary"
+        ? await deliverSummary(admin, claimedEntry, contact.email)
         : await deliverEvent(
             admin,
-            entry,
+            claimedEntry,
             contact.email,
             contact.locale,
             historical,
           );
 
     if (result.ok) {
-      const written = await persistState(admin, entries, entry, {
-        ...entry.state,
+      const written = await persistState(admin, entries, claimedEntry, {
+        ...claimedEntry.state,
         status: "sent",
         lastError: null,
         sentAt: new Date().toISOString(),
         nextAttemptAt: null,
+        claimedBy: null,
+        claimedAt: null,
       });
       return written ? "continue" : "blocked";
     }
-    if (!result.ok && result.skipped) return "skipped";
+    if (!result.ok && result.skipped) {
+      await persistState(admin, entries, claimedEntry, {
+        ...claimedEntry.state,
+        claimedBy: null,
+        claimedAt: null,
+      });
+      return "skipped";
+    }
 
     if (result.status === 429) {
-      return settleRateLimit(admin, entries, entry, result);
+      return settleRateLimit(admin, entries, claimedEntry, result);
     }
 
     logError("klaviyo_delivery_failed", { error: result.error });
-    await settleFailure(admin, entries, entry, result.error);
+    await settleFailure(admin, entries, claimedEntry, result.error);
     return "continue";
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

@@ -1611,6 +1611,30 @@ enhancement and is not built here. A queue left by a quiet period would
 otherwise wait for the next shopper event. It belongs with the hosting
 decision, alongside the expiry schedule.
 
+## D-105 — Drain and erasure claim an outbox entry before acting
+
+Date: 31 Dec 2026
+Status: decided (Scott, Brief #11 round 5)
+
+D-086's singleton drain covers drain against drain. It does not
+cover drain against erasure. Before sending, the drain claims the
+entry by writing `claimedBy: drain` and `claimedAt` on the state
+metafield under compare-and-swap. Before deleting, the erasure
+claims the same state as `erasure`. Whoever holds an unexpired
+claim proceeds; the other skips and retries later. A claim left by
+a crashed holder expires after two minutes, the same lifetime as
+the enqueue reservation in D-087.
+
+The Klaviyo call carries a hard timeout. A send is not started once
+the drain claim is too old to finish that call before the claim
+expires, so an expired claim cannot be taken over while its send is
+still in flight. Customer erasure skips entries a drain holds and
+leaves the job pending. The job is marked complete only when a final
+check finds no outbox entries for that customer, including sent
+entries still inside retention and anything queued during the run.
+Jobs held this way still fault after 7 days. `shop/redact` keeps its
+inline shop deletion.
+
 ## D-087 — Drain scan, reservation recovery, and process backoff
 
 Date: 24 Dec 2026

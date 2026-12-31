@@ -7,6 +7,7 @@ import {
 import {
   backInStockBody,
   createEventBody,
+  setKlaviyoRequestTimeoutForTests,
   setKlaviyoTransportForTests,
   subscribeProfileBody,
 } from "../app/lib/klaviyo-client.server";
@@ -54,6 +55,7 @@ afterEach(() => {
   clearActiveReservationsForTests();
   delete process.env.KLAVIYO_API_KEY;
   setKlaviyoTransportForTests(null);
+  setKlaviyoRequestTimeoutForTests(null);
   resetBackInStockRateLimitForTests();
   vi.restoreAllMocks();
 });
@@ -1560,6 +1562,8 @@ describe("round 1 drain and enqueue reproductions", () => {
         lastError: null,
         sentAt: "2026-12-01T10:00:00.000Z",
         nextAttemptAt: null,
+        claimedBy: null,
+        claimedAt: null,
       },
       stateDigest: "d1",
     });

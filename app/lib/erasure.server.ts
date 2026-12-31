@@ -6,7 +6,9 @@ import {
   type ThrottleStatus,
 } from "./admin-cost.server";
 import {
+  claimOutboxEntry,
   deleteOutboxEntryConfirmed,
+  waitForErasureClaimPauseForTests,
   listOutboxIdentities,
   listOutboxEntries,
 } from "./klaviyo-outbox.server";
@@ -236,12 +238,20 @@ async function deleteCustomerOutbox(
   customerId: string,
 ): Promise<void> {
   const entries = await listOutboxIdentities(admin);
+  let held = false;
   for (const entry of entries) {
     if (entry.customerId !== customerId) continue;
+    const claimed = await claimOutboxEntry(admin, entry.handle, "erasure");
+    if (claimed === "gone") continue;
+    if (claimed === "held") {
+      held = true;
+      continue;
+    }
+    await waitForErasureClaimPauseForTests();
     await deleteOutboxEntryConfirmed(admin, entry);
   }
   const remaining = await listOutboxIdentities(admin);
-  if (remaining.some((entry) => entry.customerId === customerId)) {
+  if (held || remaining.some((entry) => entry.customerId === customerId)) {
     throw new Error("outbox delete was not confirmed");
   }
   const shop = await adminJson<{ shop: { id: string } }>(admin, SHOP_ID);

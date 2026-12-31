@@ -14,13 +14,66 @@ export type OutboxStatus =
   | "deleting";
 export type OutboxMessageType = "event" | "profile_summary";
 
+export type OutboxClaimHolder = "drain" | "erasure";
+
 export type OutboxState = {
   status: OutboxStatus;
   attempts: number;
   lastError: string | null;
   sentAt: string | null;
   nextAttemptAt: string | null;
+  claimedBy: OutboxClaimHolder | null;
+  claimedAt: string | null;
 };
+
+export const OUTBOX_CLAIM_MS = 2 * 60 * 1000;
+let outboxClaimMs = OUTBOX_CLAIM_MS;
+let drainClaimPauseForTests: Promise<void> | null = null;
+let erasureClaimPauseForTests: Promise<void> | null = null;
+
+export function outboxClaimLifetimeMs(): number {
+  return outboxClaimMs;
+}
+
+export function setOutboxClaimMsForTests(ms: number | null): void {
+  outboxClaimMs = ms ?? OUTBOX_CLAIM_MS;
+}
+
+export function setDrainClaimPauseForTests(pause: Promise<void> | null): void {
+  drainClaimPauseForTests = pause;
+}
+
+export function setErasureClaimPauseForTests(pause: Promise<void> | null): void {
+  erasureClaimPauseForTests = pause;
+}
+
+export async function waitForDrainClaimPauseForTests(): Promise<void> {
+  if (drainClaimPauseForTests) await drainClaimPauseForTests;
+}
+
+export async function waitForErasureClaimPauseForTests(): Promise<void> {
+  if (erasureClaimPauseForTests) await erasureClaimPauseForTests;
+}
+
+export function claimIsActive(
+  state: OutboxState,
+  nowMs = Date.now(),
+): boolean {
+  if (!state.claimedBy || !state.claimedAt) return false;
+  const claimed = Date.parse(state.claimedAt);
+  return Number.isFinite(claimed) && nowMs - claimed < outboxClaimMs;
+}
+
+export function claimCanFinishSend(
+  state: OutboxState,
+  timeoutMs: number,
+  nowMs = Date.now(),
+): boolean {
+  if (state.claimedBy !== "drain" || !state.claimedAt) return false;
+  const claimed = Date.parse(state.claimedAt);
+  if (!Number.isFinite(claimed)) return false;
+  return nowMs - claimed + timeoutMs <= outboxClaimMs;
+}
 
 export type OutboxEntry = {
   id: string;
@@ -463,6 +516,8 @@ function pendingState(): OutboxState {
     lastError: null,
     sentAt: null,
     nextAttemptAt: null,
+    claimedBy: null,
+    claimedAt: null,
   };
 }
 
@@ -486,6 +541,11 @@ function parseState(raw: string | null): OutboxState {
     sentAt: typeof parsed.sentAt === "string" ? parsed.sentAt : null,
     nextAttemptAt:
       typeof parsed.nextAttemptAt === "string" ? parsed.nextAttemptAt : null,
+    claimedBy:
+      parsed.claimedBy === "drain" || parsed.claimedBy === "erasure"
+        ? parsed.claimedBy
+        : null,
+    claimedAt: typeof parsed.claimedAt === "string" ? parsed.claimedAt : null,
   };
 }
 
@@ -685,13 +745,7 @@ async function initializeOutboxState(
   handle: string,
   ownerId: string,
 ): Promise<void> {
-  const pending: OutboxState = {
-    status: "pending",
-    attempts: 0,
-    lastError: null,
-    sentAt: null,
-    nextAttemptAt: null,
-  };
+  const pending: OutboxState = pendingState();
   try {
     const written = await writeState(admin, ownerId, handle, pending, null, true);
     if (written === "written") return;
@@ -783,6 +837,46 @@ export async function listOutboxEntries(
   return entries;
 }
 
+export async function claimOutboxEntry(
+  admin: AdminGraphqlClient,
+  handle: string,
+  holder: OutboxClaimHolder,
+): Promise<"claimed" | "held" | "gone"> {
+  const data = await adminJson<{
+    metaobjectByHandle: { id: string; handle: string } | null;
+  }>(admin, READ_ENTRY, {
+    handle: { type: OUTBOX_TYPE, handle },
+  });
+  if (!data.metaobjectByHandle) return "gone";
+  if (await readDeletingMark(admin, handle)) {
+    return holder === "erasure" ? "claimed" : "held";
+  }
+  const stored = await readState(admin, handle);
+  if (claimIsActive(stored.state) && stored.state.claimedBy !== holder) {
+    return "held";
+  }
+  if (holder === "drain" && stored.state.status !== "pending") return "held";
+  const ownerId = await shopId(admin);
+  const claimed: OutboxState = {
+    ...stored.state,
+    claimedBy: holder,
+    claimedAt: new Date().toISOString(),
+  };
+  const written = await writeState(
+    admin,
+    ownerId,
+    handle,
+    claimed,
+    stored.digest,
+  );
+  if (written === "written") return "claimed";
+  const again = await readState(admin, handle);
+  if (claimIsActive(again.state) && again.state.claimedBy !== holder) {
+    return "held";
+  }
+  return "held";
+}
+
 export async function updateOutboxState(
   admin: AdminGraphqlClient,
   entry: OutboxEntry,
@@ -790,6 +884,12 @@ export async function updateOutboxState(
 ): Promise<boolean> {
   const stored = await readState(admin, entry.handle);
   if (stored.state.status !== "pending" && entry.state.status === "pending") {
+    return false;
+  }
+  if (
+    claimIsActive(stored.state) &&
+    stored.state.claimedBy === "erasure"
+  ) {
     return false;
   }
   const ownerId = await shopId(admin);
