@@ -1,3 +1,4 @@
+import { Fragment } from "react";
 import type {
   ActionFunctionArgs,
   HeadersFunction,
@@ -504,20 +505,22 @@ export default function SettingsPage() {
         >
           <SettingWarning damaged={data.damage.markers} setting="Tile markers" />
           {Object.entries(data.markers).map(([name, value]) => (
-            <label key={name}>
-              {name}
-              {name === "heartFootprintWidth" || name === "heartFootprintHeight" ? (
+            <Fragment key={name}>
+              {name === "heartFootprintWidth" ? (
                 <SettingWarning
                   damaged={data.damage.footprint}
-                  setting={name}
+                  setting="Heart footprint"
                 />
               ) : null}
-              {name === "productIdSources" || name === "surfaceRules" ? (
-                <textarea name={name} defaultValue={value} rows={8} />
-              ) : (
-                <input name={name} defaultValue={value} />
-              )}
-            </label>
+              <label>
+                {name}
+                {name === "productIdSources" || name === "surfaceRules" ? (
+                  <textarea name={name} defaultValue={value} rows={8} />
+                ) : (
+                  <input name={name} defaultValue={value} />
+                )}
+              </label>
+            </Fragment>
           ))}
         </AnnotatedSection>
 

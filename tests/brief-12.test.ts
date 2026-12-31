@@ -346,7 +346,8 @@ describe("brief 12 admin presentation", () => {
     expect(klaviyo).toContain("resolveMarketSettings");
     expect(settings).toContain("heartFootprintWidth");
     expect(settings).toContain("data.damage.footprint");
-    expect(settings).toContain("setting={name}");
+    expect(settings).toContain('setting="Heart footprint"');
+    expect(settings).not.toContain("setting={name}");
     expect(settings).not.toContain("data.damage.markers || data.damage.footprint");
   });
 
