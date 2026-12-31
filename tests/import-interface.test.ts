@@ -5,6 +5,7 @@ import {
   resetImportRateLimitForTests,
 } from "../app/lib/import-auth.server";
 import {
+  processImportBatch,
   resetImportWorkersForTests,
   setImportInterruptAfterGroupsForTests,
   setImportInterruptAfterWriteForTests,
@@ -233,9 +234,15 @@ function mockImportAdmin(options?: {
       if (options?.throwThrottleOnce && !threwThrottle) {
         threwThrottle = true;
         const error = new Error("Throttled") as Error & {
-          body: { extensions: { cost: typeof callCost } };
+          body: {
+            errors: Array<{ message: string; extensions: { code: string } }>;
+            extensions: { cost: typeof callCost };
+          };
         };
-        error.body = { extensions: { cost: callCost } };
+        error.body = {
+          errors: [{ message: "Throttled", extensions: { code: "THROTTLED" } }],
+          extensions: { cost: callCost },
+        };
         throw error;
       }
 
@@ -2754,5 +2761,47 @@ describe("import fix round 1", () => {
       context: {},
     } as never);
     expect(read.status).toBe(401);
+  });
+
+  it("AC-12 logs the real Admin API error when import processing is refused", async () => {
+    const lines: string[] = [];
+    const original = console.error;
+    console.error = ((line: unknown) => {
+      lines.push(String(line));
+    }) as typeof console.error;
+    try {
+      const admin: AdminGraphqlClient = {
+        async graphql() {
+          return Response.json({
+            errors: [
+              {
+                message: "Access denied for customer field.",
+                extensions: { code: "ACCESS_DENIED" },
+              },
+            ],
+            extensions: {
+              cost: {
+                throttleStatus: {
+                  maximumAvailable: 4000,
+                  currentlyAvailable: 3900,
+                  restoreRate: 200,
+                },
+              },
+            },
+          });
+        },
+      };
+      await expect(processImportBatch(admin, "imp-denied")).rejects.toThrow(
+        "Access denied for customer field.",
+      );
+      expect(
+        lines.some((line) => line.includes("Access denied for customer field.")),
+      ).toBe(true);
+      expect(lines.some((line) => line.includes("Admin API stayed throttled"))).toBe(
+        false,
+      );
+    } finally {
+      console.error = original;
+    }
   });
 });

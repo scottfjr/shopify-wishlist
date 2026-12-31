@@ -441,4 +441,46 @@ describe("expiry run", () => {
     expect(waits.length).toBeGreaterThan(0);
     expect(Math.max(...waits)).toBeGreaterThanOrEqual(250);
   });
+
+  it("AC-13 surfaces ACCESS_DENIED from expiry instead of retrying as throttling", async () => {
+    let calls = 0;
+    const waits: number[] = [];
+    setThrottleSleepForTests(async (ms) => {
+      waits.push(ms);
+    });
+    const admin: AdminGraphqlClient = {
+      async graphql() {
+        calls += 1;
+        return Response.json({
+          errors: [
+            {
+              message: "Access denied for shop field.",
+              extensions: { code: "ACCESS_DENIED" },
+            },
+          ],
+          extensions: {
+            cost: {
+              throttleStatus: {
+                maximumAvailable: 4000,
+                currentlyAvailable: 3900,
+                restoreRate: 200,
+              },
+            },
+          },
+        });
+      },
+    };
+
+    await expect(
+      runExpiry({
+        shop: "shop.myshopify.com",
+        admin,
+        actor: "42",
+        nowMs: NOW,
+        download: async () => "",
+      }),
+    ).rejects.toThrow("Access denied for shop field.");
+    expect(calls).toBe(1);
+    expect(waits).toEqual([]);
+  });
 });

@@ -1,8 +1,10 @@
 import { adminJson, type AdminGraphqlClient } from "./admin";
 import {
   adminJsonWithCost,
+  isThrottledError,
+  throttleStatusFromError,
+  waitAfterThrottle,
   waitForReserve,
-  type ThrottleStatus,
 } from "./admin-cost.server";
 import { appendChangeLog } from "./change-log.server";
 import { logError, logInfo } from "./log.server";
@@ -190,13 +192,8 @@ async function callAdmin<T>(
       await waitForReserve(result.throttleStatus);
       return result.data;
     } catch (error) {
-      const throttle = (error as { throttleStatus?: ThrottleStatus | null })
-        .throttleStatus;
-      if (throttle) {
-        await waitForReserve({
-          ...throttle,
-          currentlyAvailable: 0,
-        });
+      if (isThrottledError(error)) {
+        await waitAfterThrottle(throttleStatusFromError(error));
         continue;
       }
       throw error;
