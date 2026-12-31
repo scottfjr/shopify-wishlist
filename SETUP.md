@@ -193,9 +193,10 @@ Do not paste a token into the repo or chat.
       unmatched-market cases until a server-side proxy diagnostics
       endpoint writes host metrics (OQ-1). The in-page series is a
       consent-gated trend, not a total.
-- [ ] Deploy `[network_access] allowed_sources = []` and confirm the
-      declaration survives a `shopify app config link` round-trip.
-      Live step with Scott.
+- [ ] Deploy `[network_access] allowed_sources = []` and
+      `allowed_navigation_hosts = []` and confirm the declaration
+      survives a `shopify app config link` round-trip. Live step with
+      Scott.
 - [ ] Place a development-store order after a saved-items move to bag
       and confirm the `_saved_items` line property is on the order.
       Live step with Scott.

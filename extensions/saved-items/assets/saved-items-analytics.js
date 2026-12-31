@@ -53,48 +53,63 @@
     });
   }
 
+  function item(name, input) {
+    publish(name, itemPayload(input || {}));
+  }
+
+  function findItem(items, productId) {
+    if (!items || !productId) return null;
+    for (var i = 0; i < items.length; i += 1) {
+      if (String(items[i].p) === String(productId)) return items[i];
+    }
+    return null;
+  }
+
+  function proxyOp(url) {
+    var current = state() || {};
+    var base = current.proxyPath || "/apps/saved-items";
+    var path = String(url || "");
+    try {
+      if (path.indexOf("://") >= 0) path = new URL(path, "https://shop.example").pathname;
+    } catch (error) {
+      path = String(url || "");
+    }
+    var cut = path.indexOf("?");
+    if (cut >= 0) path = path.slice(0, cut);
+    if (path.charAt(path.length - 1) === "/") path = path.slice(0, -1);
+    var at = path.lastIndexOf(base);
+    if (at < 0) return null;
+    if (at > 0 && path.charAt(at - 1) !== "/") return null;
+    var rest = path.slice(at + base.length);
+    if (rest.charAt(0) === "/") rest = rest.slice(1);
+    if (!rest || rest.indexOf("/") >= 0) return null;
+    return rest;
+  }
+
   function onProxy(url, body) {
     var current = state() || {};
-    var path = String(url || "");
+    var op = proxyOp(url);
     var payload = body || {};
-    if (path.indexOf("/save") >= 0) {
-      var name =
-        payload.surface === "bag"
-          ? "saved_items:move_from_bag"
-          : "saved_items:save";
-      publish(
-        name,
-        itemPayload({
-          productId: payload.productId,
-          variantId: payload.variantId,
-          marketKey: payload.marketKey || current.marketKey,
-          priceWhenSaved: payload.priceWhenSaved,
-          language: payload.locale || languageOf(current),
-          surface: payload.surface || "pdp",
-        }),
-      );
-    } else if (path.indexOf("/remove") >= 0) {
-      publish(
-        "saved_items:remove",
-        itemPayload({
-          productId: payload.productId,
-          variantId: payload.variantId,
-          marketKey: payload.marketKey || current.marketKey,
-          language: payload.locale || languageOf(current),
-          surface: payload.surface || "pdp",
-        }),
-      );
-    } else if (path.indexOf("/moved-to-bag") >= 0) {
-      publish(
-        "saved_items:move_to_bag",
-        itemPayload({
-          productId: payload.productId,
-          variantId: payload.variantId,
-          marketKey: payload.marketKey || current.marketKey,
-          language: payload.locale || languageOf(current),
-          surface: payload.surface || "saved-page",
-        }),
-      );
+    if (op === "save") {
+      if (payload.surface === "bag") return;
+      item("saved_items:save", {
+        productId: payload.productId,
+        variantId: payload.variantId,
+        marketKey: payload.marketKey || current.marketKey,
+        priceWhenSaved: payload.priceWhenSaved,
+        language: payload.locale || languageOf(current),
+        surface: payload.surface || "pdp",
+      });
+    } else if (op === "remove") {
+      var stored = findItem(current.items, payload.productId) || {};
+      item("saved_items:remove", {
+        productId: payload.productId,
+        variantId: stored.v,
+        marketKey: payload.marketKey || current.marketKey,
+        priceWhenSaved: stored.pr,
+        language: payload.locale || languageOf(current),
+        surface: stored.w || payload.surface || null,
+      });
     }
   }
 
@@ -121,39 +136,38 @@
     api.__analyticsWrapped = true;
     var add = api.addGuestItem;
     var remove = api.removeGuestItem;
+    var read = api.readGuestList;
     if (typeof add === "function") {
-      api.addGuestItem = function (marketKey, item) {
+      api.addGuestItem = function (marketKey, guestItem) {
         var result = add.apply(api, arguments);
-        if (!result || !result.refused) {
-          publish(
-            item && item.w === "bag"
-              ? "saved_items:move_from_bag"
-              : "saved_items:save",
-            itemPayload({
-              productId: item && item.p,
-              variantId: item && item.v,
-              marketKey: marketKey,
-              priceWhenSaved: item && item.pr,
-              language: languageOf(state()),
-              surface: (item && item.w) || "pdp",
-            }),
-          );
+        if (result && !result.refused && !(guestItem && guestItem.w === "bag")) {
+          item("saved_items:save", {
+            productId: guestItem && guestItem.p,
+            variantId: guestItem && guestItem.v,
+            marketKey: marketKey,
+            priceWhenSaved: guestItem && guestItem.pr,
+            language: languageOf(state()),
+            surface: (guestItem && guestItem.w) || "pdp",
+          });
         }
         return result;
       };
     }
     if (typeof remove === "function") {
-      api.removeGuestItem = function (marketKey, productId) {
+      api.removeGuestItem = function (marketKey, productId, storage) {
+        var stored =
+          typeof read === "function"
+            ? findItem(read.call(api, marketKey, storage), productId)
+            : null;
         var result = remove.apply(api, arguments);
-        publish(
-          "saved_items:remove",
-          itemPayload({
-            productId: productId,
-            marketKey: marketKey,
-            language: languageOf(state()),
-            surface: "pdp",
-          }),
-        );
+        item("saved_items:remove", {
+          productId: productId,
+          variantId: stored && stored.v,
+          marketKey: marketKey,
+          priceWhenSaved: stored && stored.pr,
+          language: languageOf(state()),
+          surface: (stored && stored.w) || null,
+        });
         return result;
       };
     }
@@ -173,7 +187,7 @@
     }
   }
 
-  root.SavedItemsAnalytics = { diagnostic: diagnostic, publish: publish };
+  root.SavedItemsAnalytics = { diagnostic: diagnostic, publish: publish, item: item };
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", start);
   } else {

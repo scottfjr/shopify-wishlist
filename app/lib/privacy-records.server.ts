@@ -323,10 +323,16 @@ export async function listDataRequests(
 export async function deidentifyDataRequests(
   admin: AdminGraphqlClient,
   customerId: string,
+  email?: string | null,
 ): Promise<void> {
   const requests = await listDataRequests(admin);
+  const wantedEmail = email?.trim().toLowerCase() || null;
   for (const request of requests) {
-    if (request.customerId !== customerId) continue;
+    const emailMatch =
+      Boolean(wantedEmail) &&
+      Boolean(request.email) &&
+      request.email!.trim().toLowerCase() === wantedEmail;
+    if (request.customerId !== customerId && !emailMatch) continue;
     const updated = await adminJson<{
       metaobjectUpdate: { userErrors: Array<{ message: string }> };
     }>(admin, UPDATE_ENTRY, {

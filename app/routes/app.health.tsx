@@ -55,9 +55,7 @@ export default function HealthPage() {
               Damaged settings:{" "}
               {summary.damagedSettings == null
                 ? "unknown"
-                : summary.damagedSettings
-                  ? "yes"
-                  : "no"}
+                : summary.damagedSettings}
             </s-paragraph>
             <s-paragraph>
               Failed expiry runs:{" "}

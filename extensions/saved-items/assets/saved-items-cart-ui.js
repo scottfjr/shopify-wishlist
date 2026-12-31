@@ -182,7 +182,7 @@
         delete pending[key];
         if (!cartUnknown) button.disabled = false;
       }
-      function afterSave(removed) {
+      function afterSave(removed, price) {
         saved = true;
         return freshMatch(
           block,
@@ -197,6 +197,16 @@
               if (result.stale || result.unknown) throw new Error("cart_unconfirmed");
               var holds = move.cartHoldsKey(result.cart, key);
               if (holds !== false) throw new Error("cart_unconfirmed");
+              if (root.SavedItemsAnalytics && root.SavedItemsAnalytics.item) {
+                root.SavedItemsAnalytics.item("saved_items:move_from_bag", {
+                  productId: productId,
+                  variantId: variantId,
+                  marketKey: state.marketKey,
+                  priceWhenSaved: price,
+                  language: state.locale,
+                  surface: "bag",
+                });
+              }
               if (removed) {
                 assoc.announce(assoc.interpolate(strings.removedOldest, removed.p));
               } else {
@@ -237,7 +247,7 @@
               throw new Error("save_unconfirmed");
             }
             saved = true;
-            return afterSave(guest.removed);
+            return afterSave(guest.removed, price);
           }
           return move
             .postProxy(state, {
@@ -252,7 +262,7 @@
                 throw new Error("save_unconfirmed");
               }
               saved = true;
-              return afterSave(result.removed);
+              return afterSave(result.removed, price);
             });
         })
         .catch(fail);

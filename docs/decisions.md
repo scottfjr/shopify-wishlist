@@ -1959,20 +1959,28 @@ product. The reference pixel is merchant custom-pixel code in
 `docs/analytics.md`. Mixpanel consumption of custom events is unknown
 from public documentation.
 
-`[network_access] allowed_sources = []`. `allowed_navigation_hosts`
-is optional and unused. Deploy and config-link round-trip remain
-live steps with Scott.
+`[network_access] allowed_sources = []` and
+`allowed_navigation_hosts = []`. Deploy and config-link round-trip
+remain live steps with Scott.
+
+The analytics snapshot header lives in `analytics_snapshot`; full
+product counts are sharded across `analytics_snapshot_1`… so each
+JSON metafield stays under the 128 KB limit. Admin and CSV stamp
+`producedAt`. A successful expiry run rebuilds the snapshot from a
+bulk read taken after the run's writes settle.
 
 ## D-104 — D-095 limitations reconfirmed
 
 Date: 31 Dec 2026
 Status: reconfirmed for Brief #11; OQ-1 handover stands
 
-Both D-095 cases still need a create timeout plus both handle
-reconciliation reads failing. The current enqueue path still treats
-a failed handle read as published, so a later-visible event can be
-delivered after a removal, and an unresolved summary create still
-leaves no durable marker. No behaviour change is made in this brief.
+The assumed-published path is reached when a create times out, or
+when a create returns `userErrors` or no metaobject, and the single
+handle reconciliation read then fails. A failed handle read is
+treated as published, so a later-visible event can be delivered
+after a removal, and an unresolved summary create still leaves no
+durable marker. "Timeout plus two failed reads" is too narrow for
+the current enqueue path. No behaviour change is made in this brief.
 A durable queue service would change this layer. The limitations
 remain recorded for the hosting decision (OQ-1).
 

@@ -72,9 +72,14 @@ step with Scott.
 ## Counts report
 
 A successful expiry run writes a counts-only snapshot of every saved
-product per market. The admin Analytics page shows the top 20 products
-per market. The CSV export carries every product. The snapshot contains
-no personal data.
+product per market, taken from the lists as they stand after the
+run's writes settle. The header metafield stores `producedAt` and
+market totals. Full product counts are sharded across further JSON
+metafields so no value exceeds Shopify's 128 KB JSON limit. The
+admin Analytics page shows the generation time and the top 20
+products per market. The CSV export carries every product and the
+same generation time, so a stale snapshot is never presented as
+current. The snapshot contains no personal data.
 
 ## Reference custom pixel
 
@@ -86,13 +91,47 @@ require analytics consent.
 // Settings > Customer events > Add custom pixel.
 // Require analytics consent. The pixel loads only after that consent.
 
+var ITEM_KEYS = [
+  "event_id",
+  "schema_version",
+  "product_id",
+  "variant_id",
+  "market_key",
+  "size_selected",
+  "price_amount",
+  "price_currency",
+  "language",
+  "surface",
+];
+var PAGE_KEYS = ["event_id", "schema_version", "market_key", "language"];
+var DIAGNOSTIC_KEYS = ["schema_version", "kind", "count"];
+var PERSONAL_KEYS = [
+  "email",
+  "phone",
+  "customer_id",
+  "customerId",
+  "first_name",
+  "last_name",
+  "firstName",
+  "lastName",
+];
+
+function unexpectedField(data, allowed) {
+  var keys = Object.keys(data);
+  for (var i = 0; i < keys.length; i += 1) {
+    if (PERSONAL_KEYS.indexOf(keys[i]) >= 0) return "personal_data";
+    if (allowed.indexOf(keys[i]) < 0) return "unexpected_field";
+  }
+  return null;
+}
+
 function validateItem(data) {
   if (!data || typeof data !== "object") return "payload missing";
+  var extra = unexpectedField(data, ITEM_KEYS);
+  if (extra) return extra;
   if (typeof data.event_id !== "string" || !data.event_id) return "event_id";
   if (data.schema_version !== 1) return "schema_version";
-  if (data.product_id != null && typeof data.product_id !== "string") {
-    return "product_id";
-  }
+  if (typeof data.product_id !== "string" || !data.product_id) return "product_id";
   if (data.variant_id != null && typeof data.variant_id !== "string") {
     return "variant_id";
   }
@@ -106,24 +145,39 @@ function validateItem(data) {
   if (data.price_currency != null && typeof data.price_currency !== "string") {
     return "price_currency";
   }
+  if (data.language != null && typeof data.language !== "string") {
+    return "language";
+  }
+  if (data.surface != null && typeof data.surface !== "string") {
+    return "surface";
+  }
   return null;
 }
 
 function validatePageView(data) {
   if (!data || typeof data !== "object") return "payload missing";
+  var extra = unexpectedField(data, PAGE_KEYS);
+  if (extra) return extra;
   if (typeof data.event_id !== "string" || !data.event_id) return "event_id";
   if (data.schema_version !== 1) return "schema_version";
+  if (data.market_key != null && typeof data.market_key !== "string") {
+    return "market_key";
+  }
+  if (data.language != null && typeof data.language !== "string") {
+    return "language";
+  }
   return null;
 }
 
 function validateDiagnostic(data) {
   if (!data || typeof data !== "object") return "payload missing";
+  var extra = unexpectedField(data, DIAGNOSTIC_KEYS);
+  if (extra) return extra;
   if (data.schema_version !== 1) return "schema_version";
   if (data.kind !== "ambiguous_size" && data.kind !== "unmatched_market") {
     return "kind";
   }
   if (data.count !== 1) return "count";
-  if (data.customer_id || data.email || data.customerId) return "personal_data";
   return null;
 }
 

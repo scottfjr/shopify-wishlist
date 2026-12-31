@@ -72,6 +72,7 @@ describe("app proxy configuration", () => {
     expect(toml).toMatch(/customers\/redact/);
     expect(toml).toMatch(/shop\/redact/);
     expect(toml).toMatch(/allowed_sources\s*=\s*\[\]/);
+    expect(toml).toMatch(/allowed_navigation_hosts\s*=\s*\[\]/);
   });
 
   it("keeps the import routes off the storefront proxy", () => {

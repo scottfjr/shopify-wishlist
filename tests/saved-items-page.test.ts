@@ -2027,27 +2027,29 @@ describe("fix round 8 saved page", () => {
         click: () => void;
       }
     ).click();
-    await vi.waitFor(() =>
-      expect(
-        listing.sessionStorage.getItem("saved_items_confirmed_101_640264ab53e5"),
-      ).toBeTruthy(),
-    );
+    let capturedTwentyTwo: { p: string; t?: string; pr?: { amount: string } } | undefined;
+    await vi.waitFor(() => {
+      const pending = JSON.parse(
+        listing.sessionStorage.getItem("saved_items_confirmed_101_640264ab53e5") || "{}",
+      ) as { additions?: Array<{ p: string; t?: string; pr?: { amount: string } }> };
+      capturedTwentyTwo = pending.additions?.find((item) => item.p === "22");
+      expect(capturedTwentyTwo?.t).toBeTruthy();
+    });
     (
       listing.document
         .querySelector("[data-saved-items-product='11'] [data-saved-items-toggle]") as unknown as {
         click: () => void;
       }
     ).click();
-    let captured: Array<{ p: string; t?: string; pr?: { amount: string } }> = [];
+    let capturedEleven: { p: string; t?: string; pr?: { amount: string } } | undefined;
     await vi.waitFor(() => {
       const pending = JSON.parse(
         listing.sessionStorage.getItem("saved_items_confirmed_101_640264ab53e5") || "{}",
       ) as { additions?: Array<{ p: string; t?: string; pr?: { amount: string } }> };
       expect(pending.additions?.map((item) => item.p)).toEqual(["22", "11"]);
-      captured = pending.additions ?? [];
+      capturedEleven = pending.additions?.find((item) => item.p === "11");
+      expect(capturedEleven?.t).toBeTruthy();
     });
-    const capturedTwentyTwo = captured.find((item) => item.p === "22");
-    const capturedEleven = captured.find((item) => item.p === "11");
     expect(capturedTwentyTwo?.t).toBeTruthy();
     expect(capturedEleven?.t).toBeTruthy();
 

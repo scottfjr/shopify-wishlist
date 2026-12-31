@@ -60,14 +60,44 @@ function shopFromPayload(payload: unknown): string | null {
     : null;
 }
 
+function topicMatches(actual: string, expected: string): boolean {
+  return (
+    actual.trim().toUpperCase().replace(/\//g, "_") ===
+    expected.trim().toUpperCase().replace(/\//g, "_")
+  );
+}
+
+function authenticatedCompliance(input: {
+  shop: string;
+  topic: string;
+  expectedTopic: string;
+  payload: unknown;
+}): boolean {
+  if (!input.shop.trim()) return false;
+  if (!topicMatches(input.topic, input.expectedTopic)) return false;
+  const payloadShop = shopFromPayload(input.payload);
+  if (!payloadShop) return false;
+  return payloadShop.toLowerCase() === input.shop.trim().toLowerCase();
+}
+
 export async function handleDataRequest(input: {
   shop: string;
+  topic: string;
   payload: unknown;
   admin: PrivacyAdmin;
 }): Promise<Response> {
-  const shop = shopFromPayload(input.payload);
+  if (
+    !authenticatedCompliance({
+      shop: input.shop,
+      topic: input.topic,
+      expectedTopic: "customers/data_request",
+      payload: input.payload,
+    })
+  ) {
+    return new Response("malformed", { status: 400 });
+  }
   const customer = customerFromPayload(input.payload);
-  if (!shop || !customer) {
+  if (!customer) {
     return new Response("malformed", { status: 400 });
   }
   if (!input.admin) {
@@ -105,6 +135,8 @@ export async function handleDataRequest(input: {
       });
       categories = ["unreadable"];
     }
+  } else {
+    categories = ["not determinable"];
   }
 
   await appendDataRequest(input.admin, {
@@ -121,12 +153,22 @@ export async function handleDataRequest(input: {
 
 export async function handleCustomerRedact(input: {
   shop: string;
+  topic: string;
   payload: unknown;
   admin: PrivacyAdmin;
 }): Promise<Response> {
-  const shop = shopFromPayload(input.payload);
+  if (
+    !authenticatedCompliance({
+      shop: input.shop,
+      topic: input.topic,
+      expectedTopic: "customers/redact",
+      payload: input.payload,
+    })
+  ) {
+    return new Response("malformed", { status: 400 });
+  }
   const customer = customerFromPayload(input.payload);
-  if (!shop || !customer) {
+  if (!customer) {
     return new Response("malformed", { status: 400 });
   }
   if (!input.admin) {
@@ -152,12 +194,19 @@ export async function handleCustomerRedact(input: {
 
 export async function handleShopRedact(input: {
   shop: string;
+  topic: string;
   payload: unknown;
   admin: PrivacyAdmin;
   deleteSessions: (shop: string) => Promise<void>;
 }): Promise<Response> {
-  const shop = shopFromPayload(input.payload);
-  if (!shop) {
+  if (
+    !authenticatedCompliance({
+      shop: input.shop,
+      topic: input.topic,
+      expectedTopic: "shop/redact",
+      payload: input.payload,
+    })
+  ) {
     return new Response("malformed", { status: 400 });
   }
   try {

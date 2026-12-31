@@ -95,6 +95,8 @@ describe("analytics snapshot", () => {
     expect(topProductsByMarket(snapshot, 20).uk).toHaveLength(20);
     const csv = snapshotCsv(snapshot);
     expect(csv.trim().split("\n")).toHaveLength(26);
+    expect(csv).toContain("produced_at,product,market,count");
+    expect(csv).toContain("2026-12-31T00:00:00.000Z");
     expect(csv).not.toMatch(/customer/i);
   });
 });
@@ -217,6 +219,7 @@ describe("privacy handlers", () => {
     const admin = { graphql: vi.fn() } as unknown as AdminGraphqlClient;
     const response = await handleDataRequest({
       shop: "shop.myshopify.com",
+      topic: "customers/data_request",
       payload: { shop_domain: "shop.myshopify.com" },
       admin,
     });
@@ -228,6 +231,7 @@ describe("privacy handlers", () => {
     const created: Array<Record<string, unknown>> = [];
     const response = await handleDataRequest({
       shop: "shop.myshopify.com",
+      topic: "CUSTOMERS_DATA_REQUEST",
       payload: {
         shop_domain: "shop.myshopify.com",
         customer: { id: 9, email: "a@example.com" },
@@ -246,6 +250,7 @@ describe("privacy handlers", () => {
     const created: Array<Record<string, unknown>> = [];
     const response = await handleCustomerRedact({
       shop: "shop.myshopify.com",
+      topic: "customers/redact",
       payload: {
         shop_domain: "shop.myshopify.com",
         id: 9,
@@ -260,6 +265,7 @@ describe("privacy handlers", () => {
   it("returns 200 when admin is unreachable", async () => {
     const response = await handleCustomerRedact({
       shop: "shop.myshopify.com",
+      topic: "customers/redact",
       payload: {
         shop_domain: "shop.myshopify.com",
         customer: { id: 9 },
@@ -273,6 +279,7 @@ describe("privacy handlers", () => {
     const deleted: string[] = [];
     const response = await handleShopRedact({
       shop: "shop.myshopify.com",
+      topic: "shop/redact",
       payload: { shop_domain: "shop.myshopify.com" },
       admin: null,
       deleteSessions: async (shop) => {
@@ -431,6 +438,8 @@ function healthAdmin(options: {
   dead?: boolean;
   skippedOnly?: boolean;
   erasureAgeDays?: number;
+  failedImport?: boolean;
+  unreadableImport?: boolean;
 }): AdminGraphqlClient {
   const enqueuedAt = options.skippedOnly
     ? new Date().toISOString()
@@ -547,12 +556,17 @@ function healthAdmin(options: {
           },
         });
       }
-      if (query.includes("ImportBatches")) {
+      if (query.includes("ImportBatchStateIndex")) {
+        if (options.unreadableImport) throw new Error("import index unreadable");
         return json({
-          shop: { id: "gid://shopify/Shop/1" },
-          metaobjects: {
-            pageInfo: { hasNextPage: false, endCursor: null },
-            nodes: [],
+          shop: {
+            id: "gid://shopify/Shop/1",
+            metafields: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: options.failedImport
+                ? [{ key: "imp-1_s", value: "failed" }]
+                : [],
+            },
           },
         });
       }
@@ -582,6 +596,24 @@ describe("health summary", () => {
       healthAdmin({ erasureAgeDays: 8 }),
     );
     expect(summary.faults).toContain("stale_erasure_job");
+  });
+
+  it("counts a genuinely failed import batch from version status", async () => {
+    const summary = await computeHealthSummary(
+      healthAdmin({ failedImport: true }),
+    );
+    expect(summary.failedImportBatches).toBe(1);
+    expect(summary.faults).toContain("failed_import");
+    expect(summary.healthy).toBe(false);
+  });
+
+  it("treats an unreadable health source as unknown and not healthy", async () => {
+    const summary = await computeHealthSummary(
+      healthAdmin({ unreadableImport: true }),
+    );
+    expect(summary.failedImportBatches).toBeNull();
+    expect(summary.faults).toContain("unknown_import");
+    expect(summary.healthy).toBe(false);
   });
 });
 
@@ -646,3 +678,506 @@ describe("webhook HMAC helper shape", () => {
     expect(digest.length).toBeGreaterThan(10);
   });
 });
+
+describe("compliance shop and topic binding", () => {
+  it("rejects a mismatched payload shop without writing", async () => {
+    const admin = { graphql: vi.fn() } as unknown as AdminGraphqlClient;
+    const response = await handleDataRequest({
+      shop: "shop.myshopify.com",
+      topic: "customers/data_request",
+      payload: {
+        shop_domain: "other.myshopify.com",
+        customer: { id: 9, email: "a@example.com" },
+      },
+      admin,
+    });
+    expect(response.status).toBe(400);
+    expect(admin.graphql).not.toHaveBeenCalled();
+  });
+
+  it("rejects a mismatched authenticated topic without writing", async () => {
+    const admin = { graphql: vi.fn() } as unknown as AdminGraphqlClient;
+    const deleted: string[] = [];
+    const response = await handleShopRedact({
+      shop: "shop.myshopify.com",
+      topic: "customers/redact",
+      payload: { shop_domain: "shop.myshopify.com" },
+      admin,
+      deleteSessions: async (shop) => {
+        deleted.push(shop);
+      },
+    });
+    expect(response.status).toBe(400);
+    expect(admin.graphql).not.toHaveBeenCalled();
+    expect(deleted).toEqual([]);
+  });
+});
+
+describe("unresolved data requests", () => {
+  it("records categories as not determinable when the customer cannot be matched", async () => {
+    const created: Array<Record<string, unknown>> = [];
+    const admin = privacyAdmin({ created });
+    const original = admin.graphql.bind(admin);
+    admin.graphql = (async (query, options) => {
+      if (query.includes("CustomersByExactEmail")) {
+        return json({ customers: { nodes: [] } });
+      }
+      return original(query, options);
+    }) as typeof admin.graphql;
+    const response = await handleDataRequest({
+      shop: "shop.myshopify.com",
+      topic: "customers/data_request",
+      payload: {
+        shop_domain: "shop.myshopify.com",
+        customer: { email: "nobody@example.com" },
+      },
+      admin,
+    });
+    expect(response.status).toBe(200);
+    const fields = created[0]?.fields as Array<{ key: string; value: string }>;
+    expect(fields.find((field) => field.key === "match")?.value).toBe(
+      "not_determinable",
+    );
+    expect(fields.find((field) => field.key === "categories")?.value).toContain(
+      "not determinable",
+    );
+  });
+});
+
+describe("pixel schema", () => {
+  it("rejects a payload that carries an email address", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { runInNewContext } = await import("node:vm");
+    const handlers: Record<string, (event: { customData: unknown }) => void> =
+      {};
+    const logs: unknown[][] = [];
+    runInNewContext(readFileSync(join(root, "docs/saved-items-pixel.js"), "utf8"), {
+      analytics: {
+        subscribe(name: string, handler: (event: { customData: unknown }) => void) {
+          handlers[name] = handler;
+        },
+      },
+      console: {
+        log: (...args: unknown[]) => {
+          logs.push(args);
+        },
+      },
+    });
+    handlers["saved_items:save"]?.({
+      customData: {
+        event_id: "e1",
+        schema_version: 1,
+        product_id: "11",
+        variant_id: null,
+        market_key: "uk",
+        size_selected: false,
+        price_amount: null,
+        price_currency: null,
+        language: "en",
+        surface: "pdp",
+        email: "a@example.com",
+      },
+    });
+    expect(logs.some((entry) => entry[0] === "saved_items_pixel_invalid")).toBe(
+      true,
+    );
+  });
+});
+
+describe("snapshot sharding", () => {
+  it("stores more than 2,100 products without exceeding the JSON metafield limit", async () => {
+    const { writeAnalyticsSnapshot, readAnalyticsSnapshot, ANALYTICS_SNAPSHOT_JSON_LIMIT } =
+      await import("../app/lib/analytics-snapshot.server");
+    const lists = [
+      {
+        marketKey: "uk",
+        items: Array.from({ length: 2100 }, (_, index) => item(String(index + 1))),
+      },
+    ];
+    const snapshot = snapshotFromLists(lists, "2026-12-31T00:00:00.000Z");
+    const stored = new Map<string, string>();
+    const admin: AdminGraphqlClient = {
+      async graphql(query, options) {
+        if (query.includes("AnalyticsSnapshotShard")) {
+          const key = String(options?.variables?.key);
+          return json({ shop: { metafield: { value: stored.get(key) ?? null } } });
+        }
+        if (query.includes("AnalyticsSnapshot") && !query.includes("Set")) {
+          return json({
+            shop: {
+              id: "gid://shopify/Shop/1",
+              metafield: stored.has("analytics_snapshot")
+                ? { value: stored.get("analytics_snapshot"), compareDigest: "s" }
+                : null,
+            },
+          });
+        }
+        if (query.includes("SetAnalyticsSnapshot")) {
+          const fields = (options?.variables?.metafields ?? []) as Array<{
+            key: string;
+            value: string;
+          }>;
+          for (const field of fields) {
+            expect(Buffer.byteLength(field.value, "utf8")).toBeLessThanOrEqual(
+              ANALYTICS_SNAPSHOT_JSON_LIMIT,
+            );
+            stored.set(field.key, field.value);
+          }
+          return json({ metafieldsSet: { userErrors: [] } });
+        }
+        throw new Error(`Unexpected query: ${query}`);
+      },
+    };
+    await writeAnalyticsSnapshot(admin, snapshot);
+    expect([...stored.keys()].some((key) => key.startsWith("analytics_snapshot_"))).toBe(
+      true,
+    );
+    const read = await readAnalyticsSnapshot(admin);
+    expect(read && read !== "unreadable" && read.counts).toHaveLength(2100);
+    expect(read && read !== "unreadable" && read.producedAt).toBe(
+      "2026-12-31T00:00:00.000Z",
+    );
+  });
+});
+
+describe("populated erasure", () => {
+  it("erases one customer, leaves the other, stays silent, and is idempotent", async () => {
+    const outbox = [
+      {
+        id: "live",
+        handle: "live",
+        customerId: "9",
+        status: "pending",
+      },
+      {
+        id: "dead",
+        handle: "dead",
+        customerId: "9",
+        status: "dead",
+      },
+      {
+        id: "other",
+        handle: "other",
+        customerId: "8",
+        status: "pending",
+      },
+    ];
+    const metafields: Record<string, Array<{ namespace: string; key: string }>> = {
+      "9": [
+        { namespace: "$app", key: "list_uk" },
+        { namespace: "$app", key: "back_in_stock" },
+      ],
+      "8": [{ namespace: "$app", key: "list_uk" }],
+    };
+    let progress = {
+      completedGroups: ["9:uk", "8:uk"],
+      writingGroup: "9:uk",
+      generation: 1,
+    };
+    let operations = [
+      { customerId: "9", marketKey: "uk" },
+      { customerId: "8", marketKey: "uk" },
+    ];
+    let results = [
+      { customerId: "9", marketKey: "uk" },
+      { customerId: "8", marketKey: "uk" },
+    ];
+    const requests = [
+      {
+        id: "req9",
+        handle: "req9",
+        fields: {
+          shop: "shop.myshopify.com",
+          received_at: "2026-12-01T00:00:00.000Z",
+          due_at: "2026-12-31T00:00:00.000Z",
+          customer_id: "",
+          email: "nine@example.com",
+          phone: "",
+          match: "not_determinable",
+          categories: '["not determinable"]',
+        },
+      },
+      {
+        id: "req8",
+        handle: "req8",
+        fields: {
+          shop: "shop.myshopify.com",
+          received_at: "2026-12-01T00:00:00.000Z",
+          due_at: "2026-12-31T00:00:00.000Z",
+          customer_id: "8",
+          email: "eight@example.com",
+          phone: "",
+          match: "customer_id",
+          categories: '["saved lists"]',
+        },
+      },
+    ];
+    const deletedOutbox: string[] = [];
+    const created: string[] = [];
+    const shopDeletes: string[] = [];
+
+    const admin: AdminGraphqlClient = {
+      async graphql(query, options) {
+        if (query.includes("DeleteCustomerAppMetafields")) {
+          const fields = (options?.variables?.metafields ?? []) as Array<{
+            ownerId: string;
+            key: string;
+          }>;
+          const customerId = fields[0]?.ownerId.endsWith("/8") ? "8" : "9";
+          metafields[customerId] = (metafields[customerId] ?? []).filter(
+            (field) => !fields.some((entry) => entry.key === field.key),
+          );
+          return json({
+            metafieldsDelete: { deletedMetafields: [], userErrors: [] },
+          });
+        }
+        if (query.includes("CustomerAppMetafields")) {
+          const id = String(options?.variables?.id ?? "");
+          const customerId = id.endsWith("/8") ? "8" : "9";
+          return json({
+            customer: {
+              id,
+              metafields: {
+                pageInfo: { hasNextPage: false, endCursor: null },
+                nodes: metafields[customerId] ?? [],
+              },
+            },
+          });
+        }
+        if (query.includes("KlaviyoOutboxDefinition")) {
+          return json({ metaobjectDefinitionByType: { id: "def" } });
+        }
+        if (query.includes("ListKlaviyoOutbox")) {
+          return json({
+            metaobjects: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: outbox.map((entry) => ({
+                id: entry.id,
+                handle: entry.handle,
+                fields: [{ key: "customer_id", value: entry.customerId }],
+              })),
+            },
+          });
+        }
+        if (query.includes("DeleteKlaviyoOutboxEntry")) {
+          const id = String(options?.variables?.id);
+          deletedOutbox.push(id);
+          const index = outbox.findIndex((entry) => entry.id === id);
+          if (index >= 0) outbox.splice(index, 1);
+          return json({
+            metaobjectDelete: { deletedId: id, userErrors: [] },
+          });
+        }
+        if (query.includes("KlaviyoOutboxShop") || query.includes("ErasureShopId")) {
+          return json({ shop: { id: "gid://shopify/Shop/1" } });
+        }
+        if (query.includes("DeleteKlaviyoOutboxState")) {
+          return json({ metafieldsDelete: { userErrors: [] } });
+        }
+        if (query.includes("DeleteShopMetafield")) {
+          const fields = (options?.variables?.metafields ?? []) as Array<{
+            key: string;
+          }>;
+          shopDeletes.push(...fields.map((field) => field.key));
+          return json({ metafieldsDelete: { userErrors: [] } });
+        }
+        if (query.includes("ImportBatchDefinition")) {
+          return json({
+            metaobjectDefinitionByType: {
+              id: "def",
+              fieldDefinitions: IMPORT_FIELDS,
+            },
+          });
+        }
+        if (query.includes("ImportBatches")) {
+          return json({
+            shop: { id: "gid://shopify/Shop/1" },
+            metaobjects: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [
+                {
+                  id: "gid://shopify/Metaobject/imp",
+                  handle: "imp-1",
+                  fields: [
+                    { key: "created_at", value: "2026-12-01T00:00:00.000Z" },
+                    { key: "caller", value: "test" },
+                    { key: "shop", value: "shop.myshopify.com" },
+                    { key: "validate_only", value: "false" },
+                    { key: "item_count", value: "2" },
+                    { key: "operations", value: JSON.stringify(operations) },
+                  ],
+                },
+              ],
+            },
+          });
+        }
+        if (query.includes("ImportBatchByHandle")) {
+          return json({
+            shop: {
+              id: "gid://shopify/Shop/1",
+              deleting: null,
+              creating: null,
+              status: { value: "complete", compareDigest: "s" },
+              progress: {
+                value: JSON.stringify(progress),
+                compareDigest: "p",
+              },
+              result1: { value: JSON.stringify(results), compareDigest: "r" },
+              result2: null,
+              result3: null,
+              result4: null,
+              result5: null,
+              result6: null,
+              result7: null,
+              result8: null,
+            },
+            metaobjectByHandle: {
+              id: "gid://shopify/Metaobject/imp",
+              handle: "imp-1",
+              fields: [
+                { key: "created_at", value: "2026-12-01T00:00:00.000Z" },
+                { key: "caller", value: "test" },
+                { key: "shop", value: "shop.myshopify.com" },
+                { key: "validate_only", value: "false" },
+                { key: "item_count", value: "2" },
+                { key: "operations", value: JSON.stringify(operations) },
+              ],
+            },
+          });
+        }
+        if (query.includes("RewriteImportOperations")) {
+          const fields = (
+            options?.variables?.metaobject as {
+              fields: Array<{ key: string; value: string }>;
+            }
+          ).fields;
+          const raw = fields.find((field) => field.key === "operations")?.value;
+          operations = JSON.parse(raw ?? "[]") as typeof operations;
+          return json({ metaobjectUpdate: { userErrors: [] } });
+        }
+        if (query.includes("SetImportBatchVersion")) {
+          const fields = (options?.variables?.metafields ?? []) as Array<{
+            key: string;
+            value: string;
+          }>;
+          const progressField = fields.find((field) => field.key.endsWith("_p"));
+          const resultsField = fields.find((field) => field.key.endsWith("_r"));
+          if (progressField) progress = JSON.parse(progressField.value) as typeof progress;
+          if (resultsField) results = JSON.parse(resultsField.value) as typeof results;
+          return json({
+            metafieldsSet: {
+              metafields: fields.map((field) => ({
+                key: field.key,
+                compareDigest: "n",
+              })),
+              userErrors: [],
+            },
+          });
+        }
+        if (query.includes("PrivacyDefinition")) {
+          return json({ metaobjectDefinitionByType: { id: "def" } });
+        }
+        if (query.includes("ListPrivacyEntries")) {
+          return json({
+            metaobjects: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: requests.map((request) => ({
+                id: request.id,
+                handle: request.handle,
+                fields: Object.entries(request.fields).map(([key, value]) => ({
+                  key,
+                  value,
+                })),
+              })),
+            },
+          });
+        }
+        if (query.includes("UpdatePrivacyEntry")) {
+          const id = String(options?.variables?.id);
+          const fields = (
+            options?.variables?.metaobject as {
+              fields: Array<{ key: string; value: string }>;
+            }
+          ).fields;
+          const request = requests.find((entry) => entry.id === id);
+          if (request) {
+            for (const field of fields) {
+              request.fields[field.key as keyof typeof request.fields] = field.value;
+            }
+          }
+          return json({ metaobjectUpdate: { userErrors: [] } });
+        }
+        if (query.includes("CreateKlaviyoOutbox") || query.includes("CreatePrivacyEntry")) {
+          created.push(query);
+          return json({
+            metaobjectCreate: {
+              metaobject: { id: "x", handle: "x" },
+              userErrors: [],
+            },
+          });
+        }
+        throw new Error(`Unexpected query: ${query}`);
+      },
+    };
+
+    await eraseCustomer(admin, "9", "nine@example.com");
+    expect(metafields["9"]).toEqual([]);
+    expect(metafields["8"]).toEqual([{ namespace: "$app", key: "list_uk" }]);
+    expect(outbox.map((entry) => entry.id)).toEqual(["other"]);
+    expect(deletedOutbox.sort()).toEqual(["dead", "live"]);
+    expect(operations.map((entry) => entry.customerId)).toEqual(["redacted", "8"]);
+    expect(results.map((entry) => entry.customerId)).toEqual(["redacted", "8"]);
+    expect(progress.completedGroups).toEqual(["redacted:uk", "8:uk"]);
+    expect(progress.writingGroup).toBe("redacted:uk");
+    expect(requests[0]?.fields.email).toBe("redacted");
+    expect(requests[1]?.fields.email).toBe("eight@example.com");
+    expect(created).toEqual([]);
+    expect(shopDeletes).toContain("klaviyo_qseq_9");
+
+    await eraseCustomer(admin, "9", "nine@example.com");
+    expect(outbox.map((entry) => entry.id)).toEqual(["other"]);
+    expect(requests[1]?.fields.customer_id).toBe("8");
+    expect(created).toEqual([]);
+  });
+
+  it("fails the outbox step when queue-sequence deletion is rejected", async () => {
+    const admin: AdminGraphqlClient = {
+      async graphql(query) {
+        if (query.includes("CustomerAppMetafields")) {
+          return json({
+            customer: {
+              id: "gid://shopify/Customer/9",
+              metafields: {
+                pageInfo: { hasNextPage: false, endCursor: null },
+                nodes: [],
+              },
+            },
+          });
+        }
+        if (query.includes("KlaviyoOutboxDefinition")) {
+          return json({ metaobjectDefinitionByType: { id: "def" } });
+        }
+        if (query.includes("ListKlaviyoOutbox")) {
+          return json({
+            metaobjects: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [],
+            },
+          });
+        }
+        if (query.includes("ErasureShopId")) {
+          return json({ shop: { id: "gid://shopify/Shop/1" } });
+        }
+        if (query.includes("DeleteShopMetafield")) {
+          return json({
+            metafieldsDelete: { userErrors: [{ message: "denied" }] },
+          });
+        }
+        throw new Error(`Unexpected query: ${query}`);
+      },
+    };
+    await expect(eraseCustomer(admin, "9")).rejects.toThrow("denied");
+  });
+});
+
+

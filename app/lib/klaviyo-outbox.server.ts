@@ -781,6 +781,80 @@ export async function updateOutboxState(
   return written === "written";
 }
 
+export type OutboxIdentity = {
+  id: string;
+  handle: string;
+  customerId: string | null;
+};
+
+export async function listOutboxIdentities(
+  admin: AdminGraphqlClient,
+): Promise<OutboxIdentity[]> {
+  await ensureOutboxDefinition(admin);
+  const entries: OutboxIdentity[] = [];
+  let cursor: string | null = null;
+  for (;;) {
+    const data: {
+      metaobjects: {
+        pageInfo: { hasNextPage: boolean; endCursor: string | null };
+        nodes: Array<{
+          id: string;
+          handle: string;
+          fields: Array<{ key: string; value: string | null }>;
+        }>;
+      };
+    } = await adminJson(admin, LIST_ENTRIES, { type: OUTBOX_TYPE, cursor });
+    for (const node of data.metaobjects.nodes) {
+      const fields = fieldMap(node.fields);
+      entries.push({
+        id: node.id,
+        handle: node.handle,
+        customerId: fields.customer_id
+          ? canonicalCustomerId(fields.customer_id)
+          : null,
+      });
+    }
+    if (!data.metaobjects.pageInfo.hasNextPage) break;
+    cursor = data.metaobjects.pageInfo.endCursor;
+  }
+  return entries;
+}
+
+export async function deleteOutboxEntryConfirmed(
+  admin: AdminGraphqlClient,
+  entry: Pick<OutboxIdentity, "id" | "handle">,
+): Promise<void> {
+  const deleted = await adminJson<{
+    metaobjectDelete: {
+      deletedId: string | null;
+      userErrors: Array<{ message: string }>;
+    };
+  }>(admin, DELETE_ENTRY, { id: entry.id });
+  if (deleted.metaobjectDelete.userErrors.length || !deleted.metaobjectDelete.deletedId) {
+    throw new Error(
+      deleted.metaobjectDelete.userErrors.map((error) => error.message).join("; ") ||
+        "outbox delete was not confirmed",
+    );
+  }
+  const ownerId = await shopId(admin);
+  const cleared = await adminJson<{
+    metafieldsDelete: { userErrors: Array<{ message: string }> };
+  }>(admin, DELETE_STATE, {
+    metafields: [
+      {
+        ownerId,
+        namespace: OUTBOX_STATE_NAMESPACE,
+        key: stateKey(entry.handle),
+      },
+    ],
+  });
+  if (cleared.metafieldsDelete.userErrors.length) {
+    throw new Error(
+      cleared.metafieldsDelete.userErrors.map((error) => error.message).join("; "),
+    );
+  }
+}
+
 export async function deleteSentOutboxEntry(
   admin: AdminGraphqlClient,
   entry: OutboxEntry,

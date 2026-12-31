@@ -675,19 +675,15 @@ export async function runExpiry(input: {
     );
     logInfo("expiry_run_completed", { ...report });
     try {
-      const remaining = bulk.lists.map((list) => {
-        const plan = planned.find(
-          (entry) =>
-            entry.customerGid === list.customerGid && entry.key === list.key,
-        );
-        return {
-          marketKey: list.marketKey,
-          items: plan ? plan.next : list.items,
-        };
-      });
+      const settled = await readBulkLists(input.admin, input.download);
       await writeAnalyticsSnapshot(
         input.admin,
-        snapshotFromLists(remaining),
+        snapshotFromLists(
+          settled.lists.map((list) => ({
+            marketKey: list.marketKey,
+            items: list.items,
+          })),
+        ),
       );
     } catch (error) {
       logError("analytics_snapshot_failed", {

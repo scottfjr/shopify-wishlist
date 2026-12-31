@@ -70,7 +70,13 @@ export default function PrivacyPage() {
             </s-paragraph>
             <s-paragraph>
               Categories:{" "}
-              {entry.categories.length ? entry.categories.join(", ") : "none held"}
+              {entry.match === "not_determinable" ||
+              entry.match === "lookup_failed" ||
+              entry.categories.includes("not determinable")
+                ? "not determinable"
+                : entry.categories.length
+                  ? entry.categories.join(", ")
+                  : "none held"}
             </s-paragraph>
           </s-box>
         ))}

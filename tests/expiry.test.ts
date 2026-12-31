@@ -230,7 +230,13 @@ function mockExpiryAdmin(options: {
     writes,
     logs,
     live,
-    download: async () => jsonl(options.lists),
+    download: async () =>
+      jsonl(
+        options.lists.map((list) => {
+          const current = live.get(`${list.customer}:${list.key}`);
+          return { ...list, items: current?.items ?? list.items };
+        }),
+      ),
   };
 }
 

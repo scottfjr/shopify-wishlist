@@ -3,9 +3,11 @@ import {
   adminJsonWithCost,
   waitForReserve,
   type AdminCostPayload,
+  type ThrottleStatus,
 } from "./admin-cost.server";
 import {
-  deleteSentOutboxEntry,
+  deleteOutboxEntryConfirmed,
+  listOutboxIdentities,
   listOutboxEntries,
 } from "./klaviyo-outbox.server";
 import { logError, logInfo } from "./log.server";
@@ -84,6 +86,44 @@ export function erasureDrainInProgress(shop: string): boolean {
 
 export function resetErasureLocksForTests(): void {
   drainLocks.clear();
+}
+
+function reservedAdmin(admin: AdminGraphqlClient): AdminGraphqlClient {
+  return {
+    async graphql(query, options) {
+      const response = await admin.graphql(query, options);
+      try {
+        const payload = (await response.clone().json()) as {
+          extensions?: {
+            cost?: {
+              throttleStatus?: {
+                maximumAvailable?: number;
+                currentlyAvailable?: number;
+                restoreRate?: number;
+              };
+            };
+          };
+        };
+        const throttle = payload.extensions?.cost?.throttleStatus;
+        if (
+          throttle &&
+          typeof throttle.maximumAvailable === "number" &&
+          typeof throttle.currentlyAvailable === "number" &&
+          typeof throttle.restoreRate === "number"
+        ) {
+          const status: ThrottleStatus = {
+            maximumAvailable: throttle.maximumAvailable,
+            currentlyAvailable: throttle.currentlyAvailable,
+            restoreRate: throttle.restoreRate,
+          };
+          await waitForReserve(status);
+        }
+      } catch {
+        // A non-JSON body is left for the original caller to handle.
+      }
+      return response;
+    },
+  };
 }
 
 async function listCustomerAppMetafields(
@@ -183,17 +223,19 @@ async function deleteCustomerOutbox(
   admin: AdminGraphqlClient,
   customerId: string,
 ): Promise<void> {
-  const entries = await listOutboxEntries(admin);
+  const entries = await listOutboxIdentities(admin);
   for (const entry of entries) {
     if (entry.customerId !== customerId) continue;
-    await deleteSentOutboxEntry(admin, entry);
+    await deleteOutboxEntryConfirmed(admin, entry);
   }
-  const remaining = await listOutboxEntries(admin);
+  const remaining = await listOutboxIdentities(admin);
   if (remaining.some((entry) => entry.customerId === customerId)) {
     throw new Error("outbox delete was not confirmed");
   }
   const shop = await adminJson<{ shop: { id: string } }>(admin, SHOP_ID);
-  await adminJson(admin, DELETE_SHOP_METAFIELD, {
+  const deleted = await adminJson<{
+    metafieldsDelete: { userErrors: Array<{ message: string }> };
+  }>(admin, DELETE_SHOP_METAFIELD, {
     metafields: [
       {
         ownerId: shop.shop.id,
@@ -202,10 +244,33 @@ async function deleteCustomerOutbox(
       },
     ],
   });
+  if (deleted.metafieldsDelete.userErrors.length) {
+    throw new Error(
+      deleted.metafieldsDelete.userErrors.map((error) => error.message).join("; "),
+    );
+  }
 }
 
 function redactId(value: string | null, customerId: string): string | null {
   return value === customerId ? REDACTED_MARKER : value;
+}
+
+function redactGroupKey(key: string, customerId: string): string {
+  const prefix = `${customerId}:`;
+  return key.startsWith(prefix)
+    ? `${REDACTED_MARKER}:${key.slice(prefix.length)}`
+    : key;
+}
+
+function progressNamesCustomer(
+  batch: ImportBatchRecord,
+  customerId: string,
+): boolean {
+  const prefix = `${customerId}:`;
+  return (
+    batch.progress.completedGroups.some((key) => key.startsWith(prefix)) ||
+    Boolean(batch.progress.writingGroup?.startsWith(prefix))
+  );
 }
 
 async function redactImportBatches(
@@ -221,7 +286,8 @@ async function redactImportBatches(
     const resultsChanged = batch.results.some(
       (result) => result.customerId === customerId,
     );
-    if (!operationsChanged && !resultsChanged) continue;
+    const progressChanged = progressNamesCustomer(batch, customerId);
+    if (!operationsChanged && !resultsChanged && !progressChanged) continue;
     if (operationsChanged) {
       await rewriteImportOperations(
         admin,
@@ -235,13 +301,22 @@ async function redactImportBatches(
         })),
       );
     }
-    if (resultsChanged) {
+    if (resultsChanged || progressChanged) {
       const next: ImportBatchRecord = {
         ...batch,
         results: batch.results.map((result) => ({
           ...result,
           customerId: redactId(result.customerId, customerId),
         })),
+        progress: {
+          ...batch.progress,
+          completedGroups: batch.progress.completedGroups.map((key) =>
+            redactGroupKey(key, customerId),
+          ),
+          writingGroup: batch.progress.writingGroup
+            ? redactGroupKey(batch.progress.writingGroup, customerId)
+            : null,
+        },
       };
       const written = await writeImportBatchProgress(admin, next);
       if (written === "stale") {
@@ -254,11 +329,13 @@ async function redactImportBatches(
 export async function eraseCustomer(
   admin: AdminGraphqlClient,
   customerId: string,
+  email?: string | null,
 ): Promise<void> {
-  await deleteCustomerMetafields(admin, customerId);
-  await deleteCustomerOutbox(admin, customerId);
-  await redactImportBatches(admin, customerId);
-  await deidentifyDataRequests(admin, customerId);
+  const reserved = reservedAdmin(admin);
+  await deleteCustomerMetafields(reserved, customerId);
+  await deleteCustomerOutbox(reserved, customerId);
+  await redactImportBatches(reserved, customerId);
+  await deidentifyDataRequests(reserved, customerId, email);
 }
 
 async function resolveJobCustomer(
@@ -287,22 +364,23 @@ export async function processErasureJobs(
 ): Promise<{ processed: number }> {
   if (drainLocks.has(shop)) return { processed: 0 };
   drainLocks.add(shop);
+  const reserved = reservedAdmin(admin);
   let processed = 0;
   try {
-    const jobs = await listErasureJobs(admin);
+    const jobs = await listErasureJobs(reserved);
     for (const job of jobs) {
       if (job.status !== "pending") continue;
-      const resolved = await resolveJobCustomer(admin, job);
+      const resolved = await resolveJobCustomer(reserved, job);
       try {
         if (resolved.status === "lookup_failed") {
-          await updateErasureJob(admin, job, "pending", "lookup_failed");
+          await updateErasureJob(reserved, job, "pending", "lookup_failed");
           continue;
         }
         if (resolved.status === "ready") {
-          await eraseCustomer(admin, resolved.customerId);
+          await eraseCustomer(reserved, resolved.customerId, job.email);
         }
         await updateErasureJob(
-          admin,
+          reserved,
           job,
           "complete",
           resolved.status === "not_determinable" ? "not_determinable" : null,
@@ -311,7 +389,7 @@ export async function processErasureJobs(
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         logError("erasure_job_failed", { error: message });
-        await updateErasureJob(admin, job, "pending", message);
+        await updateErasureJob(reserved, job, "pending", message);
       }
     }
     return { processed };
@@ -343,11 +421,11 @@ export function cancelScheduledErasureDrainForTests(): void {
 }
 
 async function eraseShopOutbox(admin: AdminGraphqlClient): Promise<void> {
-  const entries = await listOutboxEntries(admin);
+  const entries = await listOutboxIdentities(admin);
   for (const entry of entries) {
-    await deleteSentOutboxEntry(admin, entry);
+    await deleteOutboxEntryConfirmed(admin, entry);
   }
-  const remaining = await listOutboxEntries(admin);
+  const remaining = await listOutboxIdentities(admin);
   if (remaining.length) {
     throw new Error("shop outbox delete was not confirmed");
   }
@@ -409,12 +487,13 @@ export async function eraseShopStores(
     logInfo("shop_redact_noop", { reason: "admin_unreachable" });
     return;
   }
+  const reserved = reservedAdmin(admin);
   const steps: Array<[string, () => Promise<void>]> = [
-    ["outbox", () => eraseShopOutbox(admin)],
-    ["queue_sequences", () => eraseShopQueueSequences(admin)],
-    ["import_batches", () => eraseShopImportBatches(admin)],
-    ["data_requests", () => deleteMetaobjectsOfType(admin, DATA_REQUEST_TYPE)],
-    ["erasure_jobs", () => deleteMetaobjectsOfType(admin, ERASURE_JOB_TYPE)],
+    ["outbox", () => eraseShopOutbox(reserved)],
+    ["queue_sequences", () => eraseShopQueueSequences(reserved)],
+    ["import_batches", () => eraseShopImportBatches(reserved)],
+    ["data_requests", () => deleteMetaobjectsOfType(reserved, DATA_REQUEST_TYPE)],
+    ["erasure_jobs", () => deleteMetaobjectsOfType(reserved, ERASURE_JOB_TYPE)],
   ];
   for (const [name, step] of steps) {
     try {

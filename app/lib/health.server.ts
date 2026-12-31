@@ -1,6 +1,6 @@
 import type { AdminGraphqlClient } from "./admin";
 import { listOutboxEntries } from "./klaviyo-outbox.server";
-import { listImportBatches } from "./import-records.server";
+import { listImportBatchStateIndex } from "./import-records.server";
 import { logError } from "./log.server";
 import {
   listErasureJobs,
@@ -9,7 +9,7 @@ import {
 import { readUnmatchedMarketCount } from "./health-counters.server";
 import {
   parseSettingsDocument,
-  settingsAreDamaged,
+  settingsDamageCount,
 } from "./settings-document";
 import { readStoredSettings } from "./settings.server";
 
@@ -24,7 +24,7 @@ export type HealthSummary = {
     oldestPendingAgeMs: number | null;
   };
   unmatchedMarket: number | null;
-  damagedSettings: boolean | null;
+  damagedSettings: number | null;
   failedExpiryRuns: number | null;
   failedImportBatches: number | null;
   pendingErasureJobs: Array<{ handle: string; ageMs: number }>;
@@ -59,17 +59,18 @@ export async function computeHealthSummary(
   if (outbox.dead > 0) faults.push("dead_outbox");
 
   let thresholdHours = 24;
-  let damagedSettings: boolean | null = null;
+  let damagedSettings: number | null = null;
   try {
     const stored = await readStoredSettings(admin);
-    damagedSettings = settingsAreDamaged(stored.parsed.damage);
+    damagedSettings = settingsDamageCount(stored.parsed.damage);
     thresholdHours = hoursSetting(stored.parsed);
-    if (damagedSettings) faults.push("damaged_settings");
+    if (damagedSettings > 0) faults.push("damaged_settings");
   } catch (error) {
     logError("health_settings_unreadable", {
       error: error instanceof Error ? error.message : String(error),
     });
     damagedSettings = null;
+    faults.push("unknown_settings");
   }
 
   if (
@@ -80,6 +81,7 @@ export async function computeHealthSummary(
   }
 
   const unmatchedMarket = await readUnmatchedMarketCount(admin);
+  if (unmatchedMarket == null) faults.push("unknown_unmatched_market");
 
   let failedExpiryRuns: number | null = null;
   try {
@@ -92,17 +94,21 @@ export async function computeHealthSummary(
     logError("health_expiry_unreadable", {
       error: error instanceof Error ? error.message : String(error),
     });
+    faults.push("unknown_expiry");
   }
 
   let failedImportBatches: number | null = null;
   try {
-    const batches = await listImportBatches(admin);
-    failedImportBatches = batches.filter((batch) => batch.status === "failed").length;
+    const index = await listImportBatchStateIndex(admin);
+    failedImportBatches = [...index.values()].filter(
+      (batch) => batch.status === "failed",
+    ).length;
     if (failedImportBatches > 0) faults.push("failed_import");
   } catch (error) {
     logError("health_import_unreadable", {
       error: error instanceof Error ? error.message : String(error),
     });
+    faults.push("unknown_import");
   }
 
   const pendingErasureJobs: Array<{ handle: string; ageMs: number }> = [];
@@ -123,6 +129,7 @@ export async function computeHealthSummary(
     logError("health_erasure_unreadable", {
       error: error instanceof Error ? error.message : String(error),
     });
+    faults.push("unknown_erasure");
   }
 
   const uniqueFaults = [...new Set(faults)];

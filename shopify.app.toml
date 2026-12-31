@@ -357,7 +357,8 @@ api_version = "2027-01"
   compliance_topics = ["shop/redact"]
   uri = "/webhooks/shop/redact"
 
-# This app loads no external servers on the storefront. Empty list is the
-# required declaration. allowed_navigation_hosts is optional and unused.
+# This app loads no external servers on the storefront. Empty lists are the
+# required declaration.
 [network_access]
 allowed_sources = []
+allowed_navigation_hosts = []

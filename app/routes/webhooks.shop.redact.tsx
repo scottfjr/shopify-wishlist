@@ -4,9 +4,10 @@ import { handleShopRedact } from "../lib/privacy.server";
 import db from "../db.server";
 
 export const action = async ({ request }: ActionFunctionArgs) => {
-  const { shop, payload, admin } = await authenticate.webhook(request);
+  const { shop, topic, payload, admin } = await authenticate.webhook(request);
   return handleShopRedact({
     shop,
+    topic,
     payload,
     admin: admin ?? null,
     deleteSessions: async (domain) => {

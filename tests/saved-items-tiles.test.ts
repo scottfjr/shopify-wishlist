@@ -2340,8 +2340,8 @@ describe("fix round 10", () => {
     return `
       ${stateBlock({ signedIn: true, items, customerId: "101" })}
       <span data-saved-items-count></span>
-      ${dawnTile("11", "One")}
-      ${dawnTile("22", "Twenty-two")}
+      ${dawnTile("11", "One", `<span data-saved-items-price="19.99" data-saved-items-currency="GBP">£19.99</span>`)}
+      ${dawnTile("22", "Twenty-two", `<span data-saved-items-price="29.00" data-saved-items-currency="GBP">£29.00</span>`)}
     `;
   }
 
@@ -2437,15 +2437,29 @@ describe("fix round 10", () => {
     }) as unknown as typeof listing.fetch;
     clickTile(listing, "11");
     await waitPending(listing, ["11"]);
+    const firstPending = JSON.parse(
+      listing.sessionStorage.getItem(`saved_items_confirmed_101_${market}`) || "{}",
+    ) as { additions?: Array<{ p: string; t?: string; pr?: { amount: string } }> };
+    const capturedEleven = firstPending.additions?.find((item) => item.p === "11");
+    expect(capturedEleven?.t).toBeTruthy();
+    expect(capturedEleven?.pr?.amount).toBe("19.99");
     clickTile(listing, "22");
     await waitPending(listing, ["11", "22"]);
+    const secondPending = JSON.parse(
+      listing.sessionStorage.getItem(`saved_items_confirmed_101_${market}`) || "{}",
+    ) as { additions?: Array<{ p: string; t?: string; pr?: { amount: string } }> };
+    const capturedTwentyTwo = secondPending.additions?.find((item) => item.p === "22");
+    expect(capturedTwentyTwo?.t).toBeTruthy();
+    expect(capturedTwentyTwo?.pr?.amount).toBe("29.00");
     const lagging = await loadListing(listingHtml([]), listing);
     expect(shown(lagging)).toEqual({ eleven: "true", twentyTwo: "true", count: "2" });
     const pending = JSON.parse(
       lagging.sessionStorage.getItem(`saved_items_confirmed_101_${market}`) || "{}",
     ) as { additions?: Array<{ p: string; t?: string; pr?: { amount: string } }> };
-    expect(pending.additions?.find((item) => item.p === "11")?.t).toBeTruthy();
-    expect(pending.additions?.find((item) => item.p === "22")?.t).toBeTruthy();
+    expect(pending.additions?.find((item) => item.p === "11")?.t).toBe(capturedEleven?.t);
+    expect(pending.additions?.find((item) => item.p === "22")?.t).toBe(capturedTwentyTwo?.t);
+    expect(pending.additions?.find((item) => item.p === "11")?.pr?.amount).toBe("19.99");
+    expect(pending.additions?.find((item) => item.p === "22")?.pr?.amount).toBe("29.00");
 
     const heldOnly = await loadListing(listingHtml([{ p: "22", v: null }]));
     heldOnly.fetch = (async (_input: unknown) => {
