@@ -4,10 +4,19 @@ import type { MarketOption } from "../../lib/admin-presentation";
 export function MarketSelector({
   markets,
   selected,
+  unreadable = false,
 }: {
   markets: MarketOption[];
   selected: string | null;
+  unreadable?: boolean;
 }) {
+  if (unreadable) {
+    return (
+      <s-paragraph>
+        Markets could not be read. The failure was logged.
+      </s-paragraph>
+    );
+  }
   if (!markets.length) {
     return (
       <s-paragraph>

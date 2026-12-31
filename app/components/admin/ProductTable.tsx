@@ -9,10 +9,12 @@ export function ProductTable({
   heading,
   view,
   emptyMarket,
+  unreadableMessage,
 }: {
   heading: string;
   view: SnapshotView;
   emptyMarket: boolean;
+  unreadableMessage?: string;
 }) {
   return (
     <s-section heading={heading} padding="none">
@@ -24,7 +26,8 @@ export function ProductTable({
       {view.kind === "unreadable" && (
         <s-box padding="base">
           <s-paragraph>
-            The last counts snapshot could not be read. No counts are shown.
+            {unreadableMessage ??
+              "The last counts snapshot could not be read. No counts are shown."}
           </s-paragraph>
         </s-box>
       )}

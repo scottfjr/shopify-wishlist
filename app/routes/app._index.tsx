@@ -13,14 +13,11 @@ import { listMarketKeys, syncMarketKeys } from "../lib/market-keys.server";
 import { computeHealthSummary } from "../lib/health.server";
 import { readAnalyticsSnapshot } from "../lib/analytics-snapshot.server";
 import { lookupSavedProducts } from "../lib/admin-catalog.server";
+import { PAGE_HEADINGS, productsForMarket } from "../lib/admin-presentation";
 import {
-  PAGE_HEADINGS,
-  marketOptions,
-  productsForMarket,
-  selectedMarketKey,
-  setupChecklist,
-  snapshotView,
-} from "../lib/admin-presentation";
+  presentOverview,
+  readOverviewPart,
+} from "../lib/admin-overview.server";
 import { HealthSummaryView } from "../components/admin/HealthSummary";
 import { MarketSelector } from "../components/admin/MarketSelector";
 import { ProductTable } from "../components/admin/ProductTable";
@@ -49,37 +46,66 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     healthError = "The health summary could not be read. The failure was logged.";
   }
 
-  const stored = await readStoredSettings(admin);
-  const listedMarkets = await listMarketKeys(admin);
-  const markets = marketOptions(listedMarkets, stored.parsed);
-  const marketKey = selectedMarketKey(url.searchParams.get("market"), markets);
-  const snapshot = await readAnalyticsSnapshot(admin);
-  const topIds =
-    snapshot && snapshot !== "unreadable" && marketKey
-      ? productsForMarket(snapshot, marketKey, 20).map((row) => row.productId)
-      : [];
-  const catalog =
-    marketKey && topIds.length
-      ? await lookupSavedProducts(admin, topIds, marketKey)
-      : [];
+  const stored = await readOverviewPart("settings", () =>
+    readStoredSettings(admin),
+  );
+  const listedMarkets = await readOverviewPart("markets", () =>
+    listMarketKeys(admin),
+  );
+  const snapshot = await readOverviewPart("snapshot", async () => {
+    const value = await readAnalyticsSnapshot(admin);
+    if (value === "unreadable") throw new Error("snapshot unreadable");
+    return value;
+  });
 
-  return {
+  const marketsReady =
+    stored !== "unreadable" && listedMarkets !== "unreadable";
+  const presented = presentOverview({
+    shop: session.shop,
+    marketParam: url.searchParams.get("market"),
     summary,
     healthError,
-    markets,
-    marketKey,
-    view: snapshotView({
-      snapshot,
-      marketKey,
-      catalog,
-      limit: 20,
-    }),
-    checklist: setupChecklist({
-      shop: session.shop,
-      marketsWithKeys: markets.length,
-      marketsListed: listedMarkets.length,
-    }),
-  };
+    settings: stored,
+    listedMarkets,
+    snapshot,
+    catalog: [],
+  });
+
+  const topIds =
+    marketsReady &&
+    snapshot !== "unreadable" &&
+    snapshot &&
+    presented.marketKey
+      ? productsForMarket(snapshot, presented.marketKey, 20).map(
+          (row) => row.productId,
+        )
+      : [];
+  let catalog: Awaited<ReturnType<typeof lookupSavedProducts>> = [];
+  if (presented.marketKey && topIds.length) {
+    try {
+      catalog = await lookupSavedProducts(admin, topIds, presented.marketKey);
+    } catch (error) {
+      logError("admin_overview_catalog_failed", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      catalog = topIds.map((productId) => ({
+        productId,
+        title: null,
+        available: true,
+      }));
+    }
+  }
+
+  return presentOverview({
+    shop: session.shop,
+    marketParam: url.searchParams.get("market"),
+    summary,
+    healthError,
+    settings: stored,
+    listedMarkets,
+    snapshot,
+    catalog,
+  });
 };
 
 export const action = async ({ request }: ActionFunctionArgs) => {
@@ -127,7 +153,11 @@ export default function Index() {
       <SetupChecklist steps={data.checklist} />
 
       <s-section heading="Market">
-        <MarketSelector markets={data.markets} selected={data.marketKey} />
+        <MarketSelector
+          markets={data.markets}
+          selected={data.marketKey}
+          unreadable={data.marketsUnreadable}
+        />
       </s-section>
 
       {fetcher.data?.ok === false && (
@@ -138,6 +168,11 @@ export default function Index() {
         heading="Top saved products"
         view={data.view}
         emptyMarket={data.view.kind === "ready" && data.view.rows.length === 0}
+        unreadableMessage={
+          data.marketsUnreadable
+            ? "Saved-product counts could not be shown because markets or settings could not be read."
+            : undefined
+        }
       />
     </s-page>
   );

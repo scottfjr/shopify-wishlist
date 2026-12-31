@@ -28,6 +28,10 @@ function productGid(productId: string): string {
     : `gid://shopify/Product/${productId}`;
 }
 
+function unknownLookup(productId: string): CatalogLookup {
+  return { productId, title: null, available: true };
+}
+
 export async function lookupSavedProducts(
   admin: AdminGraphqlClient,
   productIds: string[],
@@ -36,20 +40,18 @@ export async function lookupSavedProducts(
   const unique = [...new Set(productIds)];
   if (!unique.length) return [];
 
-  const found = new Map<
-    string,
-    { title: string; status: string }
-  >();
-  try {
-    for (let offset = 0; offset < unique.length; offset += 50) {
-      const ids = unique.slice(offset, offset + 50).map(productGid);
+  const found = new Map<string, { title: string; status: string }>();
+  const failedIds = new Set<string>();
+  for (let offset = 0; offset < unique.length; offset += 50) {
+    const batch = unique.slice(offset, offset + 50);
+    try {
       const data = await adminJson<{
         nodes: Array<{
           id?: string;
           title?: string;
           status?: string;
         } | null>;
-      }>(admin, NODES_QUERY, { ids });
+      }>(admin, NODES_QUERY, { ids: batch.map(productGid) });
       for (const node of data.nodes) {
         if (!node?.id || typeof node.title !== "string" || !node.status) {
           continue;
@@ -59,22 +61,24 @@ export async function lookupSavedProducts(
           status: node.status,
         });
       }
+    } catch (error) {
+      logError("admin_product_lookup_failed", {
+        error: error instanceof Error ? error.message : String(error),
+        productIds: batch,
+      });
+      for (const productId of batch) failedIds.add(productId);
     }
-  } catch (error) {
-    logError("admin_product_lookup_failed", {
-      error: error instanceof Error ? error.message : String(error),
-    });
-    return unique.map((productId) => ({
-      productId,
-      title: null,
-      available: true,
-    }));
   }
 
-  let publicationIds: string[] = [];
+  let publicationIds: string[] | null = null;
   try {
     const markets = await loadMarketPublications(admin);
-    publicationIds = markets.get(marketKey)?.publicationIds ?? [];
+    const market = markets.get(marketKey);
+    if (!market) {
+      logError("admin_market_publication_unknown", { marketKey });
+    } else {
+      publicationIds = market.publicationIds;
+    }
   } catch (error) {
     logError("admin_market_publication_lookup_failed", {
       error: error instanceof Error ? error.message : String(error),
@@ -83,6 +87,10 @@ export async function lookupSavedProducts(
 
   const rows: CatalogLookup[] = [];
   for (const productId of unique) {
+    if (failedIds.has(productId)) {
+      rows.push(unknownLookup(productId));
+      continue;
+    }
     const product = found.get(productId);
     if (!product) {
       rows.push({ productId, title: null, available: false });
@@ -92,25 +100,36 @@ export async function lookupSavedProducts(
       rows.push({ productId, title: product.title, available: false });
       continue;
     }
-    let published = true;
+    if (publicationIds == null) {
+      rows.push({
+        productId,
+        title: product.title,
+        available: true,
+      });
+      continue;
+    }
     try {
-      published = await productPublishedInMarket(
+      const published = await productPublishedInMarket(
         admin,
         productId,
         publicationIds,
       );
+      rows.push({
+        productId,
+        title: product.title,
+        available: published,
+      });
     } catch (error) {
       logError("admin_product_publication_failed", {
         productId,
         error: error instanceof Error ? error.message : String(error),
       });
-      published = true;
+      rows.push({
+        productId,
+        title: product.title,
+        available: true,
+      });
     }
-    rows.push({
-      productId,
-      title: product.title,
-      available: published,
-    });
   }
   return rows;
 }
