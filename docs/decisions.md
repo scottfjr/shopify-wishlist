@@ -1963,24 +1963,38 @@ from public documentation.
 `allowed_navigation_hosts = []`. Deploy and config-link round-trip
 remain live steps with Scott.
 
-The analytics snapshot header lives in `analytics_snapshot`; full
-product counts are sharded across `analytics_snapshot_1`… so each
-JSON metafield stays under the 128 KB limit. Admin and CSV stamp
-`producedAt`. A successful expiry run rebuilds the snapshot from a
-bulk read taken after the run's writes settle.
+The analytics snapshot header lives in `analytics_snapshot`. Full
+product counts are sharded under a generation identifier,
+`analytics_snapshot_{generation}_{n}`, so each JSON metafield stays
+under the 128 KB limit. A write stores every shard of the new
+generation first, then publishes the header last, pointing at that
+completed generation. Readers load only the header's generation, so a
+read concurrent with a write returns one generation, whole, under its
+own timestamp. After the header is published, the previous
+generation's shards are deleted. Admin and CSV stamp `producedAt`. A
+successful expiry run rebuilds the snapshot from a bulk read taken
+after the run's writes settle.
+
+Erasure wraps the Admin client so each GraphQL response waits for the
+throttle reserve once. Nested wrappers reuse the same reserved
+client, and customer-metafield helpers skip a second wait when that
+client is already reserved. One logical operation therefore waits at
+most once per reserve deficit.
 
 ## D-104 — D-095 limitations reconfirmed
 
 Date: 31 Dec 2026
 Status: reconfirmed for Brief #11; OQ-1 handover stands
 
-The assumed-published path is reached when a create times out, or
-when a create returns `userErrors` or no metaobject, and the single
-handle reconciliation read then fails. A failed handle read is
-treated as published, so a later-visible event can be delivered
-after a removal, and an unresolved summary create still leaves no
-durable marker. "Timeout plus two failed reads" is too narrow for
-the current enqueue path. No behaviour change is made in this brief.
+Two enqueue paths can treat a create as published after a failed
+handle read. A thrown create (a timeout) reconciles once in the
+catch. Because `created` stays undefined, the later
+`userErrors`/missing-metaobject branch then reconciles a second time.
+A create that returns `userErrors` or no metaobject reconciles once.
+If the last reconciliation read fails, absence is not confirmed and
+the path is treated as published, so a later-visible event can be
+delivered after a removal, and an unresolved summary create still
+leaves no durable marker. No behaviour change is made in this brief.
 A durable queue service would change this layer. The limitations
 remain recorded for the hosting decision (OQ-1).
 

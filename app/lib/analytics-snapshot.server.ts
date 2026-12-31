@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { adminJson, type AdminGraphqlClient } from "./admin";
 import { logError } from "./log.server";
 import type { SavedItem } from "./saved-items.server";
@@ -22,6 +23,7 @@ type SnapshotHeader = {
   producedAt: string;
   marketTotals: Record<string, number>;
   shardCount: number;
+  generation?: string;
   counts?: ProductMarketCount[];
 };
 
@@ -98,8 +100,10 @@ export function snapshotFromLists(
   };
 }
 
-function shardKey(index: number): string {
-  return `${ANALYTICS_SNAPSHOT_KEY}_${index}`;
+function shardKey(index: number, generation?: string): string {
+  return generation
+    ? `${ANALYTICS_SNAPSHOT_KEY}_${generation}_${index}`
+    : `${ANALYTICS_SNAPSHOT_KEY}_${index}`;
 }
 
 function byteSize(value: string): number {
@@ -129,50 +133,23 @@ export function shardSnapshotCounts(
   return shards;
 }
 
-export async function writeAnalyticsSnapshot(
-  admin: AdminGraphqlClient,
-  snapshot: AnalyticsSnapshot,
-): Promise<void> {
-  const current = await adminJson<{
-    shop: {
-      id: string;
-      metafield: { value: string; compareDigest: string } | null;
-    };
-  }>(admin, READ_HEADER);
-  let previousShards = 0;
-  if (current.shop.metafield?.value) {
-    try {
-      const parsed = JSON.parse(current.shop.metafield.value) as SnapshotHeader;
-      if (typeof parsed.shardCount === "number" && parsed.shardCount > 0) {
-        previousShards = parsed.shardCount;
-      }
-    } catch {
-      previousShards = 0;
+function parseHeader(value: string | null | undefined): SnapshotHeader | null {
+  if (!value) return null;
+  try {
+    const parsed = JSON.parse(value) as SnapshotHeader;
+    if (!parsed || !parsed.marketTotals || typeof parsed.producedAt !== "string") {
+      return null;
     }
+    return parsed;
+  } catch {
+    return null;
   }
-  const shards = shardSnapshotCounts(snapshot.counts);
-  const header: SnapshotHeader = {
-    producedAt: snapshot.producedAt,
-    marketTotals: snapshot.marketTotals,
-    shardCount: shards.length,
-  };
-  const metafields = [
-    {
-      ownerId: current.shop.id,
-      namespace: "$app",
-      key: ANALYTICS_SNAPSHOT_KEY,
-      type: "json",
-      value: JSON.stringify(header),
-      compareDigest: current.shop.metafield?.compareDigest ?? null,
-    },
-    ...shards.map((shard, index) => ({
-      ownerId: current.shop.id,
-      namespace: "$app",
-      key: shardKey(index + 1),
-      type: "json",
-      value: JSON.stringify(shard),
-    })),
-  ];
+}
+
+async function writeMetafields(
+  admin: AdminGraphqlClient,
+  metafields: Array<Record<string, unknown>>,
+): Promise<void> {
   for (let offset = 0; offset < metafields.length; offset += 25) {
     const written = await adminJson<{
       metafieldsSet: { userErrors: Array<{ message: string }> };
@@ -183,24 +160,83 @@ export async function writeAnalyticsSnapshot(
       );
     }
   }
-  if (previousShards > shards.length) {
-    const stale = [];
-    for (let index = shards.length + 1; index <= previousShards; index += 1) {
-      stale.push({
-        ownerId: current.shop.id,
-        namespace: "$app",
-        key: shardKey(index),
-      });
-    }
-    const deleted = await adminJson<{
-      metafieldsDelete: { userErrors: Array<{ message: string }> };
-    }>(admin, DELETE, { metafields: stale });
-    if (deleted.metafieldsDelete.userErrors.length) {
-      throw new Error(
-        deleted.metafieldsDelete.userErrors.map((error) => error.message).join("; "),
-      );
-    }
+}
+
+async function deleteShardKeys(
+  admin: AdminGraphqlClient,
+  ownerId: string,
+  keys: string[],
+): Promise<void> {
+  if (!keys.length) return;
+  const deleted = await adminJson<{
+    metafieldsDelete: { userErrors: Array<{ message: string }> };
+  }>(admin, DELETE, {
+    metafields: keys.map((key) => ({
+      ownerId,
+      namespace: "$app",
+      key,
+    })),
+  });
+  if (deleted.metafieldsDelete.userErrors.length) {
+    throw new Error(
+      deleted.metafieldsDelete.userErrors.map((error) => error.message).join("; "),
+    );
   }
+}
+
+function previousShardKeys(header: SnapshotHeader | null): string[] {
+  if (!header || typeof header.shardCount !== "number" || header.shardCount < 1) {
+    return [];
+  }
+  const keys: string[] = [];
+  for (let index = 1; index <= header.shardCount; index += 1) {
+    keys.push(shardKey(index, header.generation));
+  }
+  return keys;
+}
+
+export async function writeAnalyticsSnapshot(
+  admin: AdminGraphqlClient,
+  snapshot: AnalyticsSnapshot,
+): Promise<void> {
+  const current = await adminJson<{
+    shop: {
+      id: string;
+      metafield: { value: string; compareDigest: string } | null;
+    };
+  }>(admin, READ_HEADER);
+  const previous = parseHeader(current.shop.metafield?.value);
+  const shards = shardSnapshotCounts(snapshot.counts);
+  const generation = randomUUID().replace(/-/g, "").slice(0, 16);
+  // Write every shard under this generation first. Readers keep the previous
+  // header until the new generation is complete.
+  await writeMetafields(
+    admin,
+    shards.map((shard, index) => ({
+      ownerId: current.shop.id,
+      namespace: "$app",
+      key: shardKey(index + 1, generation),
+      type: "json",
+      value: JSON.stringify(shard),
+    })),
+  );
+  const header: SnapshotHeader = {
+    producedAt: snapshot.producedAt,
+    marketTotals: snapshot.marketTotals,
+    shardCount: shards.length,
+    generation,
+  };
+  await writeMetafields(admin, [
+    {
+      ownerId: current.shop.id,
+      namespace: "$app",
+      key: ANALYTICS_SNAPSHOT_KEY,
+      type: "json",
+      value: JSON.stringify(header),
+      compareDigest: current.shop.metafield?.compareDigest ?? null,
+    },
+  ]);
+  await deleteShardKeys(admin, current.shop.id, previousShardKeys(previous));
 }
 
 export async function readAnalyticsSnapshot(
@@ -211,10 +247,8 @@ export async function readAnalyticsSnapshot(
       shop: { metafield: { value: string } | null };
     }>(admin, READ_HEADER);
     if (!data.shop.metafield?.value) return null;
-    const parsed = JSON.parse(data.shop.metafield.value) as SnapshotHeader;
-    if (!parsed || !parsed.marketTotals || typeof parsed.producedAt !== "string") {
-      return "unreadable";
-    }
+    const parsed = parseHeader(data.shop.metafield.value);
+    if (!parsed) return "unreadable";
     if (Array.isArray(parsed.counts) && parsed.shardCount == null) {
       return {
         producedAt: parsed.producedAt,
@@ -229,7 +263,7 @@ export async function readAnalyticsSnapshot(
     for (let index = 1; index <= parsed.shardCount; index += 1) {
       const shard = await adminJson<{
         shop: { metafield: { value: string } | null };
-      }>(admin, READ_SHARD, { key: shardKey(index) });
+      }>(admin, READ_SHARD, { key: shardKey(index, parsed.generation) });
       if (!shard.shop.metafield?.value) return "unreadable";
       const rows = JSON.parse(shard.shop.metafield.value) as unknown;
       if (!Array.isArray(rows)) return "unreadable";

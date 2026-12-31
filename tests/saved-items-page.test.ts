@@ -1879,6 +1879,7 @@ describe("fix round 7 saved page", () => {
         v: "111",
         t: "2026-12-22T10:00:00.000Z",
         pr: { amount: "25.00", currency: "GBP" },
+        w: null,
       },
     ]);
   });

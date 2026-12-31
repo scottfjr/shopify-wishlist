@@ -32,12 +32,12 @@
       schema_version: SCHEMA,
       product_id: input.productId ? String(input.productId) : null,
       variant_id: input.variantId == null || input.variantId === "" ? null : String(input.variantId),
-      market_key: input.marketKey || null,
+      market_key: input.marketKey ? String(input.marketKey) : "",
       size_selected: Boolean(input.variantId),
       price_amount: price && price.amount ? String(price.amount) : null,
       price_currency: price && price.currency ? String(price.currency) : null,
-      language: input.language || null,
-      surface: input.surface || null,
+      language: input.language ? String(input.language) : "",
+      surface: input.surface ? String(input.surface) : "",
     };
   }
 
@@ -65,23 +65,38 @@
     return null;
   }
 
+  function heldItem(current, productId) {
+    var page = root.SavedItemsPage && root.SavedItemsPage.state;
+    var displayed = page && page.items ? findItem(page.items, productId) : null;
+    var stored = findItem(current && current.items, productId);
+    if (!displayed) return stored;
+    if (!stored) return displayed;
+    return {
+      p: displayed.p,
+      v: displayed.v != null ? displayed.v : stored.v,
+      pr: displayed.pr != null ? displayed.pr : stored.pr,
+      w: displayed.w || stored.w,
+    };
+  }
+
   function proxyOp(url) {
     var current = state() || {};
     var base = current.proxyPath || "/apps/saved-items";
-    var path = String(url || "");
+    if (base.charAt(base.length - 1) === "/") base = base.slice(0, -1);
+    var parsed;
     try {
-      if (path.indexOf("://") >= 0) path = new URL(path, "https://shop.example").pathname;
+      parsed = new URL(
+        String(url || ""),
+        (root.location && root.location.href) || "https://shop.example/",
+      );
     } catch (error) {
-      path = String(url || "");
+      return null;
     }
-    var cut = path.indexOf("?");
-    if (cut >= 0) path = path.slice(0, cut);
+    if (root.location && parsed.origin !== root.location.origin) return null;
+    var path = parsed.pathname;
     if (path.charAt(path.length - 1) === "/") path = path.slice(0, -1);
-    var at = path.lastIndexOf(base);
-    if (at < 0) return null;
-    if (at > 0 && path.charAt(at - 1) !== "/") return null;
-    var rest = path.slice(at + base.length);
-    if (rest.charAt(0) === "/") rest = rest.slice(1);
+    if (path.indexOf(base + "/") !== 0) return null;
+    var rest = path.slice(base.length + 1);
     if (!rest || rest.indexOf("/") >= 0) return null;
     return rest;
   }
@@ -101,14 +116,14 @@
         surface: payload.surface || "pdp",
       });
     } else if (op === "remove") {
-      var stored = findItem(current.items, payload.productId) || {};
+      var stored = heldItem(current, payload.productId) || {};
       item("saved_items:remove", {
         productId: payload.productId,
         variantId: stored.v,
         marketKey: payload.marketKey || current.marketKey,
         priceWhenSaved: stored.pr,
         language: payload.locale || languageOf(current),
-        surface: stored.w || payload.surface || null,
+        surface: stored.w || payload.surface || "",
       });
     }
   }
@@ -181,8 +196,8 @@
       publish("saved_items:page_view", {
         event_id: id(),
         schema_version: SCHEMA,
-        market_key: current && current.marketKey ? current.marketKey : null,
-        language: languageOf(current),
+        market_key: current && current.marketKey ? String(current.marketKey) : "",
+        language: languageOf(current) || "",
       });
     }
   }

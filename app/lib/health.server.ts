@@ -17,17 +17,17 @@ export const ERASURE_PENDING_FAULT_MS = 7 * 24 * 60 * 60 * 1000;
 
 export type HealthSummary = {
   outbox: {
-    pending: number;
-    sent: number;
-    dead: number;
-    skipped: number;
+    pending: number | null;
+    sent: number | null;
+    dead: number | null;
+    skipped: number | null;
     oldestPendingAgeMs: number | null;
   };
   unmatchedMarket: number | null;
   damagedSettings: number | null;
   failedExpiryRuns: number | null;
   failedImportBatches: number | null;
-  pendingErasureJobs: Array<{ handle: string; ageMs: number }>;
+  pendingErasureJobs: Array<{ handle: string; ageMs: number }> | null;
   faults: string[];
   healthy: boolean;
 };
@@ -42,21 +42,38 @@ export async function computeHealthSummary(
   nowMs = Date.now(),
 ): Promise<HealthSummary> {
   const faults: string[] = [];
-  const entries = await listOutboxEntries(admin);
-  const outbox = { pending: 0, sent: 0, dead: 0, skipped: 0, oldestPendingAgeMs: null as number | null };
-  for (const entry of entries) {
-    outbox[entry.state.status] += 1;
-    if (entry.state.status === "pending") {
-      const age = nowMs - Date.parse(entry.enqueuedAt);
-      if (Number.isFinite(age)) {
-        outbox.oldestPendingAgeMs =
-          outbox.oldestPendingAgeMs == null
-            ? age
-            : Math.max(outbox.oldestPendingAgeMs, age);
+  const outbox = {
+    pending: null as number | null,
+    sent: null as number | null,
+    dead: null as number | null,
+    skipped: null as number | null,
+    oldestPendingAgeMs: null as number | null,
+  };
+  try {
+    const entries = await listOutboxEntries(admin);
+    outbox.pending = 0;
+    outbox.sent = 0;
+    outbox.dead = 0;
+    outbox.skipped = 0;
+    for (const entry of entries) {
+      outbox[entry.state.status] = (outbox[entry.state.status] ?? 0) + 1;
+      if (entry.state.status === "pending") {
+        const age = nowMs - Date.parse(entry.enqueuedAt);
+        if (Number.isFinite(age)) {
+          outbox.oldestPendingAgeMs =
+            outbox.oldestPendingAgeMs == null
+              ? age
+              : Math.max(outbox.oldestPendingAgeMs, age);
+        }
       }
     }
+    if ((outbox.dead ?? 0) > 0) faults.push("dead_outbox");
+  } catch (error) {
+    logError("health_outbox_unreadable", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    faults.push("unknown_outbox");
   }
-  if (outbox.dead > 0) faults.push("dead_outbox");
 
   let thresholdHours = 24;
   let damagedSettings: number | null = null;
@@ -101,7 +118,7 @@ export async function computeHealthSummary(
   try {
     const index = await listImportBatchStateIndex(admin);
     failedImportBatches = [...index.values()].filter(
-      (batch) => batch.status === "failed",
+      (batch) => batch.status === "failed" && batch.marker !== "abandoned",
     ).length;
     if (failedImportBatches > 0) faults.push("failed_import");
   } catch (error) {
@@ -111,7 +128,7 @@ export async function computeHealthSummary(
     faults.push("unknown_import");
   }
 
-  const pendingErasureJobs: Array<{ handle: string; ageMs: number }> = [];
+  let pendingErasureJobs: Array<{ handle: string; ageMs: number }> | null = [];
   try {
     const jobs = await listErasureJobs(admin);
     for (const job of jobs) {
@@ -129,6 +146,7 @@ export async function computeHealthSummary(
     logError("health_erasure_unreadable", {
       error: error instanceof Error ? error.message : String(error),
     });
+    pendingErasureJobs = null;
     faults.push("unknown_erasure");
   }
 
@@ -141,7 +159,7 @@ export async function computeHealthSummary(
       skipped: outbox.skipped,
       failedExpiryRuns,
       failedImportBatches,
-      pendingErasureJobs: pendingErasureJobs.length,
+      pendingErasureJobs: pendingErasureJobs?.length ?? null,
     });
   }
 

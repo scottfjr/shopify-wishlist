@@ -328,7 +328,9 @@ export async function deidentifyDataRequests(
   const requests = await listDataRequests(admin);
   const wantedEmail = email?.trim().toLowerCase() || null;
   for (const request of requests) {
+    const unresolved = !request.customerId;
     const emailMatch =
+      unresolved &&
       Boolean(wantedEmail) &&
       Boolean(request.email) &&
       request.email!.trim().toLowerCase() === wantedEmail;

@@ -79,6 +79,7 @@ const LIST_SHOP_METAFIELDS = `#graphql
 `;
 
 const drainLocks = new Set<string>();
+const reservedAdmins = new WeakSet<AdminGraphqlClient>();
 
 export function erasureDrainInProgress(shop: string): boolean {
   return drainLocks.has(shop);
@@ -89,7 +90,8 @@ export function resetErasureLocksForTests(): void {
 }
 
 function reservedAdmin(admin: AdminGraphqlClient): AdminGraphqlClient {
-  return {
+  if (reservedAdmins.has(admin)) return admin;
+  const wrapped: AdminGraphqlClient = {
     async graphql(query, options) {
       const response = await admin.graphql(query, options);
       try {
@@ -124,6 +126,16 @@ function reservedAdmin(admin: AdminGraphqlClient): AdminGraphqlClient {
       return response;
     },
   };
+  reservedAdmins.add(wrapped);
+  return wrapped;
+}
+
+async function waitUnlessReserved(
+  admin: AdminGraphqlClient,
+  status: ThrottleStatus | null,
+): Promise<void> {
+  if (reservedAdmins.has(admin)) return;
+  await waitForReserve(status);
 }
 
 async function listCustomerAppMetafields(
@@ -145,7 +157,7 @@ async function listCustomerAppMetafields(
       id: customerGid(customerId),
       cursor,
     });
-    await waitForReserve(result.throttleStatus);
+    await waitUnlessReserved(admin, result.throttleStatus);
     if (!result.data.customer) return "missing";
     fields.push(...result.data.customer.metafields.nodes);
     if (!result.data.customer.metafields.pageInfo.hasNextPage) break;
@@ -208,7 +220,7 @@ async function deleteCustomerMetafields(
         key: field.key,
       })),
     });
-    await waitForReserve(deleted.throttleStatus);
+    await waitUnlessReserved(admin, deleted.throttleStatus);
     if (deleted.data.metafieldsDelete.userErrors.length) {
       throw new Error(
         deleted.data.metafieldsDelete.userErrors

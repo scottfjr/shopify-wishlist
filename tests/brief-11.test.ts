@@ -17,6 +17,7 @@ import {
   eraseShopStores,
   processErasureJobs,
 } from "../app/lib/erasure.server";
+import { setThrottleSleepForTests } from "../app/lib/admin-cost.server";
 import { computeHealthSummary } from "../app/lib/health.server";
 import {
   handleCustomerRedact,
@@ -80,6 +81,7 @@ function json(data: unknown): Response {
 
 afterEach(() => {
   cancelScheduledErasureDrainForTests();
+  setThrottleSleepForTests(null);
   vi.restoreAllMocks();
 });
 
@@ -440,7 +442,10 @@ function healthAdmin(options: {
   skippedOnly?: boolean;
   erasureAgeDays?: number;
   failedImport?: boolean;
+  abandonedImport?: boolean;
   unreadableImport?: boolean;
+  unreadableOutbox?: boolean;
+  unreadableErasure?: boolean;
 }): AdminGraphqlClient {
   const enqueuedAt = options.skippedOnly
     ? new Date().toISOString()
@@ -451,6 +456,7 @@ function healthAdmin(options: {
         return json({ metaobjectDefinitionByType: { id: "def" } });
       }
       if (query.includes("ListKlaviyoOutbox")) {
+        if (options.unreadableOutbox) throw new Error("outbox unreadable");
         const nodes =
           options.dead || options.skippedOnly
             ? [
@@ -519,6 +525,9 @@ function healthAdmin(options: {
       }
       if (query.includes("ListPrivacyEntries")) {
         const type = graphqlOptions?.variables?.type;
+        if (options.unreadableErasure && type === "$app:erasure_job") {
+          throw new Error("erasure unreadable");
+        }
         const nodes =
           type === "$app:erasure_job" && options.erasureAgeDays != null
             ? [
@@ -564,9 +573,14 @@ function healthAdmin(options: {
             id: "gid://shopify/Shop/1",
             metafields: {
               pageInfo: { hasNextPage: false, endCursor: null },
-              nodes: options.failedImport
-                ? [{ key: "imp-1_s", value: "failed" }]
-                : [],
+              nodes: options.abandonedImport
+                ? [
+                    { key: "imp-1_s", value: "failed" },
+                    { key: "imp-1_x", value: "abandoned" },
+                  ]
+                : options.failedImport
+                  ? [{ key: "imp-1_s", value: "failed" }]
+                  : [],
             },
           },
         });
@@ -614,6 +628,36 @@ describe("health summary", () => {
     );
     expect(summary.failedImportBatches).toBeNull();
     expect(summary.faults).toContain("unknown_import");
+    expect(summary.healthy).toBe(false);
+  });
+
+  it("does not count an abandoned import tombstone as a failed batch", async () => {
+    const summary = await computeHealthSummary(
+      healthAdmin({ abandonedImport: true }),
+    );
+    expect(summary.failedImportBatches).toBe(0);
+    expect(summary.faults).not.toContain("failed_import");
+    expect(summary.healthy).toBe(true);
+  });
+
+  it("reports an unreadable outbox without aborting the rest of the summary", async () => {
+    const summary = await computeHealthSummary(
+      healthAdmin({ unreadableOutbox: true, failedImport: true }),
+    );
+    expect(summary.outbox.pending).toBeNull();
+    expect(summary.outbox.dead).toBeNull();
+    expect(summary.faults).toContain("unknown_outbox");
+    expect(summary.failedImportBatches).toBe(1);
+    expect(summary.faults).toContain("failed_import");
+    expect(summary.healthy).toBe(false);
+  });
+
+  it("reports unreadable erasure jobs as unknown rather than zero", async () => {
+    const summary = await computeHealthSummary(
+      healthAdmin({ unreadableErasure: true }),
+    );
+    expect(summary.pendingErasureJobs).toBeNull();
+    expect(summary.faults).toContain("unknown_erasure");
     expect(summary.healthy).toBe(false);
   });
 });
@@ -859,11 +903,18 @@ describe("snapshot sharding", () => {
     const stored = new Map<string, string>();
     const admin: AdminGraphqlClient = {
       async graphql(query, options) {
-        if (query.includes("AnalyticsSnapshotShard")) {
+        if (query.includes("query AnalyticsSnapshotShard")) {
           const key = String(options?.variables?.key);
           return json({ shop: { metafield: { value: stored.get(key) ?? null } } });
         }
-        if (query.includes("AnalyticsSnapshot") && !query.includes("Set")) {
+        if (query.includes("DeleteAnalyticsSnapshotShards")) {
+          const fields = (options?.variables?.metafields ?? []) as Array<{
+            key: string;
+          }>;
+          for (const field of fields) stored.delete(field.key);
+          return json({ metafieldsDelete: { userErrors: [] } });
+        }
+        if (query.includes("query AnalyticsSnapshot")) {
           return json({
             shop: {
               id: "gid://shopify/Shop/1",
@@ -898,6 +949,76 @@ describe("snapshot sharding", () => {
     expect(read && read !== "unreadable" && read.producedAt).toBe(
       "2026-12-31T00:00:00.000Z",
     );
+  });
+
+  it("returns one complete generation when a read overlaps a write", async () => {
+    const { writeAnalyticsSnapshot, readAnalyticsSnapshot } = await import(
+      "../app/lib/analytics-snapshot.server"
+    );
+    const stored = new Map<string, string>();
+    let overlapping: ReturnType<typeof readAnalyticsSnapshot> | null = null;
+    const admin: AdminGraphqlClient = {
+      async graphql(query, options) {
+        if (query.includes("query AnalyticsSnapshotShard")) {
+          const key = String(options?.variables?.key);
+          return json({ shop: { metafield: { value: stored.get(key) ?? null } } });
+        }
+        if (query.includes("DeleteAnalyticsSnapshotShards")) {
+          const fields = (options?.variables?.metafields ?? []) as Array<{
+            key: string;
+          }>;
+          for (const field of fields) stored.delete(field.key);
+          return json({ metafieldsDelete: { userErrors: [] } });
+        }
+        if (query.includes("query AnalyticsSnapshot")) {
+          return json({
+            shop: {
+              id: "gid://shopify/Shop/1",
+              metafield: stored.has("analytics_snapshot")
+                ? { value: stored.get("analytics_snapshot"), compareDigest: "s" }
+                : null,
+            },
+          });
+        }
+        if (query.includes("SetAnalyticsSnapshot")) {
+          const fields = (options?.variables?.metafields ?? []) as Array<{
+            key: string;
+            value: string;
+          }>;
+          for (const field of fields) stored.set(field.key, field.value);
+          if (
+            !overlapping &&
+            stored.has("analytics_snapshot") &&
+            fields.some((field) => field.key !== "analytics_snapshot")
+          ) {
+            overlapping = readAnalyticsSnapshot(admin);
+            await overlapping;
+          }
+          return json({ metafieldsSet: { userErrors: [] } });
+        }
+        throw new Error(`Unexpected query: ${query}`);
+      },
+    };
+    const first = snapshotFromLists(
+      [{ marketKey: "uk", items: [item("1"), item("2")] }],
+      "2026-12-31T00:00:00.000Z",
+    );
+    await writeAnalyticsSnapshot(admin, first);
+    const second = snapshotFromLists(
+      [{ marketKey: "uk", items: [item("9")] }],
+      "2026-12-31T01:00:00.000Z",
+    );
+    await writeAnalyticsSnapshot(admin, second);
+    const during = await overlapping;
+    expect(during && during !== "unreadable" && during).toMatchObject({
+      producedAt: "2026-12-31T00:00:00.000Z",
+      counts: first.counts,
+    });
+    const after = await readAnalyticsSnapshot(admin);
+    expect(after && after !== "unreadable" && after.producedAt).toBe(
+      "2026-12-31T01:00:00.000Z",
+    );
+    expect(after && after !== "unreadable" && after.counts).toEqual(second.counts);
   });
 });
 
@@ -1239,6 +1360,558 @@ describe("populated erasure", () => {
     };
     await expect(eraseCustomer(admin, "9")).rejects.toThrow("denied");
   });
+
+  it("keeps an outbox entry discoverable when state deletion is rejected", async () => {
+    const outbox = [{ id: "live", handle: "live", customerId: "9" }];
+    let rejectState = true;
+    const jobUpdates: string[] = [];
+    const admin: AdminGraphqlClient = {
+      async graphql(query, options) {
+        if (query.includes("CustomerAppMetafields")) {
+          return json({
+            customer: {
+              id: "gid://shopify/Customer/9",
+              metafields: {
+                pageInfo: { hasNextPage: false, endCursor: null },
+                nodes: [],
+              },
+            },
+          });
+        }
+        if (query.includes("KlaviyoOutboxDefinition")) {
+          return json({ metaobjectDefinitionByType: { id: "def" } });
+        }
+        if (query.includes("ListKlaviyoOutbox")) {
+          return json({
+            metaobjects: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: outbox.map((entry) => ({
+                id: entry.id,
+                handle: entry.handle,
+                fields: [{ key: "customer_id", value: entry.customerId }],
+              })),
+            },
+          });
+        }
+        if (query.includes("DeleteKlaviyoOutboxState")) {
+          if (rejectState) {
+            return json({
+              metafieldsDelete: { userErrors: [{ message: "state denied" }] },
+            });
+          }
+          return json({ metafieldsDelete: { userErrors: [] } });
+        }
+        if (query.includes("DeleteKlaviyoOutboxEntry")) {
+          const id = String(options?.variables?.id);
+          const index = outbox.findIndex((entry) => entry.id === id);
+          if (index >= 0) outbox.splice(index, 1);
+          return json({
+            metaobjectDelete: { deletedId: id, userErrors: [] },
+          });
+        }
+        if (query.includes("KlaviyoOutboxShop") || query.includes("ErasureShopId")) {
+          return json({ shop: { id: "gid://shopify/Shop/1" } });
+        }
+        if (query.includes("DeleteShopMetafield")) {
+          return json({ metafieldsDelete: { userErrors: [] } });
+        }
+        if (query.includes("ImportBatchDefinition")) {
+          return json({
+            metaobjectDefinitionByType: {
+              id: "def",
+              fieldDefinitions: IMPORT_FIELDS,
+            },
+          });
+        }
+        if (query.includes("ImportBatches")) {
+          return json({
+            shop: { id: "gid://shopify/Shop/1" },
+            metaobjects: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [],
+            },
+          });
+        }
+        if (query.includes("PrivacyDefinition")) {
+          return json({ metaobjectDefinitionByType: { id: "def" } });
+        }
+        if (query.includes("ListPrivacyEntries")) {
+          const type = options?.variables?.type;
+          const nodes =
+            type === "$app:erasure_job"
+              ? [
+                  {
+                    id: "job",
+                    handle: "job",
+                    fields: [
+                      { key: "shop", value: "shop.myshopify.com" },
+                      { key: "received_at", value: "2026-12-01T00:00:00.000Z" },
+                      { key: "customer_id", value: "9" },
+                      { key: "email", value: "" },
+                      { key: "status", value: "pending" },
+                      { key: "last_error", value: "" },
+                    ],
+                  },
+                ]
+              : [];
+          return json({
+            metaobjects: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes,
+            },
+          });
+        }
+        if (query.includes("UpdatePrivacyEntry")) {
+          const fields = (
+            options?.variables?.metaobject as {
+              fields: Array<{ key: string; value: string }>;
+            }
+          ).fields;
+          const status = fields.find((field) => field.key === "status")?.value;
+          if (status) jobUpdates.push(status);
+          return json({ metaobjectUpdate: { userErrors: [] } });
+        }
+        throw new Error(`Unexpected query: ${query}`);
+      },
+    };
+
+    await processErasureJobs(admin, "shop.myshopify.com");
+    expect(outbox).toHaveLength(1);
+    expect(jobUpdates).toEqual(["pending"]);
+
+    rejectState = false;
+    await processErasureJobs(admin, "shop.myshopify.com");
+    expect(outbox).toHaveLength(0);
+    expect(jobUpdates).toEqual(["pending", "complete"]);
+  });
+
+  it("does not erase another customer's request through a shared historical email", async () => {
+    const requests = [
+      {
+        id: "req8",
+        handle: "req8",
+        fields: {
+          shop: "shop.myshopify.com",
+          received_at: "2026-12-01T00:00:00.000Z",
+          due_at: "2026-12-31T00:00:00.000Z",
+          customer_id: "8",
+          email: "shared@example.com",
+          phone: "",
+          match: "customer_id",
+          categories: '["saved lists"]',
+        },
+      },
+      {
+        id: "req-open",
+        handle: "req-open",
+        fields: {
+          shop: "shop.myshopify.com",
+          received_at: "2026-12-01T00:00:00.000Z",
+          due_at: "2026-12-31T00:00:00.000Z",
+          customer_id: "",
+          email: "shared@example.com",
+          phone: "",
+          match: "not_determinable",
+          categories: '["not determinable"]',
+        },
+      },
+    ];
+    const admin: AdminGraphqlClient = {
+      async graphql(query, options) {
+        if (query.includes("CustomerAppMetafields")) {
+          return json({
+            customer: {
+              id: "gid://shopify/Customer/9",
+              metafields: {
+                pageInfo: { hasNextPage: false, endCursor: null },
+                nodes: [],
+              },
+            },
+          });
+        }
+        if (query.includes("KlaviyoOutboxDefinition")) {
+          return json({ metaobjectDefinitionByType: { id: "def" } });
+        }
+        if (query.includes("ListKlaviyoOutbox")) {
+          return json({
+            metaobjects: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [],
+            },
+          });
+        }
+        if (query.includes("ErasureShopId")) {
+          return json({ shop: { id: "gid://shopify/Shop/1" } });
+        }
+        if (query.includes("DeleteShopMetafield")) {
+          return json({ metafieldsDelete: { userErrors: [] } });
+        }
+        if (query.includes("ImportBatchDefinition")) {
+          return json({
+            metaobjectDefinitionByType: {
+              id: "def",
+              fieldDefinitions: IMPORT_FIELDS,
+            },
+          });
+        }
+        if (query.includes("ImportBatches")) {
+          return json({
+            shop: { id: "gid://shopify/Shop/1" },
+            metaobjects: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [],
+            },
+          });
+        }
+        if (query.includes("PrivacyDefinition")) {
+          return json({ metaobjectDefinitionByType: { id: "def" } });
+        }
+        if (query.includes("ListPrivacyEntries")) {
+          return json({
+            metaobjects: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: requests.map((request) => ({
+                id: request.id,
+                handle: request.handle,
+                fields: Object.entries(request.fields).map(([key, value]) => ({
+                  key,
+                  value,
+                })),
+              })),
+            },
+          });
+        }
+        if (query.includes("UpdatePrivacyEntry")) {
+          const id = String(options?.variables?.id);
+          const fields = (
+            options?.variables?.metaobject as {
+              fields: Array<{ key: string; value: string }>;
+            }
+          ).fields;
+          const request = requests.find((entry) => entry.id === id);
+          if (request) {
+            for (const field of fields) {
+              request.fields[field.key as keyof typeof request.fields] =
+                field.value;
+            }
+          }
+          return json({ metaobjectUpdate: { userErrors: [] } });
+        }
+        throw new Error(`Unexpected query: ${query}`);
+      },
+    };
+
+    await eraseCustomer(admin, "9", "shared@example.com");
+    expect(requests[0]?.fields.customer_id).toBe("8");
+    expect(requests[0]?.fields.email).toBe("shared@example.com");
+    expect(requests[1]?.fields.email).toBe("redacted");
+  });
+
+  it("waits at most once per reserved GraphQL call", async () => {
+    const waits: number[] = [];
+    setThrottleSleepForTests(async (ms) => {
+      waits.push(ms);
+    });
+    let calls = 0;
+    const deficit = {
+      throttleStatus: {
+        maximumAvailable: 1000,
+        currentlyAvailable: 100,
+        restoreRate: 50,
+      },
+    };
+    const admin: AdminGraphqlClient = {
+      async graphql(query) {
+        calls += 1;
+        const data = (() => {
+          if (query.includes("CustomerAppMetafields")) {
+            return {
+              customer: {
+                id: "gid://shopify/Customer/9",
+                metafields: {
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                  nodes: [],
+                },
+              },
+            };
+          }
+          if (query.includes("KlaviyoOutboxDefinition")) {
+            return { metaobjectDefinitionByType: { id: "def" } };
+          }
+          if (query.includes("ListKlaviyoOutbox")) {
+            return {
+              metaobjects: {
+                pageInfo: { hasNextPage: false, endCursor: null },
+                nodes: [],
+              },
+            };
+          }
+          if (query.includes("ErasureShopId")) {
+            return { shop: { id: "gid://shopify/Shop/1" } };
+          }
+          if (query.includes("DeleteShopMetafield")) {
+            return { metafieldsDelete: { userErrors: [] } };
+          }
+          if (query.includes("ImportBatchDefinition")) {
+            return {
+              metaobjectDefinitionByType: {
+                id: "def",
+                fieldDefinitions: IMPORT_FIELDS,
+              },
+            };
+          }
+          if (query.includes("ImportBatches")) {
+            return {
+              shop: { id: "gid://shopify/Shop/1" },
+              metaobjects: {
+                pageInfo: { hasNextPage: false, endCursor: null },
+                nodes: [],
+              },
+            };
+          }
+          if (query.includes("PrivacyDefinition")) {
+            return { metaobjectDefinitionByType: { id: "def" } };
+          }
+          if (query.includes("ListPrivacyEntries")) {
+            return {
+              metaobjects: {
+                pageInfo: { hasNextPage: false, endCursor: null },
+                nodes: [],
+              },
+            };
+          }
+          throw new Error(`Unexpected query: ${query}`);
+        })();
+        return Response.json({ data, extensions: { cost: deficit } });
+      },
+    };
+    await eraseCustomer(admin, "9");
+    expect(calls).toBeGreaterThan(0);
+    expect(waits).toHaveLength(calls);
+  });
 });
+
+describe("stored analytics metadata", () => {
+  it("keeps stored surface through ID-only reconciliation", () => {
+    const window = new Window({ url: "https://shop.example/" });
+    (globalThis as unknown as { window: Window }).window = window;
+    window.eval(
+      readFileSync(
+        join(root, "extensions/saved-items/assets/saved-items-confirm.js"),
+        "utf8",
+      ),
+    );
+    const confirm = (
+      window as unknown as {
+        SavedItemsConfirm: {
+          paintHeld: (
+            held: Array<Record<string, unknown>>,
+            incoming: Array<Record<string, unknown>>,
+          ) => Array<Record<string, unknown>>;
+        };
+      }
+    ).SavedItemsConfirm;
+    const painted = confirm.paintHeld(
+      [
+        {
+          p: "11",
+          v: "22",
+          t: "2026-12-22T12:00:00.000Z",
+          pr: { amount: "19.99", currency: "GBP" },
+          w: "bag",
+          at: 1,
+        },
+      ],
+      [{ p: "11", v: "22" }],
+    );
+    expect(painted[0]?.w).toBe("bag");
+    expect(painted[0]?.pr).toEqual({ amount: "19.99", currency: "GBP" });
+  });
+
+  it("builds a removal from the displayed size-change variant and price", async () => {
+    const window = new Window({ url: "https://shop.example/apps/saved-items" });
+    window.document.body.innerHTML = `
+      <script type="application/json" data-saved-items-state>${JSON.stringify({
+        marketKey: "640264ab53e5",
+        signedIn: true,
+        customerId: "101",
+        items: [
+          {
+            p: "11",
+            v: "22",
+            t: "2026-12-22T12:00:00.000Z",
+            w: "bag",
+            pr: { amount: "19.99", currency: "GBP" },
+          },
+        ],
+        proxyPath: "/apps/saved-items",
+        locale: "en",
+      })}</script>
+    `;
+    const published: Array<{ name: string; data: Record<string, unknown> }> = [];
+    (window as unknown as { Shopify: unknown }).Shopify = {
+      analytics: {
+        publish(name: string, data: Record<string, unknown>) {
+          published.push({ name, data });
+        },
+      },
+    };
+    window.fetch = (async () =>
+      new Response(JSON.stringify({ items: [], count: 0 }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      })) as unknown as typeof window.fetch;
+    (globalThis as unknown as { window: Window }).window = window;
+    (globalThis as unknown as { document: typeof window.document }).document =
+      window.document;
+    window.eval(
+      readFileSync(
+        join(root, "extensions/saved-items/assets/saved-items-analytics.js"),
+        "utf8",
+      ),
+    );
+    (
+      window as unknown as {
+        SavedItemsPage: { state: { items: Array<Record<string, unknown>> } };
+      }
+    ).SavedItemsPage = {
+      state: {
+        items: [
+          {
+            p: "11",
+            v: "33",
+            t: "2026-12-22T12:00:00.000Z",
+            w: "bag",
+            pr: { amount: "24.00", currency: "GBP" },
+          },
+        ],
+      },
+    };
+    await window.fetch("/apps/saved-items/remove", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        marketKey: "640264ab53e5",
+        productId: "11",
+        surface: "saved-page",
+      }),
+    });
+    const removal = published.find((entry) => entry.name === "saved_items:remove");
+    expect(removal?.data.surface).toBe("bag");
+    expect(removal?.data.variant_id).toBe("33");
+    expect(removal?.data.price_amount).toBe("24.00");
+  });
+});
+
+describe("analytics URL matching", () => {
+  async function publishFrom(url: string) {
+    const window = new Window({ url: "https://shop.example/products/coat" });
+    window.document.body.innerHTML = `
+      <script type="application/json" data-saved-items-state>${JSON.stringify({
+        marketKey: "uk",
+        items: [],
+        proxyPath: "/apps/saved-items",
+        locale: "en",
+      })}</script>
+    `;
+    const published: string[] = [];
+    (window as unknown as { Shopify: unknown }).Shopify = {
+      analytics: {
+        publish(name: string) {
+          published.push(name);
+        },
+      },
+    };
+    window.fetch = (async () =>
+      new Response("{}", {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      })) as unknown as typeof window.fetch;
+    (globalThis as unknown as { window: Window }).window = window;
+    (globalThis as unknown as { document: typeof window.document }).document =
+      window.document;
+    window.eval(
+      readFileSync(
+        join(root, "extensions/saved-items/assets/saved-items-analytics.js"),
+        "utf8",
+      ),
+    );
+    await window.fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        productId: "11",
+        marketKey: "uk",
+        surface: "pdp",
+      }),
+    });
+    return published;
+  }
+
+  it("ignores a save URL on another origin", async () => {
+    expect(
+      await publishFrom("https://other.example/apps/saved-items/save"),
+    ).toEqual([]);
+  });
+
+  it("ignores a path that omits the proxy route separator", async () => {
+    expect(await publishFrom("/apps/saved-itemssave")).toEqual([]);
+  });
+});
+
+describe("pixel field presence", () => {
+  function loadPixel() {
+    const handlers: Record<string, (event: { customData: unknown }) => void> =
+      {};
+    const logs: unknown[][] = [];
+    return import("node:vm").then(({ runInNewContext }) => {
+      runInNewContext(readFileSync(join(root, "docs/saved-items-pixel.js"), "utf8"), {
+        analytics: {
+          subscribe(
+            name: string,
+            handler: (event: { customData: unknown }) => void,
+          ) {
+            handlers[name] = handler;
+          },
+        },
+        console: {
+          log: (...args: unknown[]) => {
+            logs.push(args);
+          },
+        },
+      });
+      return { handlers, logs };
+    });
+  }
+
+  it("rejects an item payload that omits documented fields", async () => {
+    const { handlers, logs } = await loadPixel();
+    handlers["saved_items:save"]?.({
+      customData: {
+        event_id: "e1",
+        schema_version: 1,
+        product_id: "11",
+        size_selected: false,
+      },
+    });
+    expect(logs.some((entry) => entry[0] === "saved_items_pixel_invalid")).toBe(
+      true,
+    );
+  });
+
+  it("rejects a page view that omits market and language", async () => {
+    const { handlers, logs } = await loadPixel();
+    handlers["saved_items:page_view"]?.({
+      customData: {
+        event_id: "e1",
+        schema_version: 1,
+      },
+    });
+    expect(logs.some((entry) => entry[0] === "saved_items_pixel_invalid")).toBe(
+      true,
+    );
+  });
+});
+
 
 

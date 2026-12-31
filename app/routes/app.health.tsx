@@ -37,11 +37,15 @@ export default function HealthPage() {
           </s-banner>
           <s-section heading="Klaviyo outbox">
             <s-paragraph>
-              Pending {summary.outbox.pending} · sent {summary.outbox.sent} ·
-              dead {summary.outbox.dead} · skipped {summary.outbox.skipped}
+              {summary.outbox.pending == null
+                ? "Outbox unreadable"
+                : `Pending ${summary.outbox.pending} · sent ${summary.outbox.sent} · dead ${summary.outbox.dead} · skipped ${summary.outbox.skipped}`}
             </s-paragraph>
             <s-paragraph>
-              Oldest pending age: {ageLabel(summary.outbox.oldestPendingAgeMs)}
+              Oldest pending age:{" "}
+              {summary.outbox.pending == null
+                ? "unreadable"
+                : ageLabel(summary.outbox.oldestPendingAgeMs)}
             </s-paragraph>
           </s-section>
           <s-section heading="Counts">
@@ -70,7 +74,10 @@ export default function HealthPage() {
                 : summary.failedImportBatches}
             </s-paragraph>
             <s-paragraph>
-              Pending erasure jobs: {summary.pendingErasureJobs.length}
+              Pending erasure jobs:{" "}
+              {summary.pendingErasureJobs == null
+                ? "unreadable"
+                : summary.pendingErasureJobs.length}
             </s-paragraph>
           </s-section>
         </>

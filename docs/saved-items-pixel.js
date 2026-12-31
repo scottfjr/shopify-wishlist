@@ -36,19 +36,26 @@ function unexpectedField(data, allowed) {
   return null;
 }
 
+function missingKey(data, keys) {
+  for (var i = 0; i < keys.length; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(data, keys[i])) return keys[i];
+  }
+  return null;
+}
+
 function validateItem(data) {
   if (!data || typeof data !== "object") return "payload missing";
   var extra = unexpectedField(data, ITEM_KEYS);
   if (extra) return extra;
+  var missing = missingKey(data, ITEM_KEYS);
+  if (missing) return missing;
   if (typeof data.event_id !== "string" || !data.event_id) return "event_id";
   if (data.schema_version !== 1) return "schema_version";
   if (typeof data.product_id !== "string" || !data.product_id) return "product_id";
   if (data.variant_id != null && typeof data.variant_id !== "string") {
     return "variant_id";
   }
-  if (data.market_key != null && typeof data.market_key !== "string") {
-    return "market_key";
-  }
+  if (typeof data.market_key !== "string") return "market_key";
   if (typeof data.size_selected !== "boolean") return "size_selected";
   if (data.price_amount != null && typeof data.price_amount !== "string") {
     return "price_amount";
@@ -56,12 +63,8 @@ function validateItem(data) {
   if (data.price_currency != null && typeof data.price_currency !== "string") {
     return "price_currency";
   }
-  if (data.language != null && typeof data.language !== "string") {
-    return "language";
-  }
-  if (data.surface != null && typeof data.surface !== "string") {
-    return "surface";
-  }
+  if (typeof data.language !== "string") return "language";
+  if (typeof data.surface !== "string") return "surface";
   return null;
 }
 
@@ -69,14 +72,12 @@ function validatePageView(data) {
   if (!data || typeof data !== "object") return "payload missing";
   var extra = unexpectedField(data, PAGE_KEYS);
   if (extra) return extra;
+  var missing = missingKey(data, PAGE_KEYS);
+  if (missing) return missing;
   if (typeof data.event_id !== "string" || !data.event_id) return "event_id";
   if (data.schema_version !== 1) return "schema_version";
-  if (data.market_key != null && typeof data.market_key !== "string") {
-    return "market_key";
-  }
-  if (data.language != null && typeof data.language !== "string") {
-    return "language";
-  }
+  if (typeof data.market_key !== "string") return "market_key";
+  if (typeof data.language !== "string") return "language";
   return null;
 }
 

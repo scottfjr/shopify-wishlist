@@ -824,18 +824,8 @@ export async function deleteOutboxEntryConfirmed(
   admin: AdminGraphqlClient,
   entry: Pick<OutboxIdentity, "id" | "handle">,
 ): Promise<void> {
-  const deleted = await adminJson<{
-    metaobjectDelete: {
-      deletedId: string | null;
-      userErrors: Array<{ message: string }>;
-    };
-  }>(admin, DELETE_ENTRY, { id: entry.id });
-  if (deleted.metaobjectDelete.userErrors.length || !deleted.metaobjectDelete.deletedId) {
-    throw new Error(
-      deleted.metaobjectDelete.userErrors.map((error) => error.message).join("; ") ||
-        "outbox delete was not confirmed",
-    );
-  }
+  // Keep the metaobject until the state metafield deletion is confirmed,
+  // so a later attempt can still rediscover the entry.
   const ownerId = await shopId(admin);
   const cleared = await adminJson<{
     metafieldsDelete: { userErrors: Array<{ message: string }> };
@@ -851,6 +841,18 @@ export async function deleteOutboxEntryConfirmed(
   if (cleared.metafieldsDelete.userErrors.length) {
     throw new Error(
       cleared.metafieldsDelete.userErrors.map((error) => error.message).join("; "),
+    );
+  }
+  const deleted = await adminJson<{
+    metaobjectDelete: {
+      deletedId: string | null;
+      userErrors: Array<{ message: string }>;
+    };
+  }>(admin, DELETE_ENTRY, { id: entry.id });
+  if (deleted.metaobjectDelete.userErrors.length || !deleted.metaobjectDelete.deletedId) {
+    throw new Error(
+      deleted.metaobjectDelete.userErrors.map((error) => error.message).join("; ") ||
+        "outbox delete was not confirmed",
     );
   }
 }

@@ -43,8 +43,11 @@ Guest actions publish on the same basis as signed-in actions.
 - `language`
 - `surface` (the stored `w` value), on remove events as well as saves
 
+Every field is present. `null` is permitted only for `variant_id`,
+`price_amount` and `price_currency`.
+
 The page-view event carries `event_id`, `schema_version`, `market_key`
-and `language`.
+and `language`. Every field is present.
 
 No personal identifiers appear in any event payload.
 
@@ -73,9 +76,10 @@ step with Scott.
 
 A successful expiry run writes a counts-only snapshot of every saved
 product per market, taken from the lists as they stand after the
-run's writes settle. The header metafield stores `producedAt` and
-market totals. Full product counts are sharded across further JSON
-metafields so no value exceeds Shopify's 128 KB JSON limit. The
+run's writes settle. The header metafield stores `producedAt`,
+market totals and the current generation. Full product counts are
+sharded under that generation so no value exceeds Shopify's 128 KB
+JSON limit. Shards are written first; the header is published last. The
 admin Analytics page shows the generation time and the top 20
 products per market. The CSV export carries every product and the
 same generation time, so a stale snapshot is never presented as
@@ -125,19 +129,26 @@ function unexpectedField(data, allowed) {
   return null;
 }
 
+function missingKey(data, keys) {
+  for (var i = 0; i < keys.length; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(data, keys[i])) return keys[i];
+  }
+  return null;
+}
+
 function validateItem(data) {
   if (!data || typeof data !== "object") return "payload missing";
   var extra = unexpectedField(data, ITEM_KEYS);
   if (extra) return extra;
+  var missing = missingKey(data, ITEM_KEYS);
+  if (missing) return missing;
   if (typeof data.event_id !== "string" || !data.event_id) return "event_id";
   if (data.schema_version !== 1) return "schema_version";
   if (typeof data.product_id !== "string" || !data.product_id) return "product_id";
   if (data.variant_id != null && typeof data.variant_id !== "string") {
     return "variant_id";
   }
-  if (data.market_key != null && typeof data.market_key !== "string") {
-    return "market_key";
-  }
+  if (typeof data.market_key !== "string") return "market_key";
   if (typeof data.size_selected !== "boolean") return "size_selected";
   if (data.price_amount != null && typeof data.price_amount !== "string") {
     return "price_amount";
@@ -145,12 +156,8 @@ function validateItem(data) {
   if (data.price_currency != null && typeof data.price_currency !== "string") {
     return "price_currency";
   }
-  if (data.language != null && typeof data.language !== "string") {
-    return "language";
-  }
-  if (data.surface != null && typeof data.surface !== "string") {
-    return "surface";
-  }
+  if (typeof data.language !== "string") return "language";
+  if (typeof data.surface !== "string") return "surface";
   return null;
 }
 
@@ -158,14 +165,12 @@ function validatePageView(data) {
   if (!data || typeof data !== "object") return "payload missing";
   var extra = unexpectedField(data, PAGE_KEYS);
   if (extra) return extra;
+  var missing = missingKey(data, PAGE_KEYS);
+  if (missing) return missing;
   if (typeof data.event_id !== "string" || !data.event_id) return "event_id";
   if (data.schema_version !== 1) return "schema_version";
-  if (data.market_key != null && typeof data.market_key !== "string") {
-    return "market_key";
-  }
-  if (data.language != null && typeof data.language !== "string") {
-    return "language";
-  }
+  if (typeof data.market_key !== "string") return "market_key";
+  if (typeof data.language !== "string") return "language";
   return null;
 }
 
