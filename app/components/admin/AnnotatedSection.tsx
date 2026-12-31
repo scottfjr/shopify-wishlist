@@ -27,11 +27,17 @@ export function AnnotatedSection({
   );
 }
 
-export function SettingWarning({ damaged }: { damaged: boolean }) {
+export function SettingWarning({
+  damaged,
+  setting,
+}: {
+  damaged: boolean;
+  setting: string;
+}) {
   if (!damaged) return null;
   return (
     <s-banner tone="warning">
-      This setting is damaged. Repair or replace the value.
+      {setting} is damaged. Repair or replace the value.
     </s-banner>
   );
 }

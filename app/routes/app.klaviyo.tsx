@@ -9,6 +9,7 @@ import { resolvedKlaviyoListId } from "../lib/settings-document";
 import {
   PAGE_HEADINGS,
   klaviyoConfiguredState,
+  klaviyoIntegrationEnabled,
 } from "../lib/admin-presentation";
 import { logError } from "../lib/log.server";
 
@@ -21,7 +22,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   const { admin } = await authenticate.admin(request);
   const stored = await readStoredSettings(admin);
   const apiKeyPresent = Boolean(klaviyoApiKey());
-  const enabled = stored.parsed.klaviyoEnabled !== false;
+  const enabled = klaviyoIntegrationEnabled(stored.parsed);
   const listId = resolvedKlaviyoListId(stored.parsed);
   let delivery = null;
   let error: string | null = null;

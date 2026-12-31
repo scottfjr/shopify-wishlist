@@ -317,7 +317,7 @@ export default function SettingsPage() {
           title="Saved items limit"
           description="One value applies to every market separately. The system maximum of 500 cannot be raised here."
         >
-          <SettingWarning damaged={data.damage.savedItemsLimit} />
+          <SettingWarning damaged={data.damage.savedItemsLimit} setting="Saved items limit" />
           <label>
             Limit per market
             <input
@@ -328,7 +328,7 @@ export default function SettingsPage() {
         </AnnotatedSection>
 
         <AnnotatedSection title="Unavailable items">
-          <SettingWarning damaged={data.damage.unavailableItems} />
+          <SettingWarning damaged={data.damage.unavailableItems} setting="Unavailable items" />
           <label>
             Global display
             <select name="unavailableItems" defaultValue={data.unavailableItems}>
@@ -339,12 +339,12 @@ export default function SettingsPage() {
         </AnnotatedSection>
 
         <AnnotatedSection title="Retention and expiry">
-          <SettingWarning damaged={data.damage.retentionDays} />
+          <SettingWarning damaged={data.damage.retentionDays} setting="Retention period" />
           <label>
             Retention period in days
             <input name="retentionDays" defaultValue={data.retentionDays} />
           </label>
-          <SettingWarning damaged={data.damage.expiryEnabled} />
+          <SettingWarning damaged={data.damage.expiryEnabled} setting="Expiry" />
           <label>
             Expiry
             <select name="expiryEnabled" defaultValue={data.expiryEnabled}>
@@ -352,7 +352,7 @@ export default function SettingsPage() {
               <option value="off">Off</option>
             </select>
           </label>
-          <SettingWarning damaged={data.damage.importBatchRetentionDays} />
+          <SettingWarning damaged={data.damage.importBatchRetentionDays} setting="Import batch retention" />
           <label>
             Import batch retention in days
             <input
@@ -363,12 +363,12 @@ export default function SettingsPage() {
         </AnnotatedSection>
 
         <AnnotatedSection title="Klaviyo">
-          <SettingWarning damaged={data.damage.klaviyoListId} />
+          <SettingWarning damaged={data.damage.klaviyoListId} setting="Consent list ID" />
           <label>
             Consent list ID
             <input name="klaviyoListId" defaultValue={data.klaviyoListId} />
           </label>
-          <SettingWarning damaged={data.damage.sendImportEvents} />
+          <SettingWarning damaged={data.damage.sendImportEvents} setting="Send import events" />
           <label>
             Send import events
             <select name="sendImportEvents" defaultValue={data.sendImportEvents}>
@@ -380,7 +380,7 @@ export default function SettingsPage() {
             Leave import events off until the CRM team confirms their flows
             filter out historical events.
           </s-paragraph>
-          <SettingWarning damaged={data.damage.klaviyoEnabled} />
+          <SettingWarning damaged={data.damage.klaviyoEnabled} setting="Klaviyo integration" />
           <label>
             Klaviyo integration
             <select name="klaviyoEnabled" defaultValue={data.klaviyoEnabled}>
@@ -388,7 +388,7 @@ export default function SettingsPage() {
               <option value="off">Off</option>
             </select>
           </label>
-          <SettingWarning damaged={data.damage.klaviyoOutboxRetentionDays} />
+          <SettingWarning damaged={data.damage.klaviyoOutboxRetentionDays} setting="Sent outbox retention" />
           <label>
             Sent outbox retention in days
             <input
@@ -396,7 +396,7 @@ export default function SettingsPage() {
               defaultValue={data.klaviyoOutboxRetentionDays}
             />
           </label>
-          <SettingWarning damaged={data.damage.outboxPendingFaultHours} />
+          <SettingWarning damaged={data.damage.outboxPendingFaultHours} setting="Pending outbox fault threshold" />
           <label>
             Pending outbox fault threshold in hours
             <input
@@ -404,7 +404,7 @@ export default function SettingsPage() {
               defaultValue={data.outboxPendingFaultHours}
             />
           </label>
-          <SettingWarning damaged={data.damage.backInStockConsentLabels} />
+          <SettingWarning damaged={data.damage.backInStockConsentLabels} setting="Back-in-stock consent labels" />
           <label>
             Back-in-stock consent labels
             <textarea
@@ -432,7 +432,7 @@ export default function SettingsPage() {
               <s-paragraph>
                 {market.name} ({market.key})
               </s-paragraph>
-              <SettingWarning damaged={market.damage.enabled} />
+              <SettingWarning damaged={market.damage.enabled} setting={`${market.name} saved items`} />
               <label>
                 <input
                   type="checkbox"
@@ -441,7 +441,7 @@ export default function SettingsPage() {
                 />
                 Saved items on
               </label>
-              <SettingWarning damaged={market.damage.unavailableItems} />
+              <SettingWarning damaged={market.damage.unavailableItems} setting={`${market.name} unavailable items`} />
               <label>
                 Unavailable items
                 <select
@@ -453,7 +453,7 @@ export default function SettingsPage() {
                   <option value="hide">Hide</option>
                 </select>
               </label>
-              <SettingWarning damaged={market.damage.retentionDays} />
+              <SettingWarning damaged={market.damage.retentionDays} setting={`${market.name} retention override`} />
               <label>
                 Retention override in days
                 <input
@@ -461,7 +461,7 @@ export default function SettingsPage() {
                   defaultValue={market.retentionDays}
                 />
               </label>
-              <SettingWarning damaged={market.damage.expiryEnabled} />
+              <SettingWarning damaged={market.damage.expiryEnabled} setting={`${market.name} expiry override`} />
               <label>
                 Expiry override
                 <select
@@ -473,7 +473,7 @@ export default function SettingsPage() {
                   <option value="off">Off</option>
                 </select>
               </label>
-              <SettingWarning damaged={market.damage.klaviyoEnabled} />
+              <SettingWarning damaged={market.damage.klaviyoEnabled} setting={`${market.name} Klaviyo override`} />
               <label>
                 Klaviyo override
                 <select
@@ -485,7 +485,7 @@ export default function SettingsPage() {
                   <option value="off">Off</option>
                 </select>
               </label>
-              <SettingWarning damaged={market.damage.backInStockConsentLabels} />
+              <SettingWarning damaged={market.damage.backInStockConsentLabels} setting={`${market.name} back-in-stock consent labels`} />
               <label>
                 Back-in-stock consent labels override
                 <textarea
@@ -502,10 +502,16 @@ export default function SettingsPage() {
           title="Tile markers and footprint"
           description="Appearance and labels of the control are set in the theme editor."
         >
-          <SettingWarning damaged={data.damage.markers || data.damage.footprint} />
+          <SettingWarning damaged={data.damage.markers} setting="Tile markers" />
           {Object.entries(data.markers).map(([name, value]) => (
             <label key={name}>
               {name}
+              {name === "heartFootprintWidth" || name === "heartFootprintHeight" ? (
+                <SettingWarning
+                  damaged={data.damage.footprint}
+                  setting={name}
+                />
+              ) : null}
               {name === "productIdSources" || name === "surfaceRules" ? (
                 <textarea name={name} defaultValue={value} rows={8} />
               ) : (
