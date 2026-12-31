@@ -6,8 +6,15 @@ export const OUTBOX_TYPE = "$app:klaviyo_outbox";
 export const OUTBOX_STATE_NAMESPACE = "$app";
 export const MAX_DELIVERY_ATTEMPTS = 8;
 
-export type OutboxStatus = "pending" | "sent" | "dead" | "skipped";
+export type OutboxStatus =
+  | "pending"
+  | "sent"
+  | "dead"
+  | "skipped"
+  | "deleting";
 export type OutboxMessageType = "event" | "profile_summary";
+
+export type OutboxClaimHolder = "drain" | "erasure";
 
 export type OutboxState = {
   status: OutboxStatus;
@@ -15,7 +22,99 @@ export type OutboxState = {
   lastError: string | null;
   sentAt: string | null;
   nextAttemptAt: string | null;
+  claimedBy: OutboxClaimHolder | null;
+  claimedAt: string | null;
 };
+
+export const OUTBOX_CLAIM_MS = 2 * 60 * 1000;
+let outboxClaimMs = OUTBOX_CLAIM_MS;
+let drainClaimPauseForTests: Promise<void> | null = null;
+let erasureClaimPauseForTests: Promise<void> | null = null;
+let claimWriteAckDelayForTests: Promise<void> | null = null;
+let erasureOwnershipPauseForTests: Promise<void> | null = null;
+let drainClaimAcquirePauseForTests: Promise<void> | null = null;
+let drainClaimMarkPauseForTests: Promise<void> | null = null;
+let erasureDeletePauseForTests: Promise<void> | null = null;
+
+export function outboxClaimLifetimeMs(): number {
+  return outboxClaimMs;
+}
+
+export function setOutboxClaimMsForTests(ms: number | null): void {
+  outboxClaimMs = ms ?? OUTBOX_CLAIM_MS;
+}
+
+export function setDrainClaimPauseForTests(pause: Promise<void> | null): void {
+  drainClaimPauseForTests = pause;
+}
+
+export function setErasureClaimPauseForTests(pause: Promise<void> | null): void {
+  erasureClaimPauseForTests = pause;
+}
+
+export function setClaimWriteAckDelayForTests(delay: Promise<void> | null): void {
+  claimWriteAckDelayForTests = delay;
+}
+
+export function setErasureOwnershipPauseForTests(
+  pause: Promise<void> | null,
+): void {
+  erasureOwnershipPauseForTests = pause;
+}
+
+export function setDrainClaimAcquirePauseForTests(
+  pause: Promise<void> | null,
+): void {
+  drainClaimAcquirePauseForTests = pause;
+}
+
+export function setDrainClaimMarkPauseForTests(
+  pause: Promise<void> | null,
+): void {
+  drainClaimMarkPauseForTests = pause;
+}
+
+export function setErasureDeletePauseForTests(
+  pause: Promise<void> | null,
+): void {
+  erasureDeletePauseForTests = pause;
+}
+
+export async function waitForErasureDeletePauseForTests(): Promise<void> {
+  if (erasureDeletePauseForTests) await erasureDeletePauseForTests;
+}
+
+export async function waitForErasureOwnershipPauseForTests(): Promise<void> {
+  if (erasureOwnershipPauseForTests) await erasureOwnershipPauseForTests;
+}
+
+export async function waitForDrainClaimPauseForTests(): Promise<void> {
+  if (drainClaimPauseForTests) await drainClaimPauseForTests;
+}
+
+export async function waitForErasureClaimPauseForTests(): Promise<void> {
+  if (erasureClaimPauseForTests) await erasureClaimPauseForTests;
+}
+
+export function claimIsActive(
+  state: OutboxState,
+  nowMs = Date.now(),
+): boolean {
+  if (!state.claimedBy || !state.claimedAt) return false;
+  const claimed = Date.parse(state.claimedAt);
+  return Number.isFinite(claimed) && nowMs - claimed < outboxClaimMs;
+}
+
+export function claimCanFinishSend(
+  state: OutboxState,
+  timeoutMs: number,
+  nowMs = Date.now(),
+): boolean {
+  if (state.claimedBy !== "drain" || !state.claimedAt) return false;
+  const claimed = Date.parse(state.claimedAt);
+  if (!Number.isFinite(claimed)) return false;
+  return nowMs - claimed + timeoutMs <= outboxClaimMs;
+}
 
 export type OutboxEntry = {
   id: string;
@@ -90,6 +189,18 @@ const SHOP_ID = `#graphql
   }
 `;
 
+const LIST_CLAIM_STATE = `#graphql
+  query OutboxClaimMetafields($cursor: String) {
+    shop {
+      id
+      metafields(first: 50, after: $cursor, namespace: "$app") {
+        pageInfo { hasNextPage endCursor }
+        nodes { key value }
+      }
+    }
+  }
+`;
+
 const READ_STATE = `#graphql
   query KlaviyoOutboxState($key: String!) {
     shop {
@@ -130,6 +241,10 @@ const DELETE_STATE = `#graphql
 
 function stateKey(handle: string): string {
   return `klaviyo_outbox_${handle}`.slice(0, 64);
+}
+
+function deletingKey(handle: string): string {
+  return `klaviyo_del_${handle}`.slice(0, 64);
 }
 
 function sequenceKey(customerId: string): string {
@@ -447,22 +562,31 @@ function fieldMap(
   return map;
 }
 
+function pendingState(): OutboxState {
+  return {
+    status: "pending",
+    attempts: 0,
+    lastError: null,
+    sentAt: null,
+    nextAttemptAt: null,
+    claimedBy: null,
+    claimedAt: null,
+  };
+}
+
 function parseState(raw: string | null): OutboxState {
-  if (!raw) {
-    return {
-      status: "pending",
-      attempts: 0,
-      lastError: null,
-      sentAt: null,
-      nextAttemptAt: null,
-    };
-  }
+  // Missing state is pending only after a fresh read has confirmed the
+  // metaobject still exists and is unmarked. The send gate does that
+  // check; a listed row whose first state write has not landed can
+  // still deliver under D-090.
+  if (!raw) return pendingState();
   const parsed = JSON.parse(raw) as Partial<OutboxState>;
   return {
     status:
       parsed.status === "sent" ||
       parsed.status === "dead" ||
-      parsed.status === "skipped"
+      parsed.status === "skipped" ||
+      parsed.status === "deleting"
         ? parsed.status
         : "pending",
     attempts: typeof parsed.attempts === "number" ? parsed.attempts : 0,
@@ -470,6 +594,11 @@ function parseState(raw: string | null): OutboxState {
     sentAt: typeof parsed.sentAt === "string" ? parsed.sentAt : null,
     nextAttemptAt:
       typeof parsed.nextAttemptAt === "string" ? parsed.nextAttemptAt : null,
+    claimedBy:
+      parsed.claimedBy === "drain" || parsed.claimedBy === "erasure"
+        ? parsed.claimedBy
+        : null,
+    claimedAt: typeof parsed.claimedAt === "string" ? parsed.claimedAt : null,
   };
 }
 
@@ -655,9 +784,12 @@ async function readState(
     : await adminJson<{
         shop: { metafield: { value: string; compareDigest: string } | null };
       }>(admin, READ_STATE, { key: stateKey(handle) });
+  if (!data.shop.metafield?.value) {
+    return { state: pendingState(), digest: null };
+  }
   return {
-    state: parseState(data.shop.metafield?.value ?? null),
-    digest: data.shop.metafield?.compareDigest ?? null,
+    state: parseState(data.shop.metafield.value),
+    digest: data.shop.metafield.compareDigest ?? null,
   };
 }
 
@@ -666,13 +798,7 @@ async function initializeOutboxState(
   handle: string,
   ownerId: string,
 ): Promise<void> {
-  const pending: OutboxState = {
-    status: "pending",
-    attempts: 0,
-    lastError: null,
-    sentAt: null,
-    nextAttemptAt: null,
-  };
+  const pending: OutboxState = pendingState();
   try {
     const written = await writeState(admin, ownerId, handle, pending, null, true);
     if (written === "written") return;
@@ -728,6 +854,7 @@ export async function listOutboxEntries(
     for (const node of data.metaobjects.nodes) {
       const fields = fieldMap(node.fields);
       const stored = await readState(admin, node.handle);
+      const marked = await readDeletingMark(admin, node.handle);
       let payload: Record<string, unknown> = {};
       try {
         payload = JSON.parse(fields.payload ?? "{}") as Record<string, unknown>;
@@ -751,7 +878,9 @@ export async function listOutboxEntries(
         queueSeq: Number(fields.queue_seq ?? "0") || 0,
         languageSource:
           fields.language_source === "background" ? "background" : "shopper",
-        state: stored.state,
+        state: marked
+          ? { ...stored.state, status: "deleting" }
+          : stored.state,
         stateDigest: stored.digest,
       });
     }
@@ -759,6 +888,247 @@ export async function listOutboxEntries(
     cursor = data.metaobjects.pageInfo.endCursor;
   }
   return entries;
+}
+
+export type OutboxClaimResult =
+  | { outcome: "claimed"; state: OutboxState }
+  | { outcome: "held" }
+  | { outcome: "gone" };
+
+export async function claimOutboxEntry(
+  admin: AdminGraphqlClient,
+  handle: string,
+  holder: OutboxClaimHolder,
+): Promise<OutboxClaimResult> {
+  const data = await adminJson<{
+    metaobjectByHandle: { id: string; handle: string } | null;
+  }>(admin, READ_ENTRY, {
+    handle: { type: OUTBOX_TYPE, handle },
+  });
+  if (!data.metaobjectByHandle) return { outcome: "gone" };
+  if (holder === "drain" && drainClaimAcquirePauseForTests) {
+    await drainClaimAcquirePauseForTests;
+  }
+  if (await readDeletingMark(admin, handle)) {
+    if (holder !== "erasure") return { outcome: "held" };
+    const marked = await readState(admin, handle);
+    return { outcome: "claimed", state: marked.state };
+  }
+  if (holder === "drain" && drainClaimMarkPauseForTests) {
+    await drainClaimMarkPauseForTests;
+  }
+  const stored = await readState(admin, handle);
+  const stillThere = await adminJson<{
+    metaobjectByHandle: { id: string; handle: string } | null;
+  }>(admin, READ_ENTRY, {
+    handle: { type: OUTBOX_TYPE, handle },
+  });
+  if (!stillThere.metaobjectByHandle) return { outcome: "gone" };
+  if (await readDeletingMark(admin, handle)) {
+    if (holder !== "erasure") return { outcome: "held" };
+  }
+  if (claimIsActive(stored.state) && stored.state.claimedBy !== holder) {
+    return { outcome: "held" };
+  }
+  if (holder === "drain" && stored.state.status !== "pending") {
+    return { outcome: "held" };
+  }
+  const ownerId = await shopId(admin);
+  const claimed: OutboxState = {
+    ...stored.state,
+    claimedBy: holder,
+    claimedAt: new Date().toISOString(),
+  };
+  const written = await writeState(
+    admin,
+    ownerId,
+    handle,
+    claimed,
+    stored.digest,
+  );
+  if (written === "written") {
+    if (holder === "drain" && claimWriteAckDelayForTests) {
+      await claimWriteAckDelayForTests;
+    }
+    const persisted = await readState(admin, handle);
+    if (
+      persisted.state.claimedBy === holder &&
+      persisted.state.claimedAt &&
+      claimIsActive(persisted.state)
+    ) {
+      return { outcome: "claimed", state: persisted.state };
+    }
+    return { outcome: "held" };
+  }
+  return { outcome: "held" };
+}
+
+export type ErasureOwnership =
+  | { held: true; digest: string | null; state: OutboxState; marked: boolean }
+  | { held: false };
+
+export async function readErasureOwnership(
+  admin: AdminGraphqlClient,
+  handle: string,
+): Promise<ErasureOwnership> {
+  const data = await adminJson<{
+    metaobjectByHandle: { id: string; handle: string } | null;
+  }>(admin, READ_ENTRY, {
+    handle: { type: OUTBOX_TYPE, handle },
+  });
+  if (!data.metaobjectByHandle) return { held: false };
+  if (await readDeletingMark(admin, handle)) {
+    const marked = await readState(admin, handle);
+    return {
+      held: true,
+      digest: marked.digest,
+      state: marked.state,
+      marked: true,
+    };
+  }
+  const stored = await readState(admin, handle);
+  if (stored.state.status === "deleting" && stored.state.claimedBy === "erasure") {
+    return {
+      held: true,
+      digest: stored.digest,
+      state: stored.state,
+      marked: false,
+    };
+  }
+  if (stored.state.claimedBy === "erasure" && claimIsActive(stored.state)) {
+    return {
+      held: true,
+      digest: stored.digest,
+      state: stored.state,
+      marked: false,
+    };
+  }
+  return { held: false };
+}
+
+export async function transitionErasureClaimToDeleting(
+  admin: AdminGraphqlClient,
+  handle: string,
+  ownership: Extract<ErasureOwnership, { held: true }>,
+): Promise<boolean> {
+  if (ownership.marked || ownership.state.status === "deleting") return true;
+  const ownerId = await shopId(admin);
+  const written = await writeState(
+    admin,
+    ownerId,
+    handle,
+    { ...ownership.state, status: "deleting" },
+    ownership.digest,
+  );
+  if (written !== "written") return false;
+  await writeDeletingMark(admin, ownerId, handle);
+  return true;
+}
+
+async function deleteDrainClaimState(
+  admin: AdminGraphqlClient,
+  handle: string,
+): Promise<void> {
+  const ownerId = await shopId(admin);
+  const cleared = await adminJson<{
+    metafieldsDelete: { userErrors: Array<{ message: string }> };
+  }>(admin, DELETE_STATE, {
+    metafields: [
+      {
+        ownerId,
+        namespace: OUTBOX_STATE_NAMESPACE,
+        key: stateKey(handle),
+      },
+    ],
+  });
+  if (cleared.metafieldsDelete.userErrors.length) {
+    throw new Error(
+      cleared.metafieldsDelete.userErrors.map((error) => error.message).join("; "),
+    );
+  }
+}
+
+export async function collectOrphanedClaimStates(
+  admin: AdminGraphqlClient,
+): Promise<void> {
+  let cursor: string | null = null;
+  for (;;) {
+    const data: {
+      shop: {
+        metafields: {
+          pageInfo: { hasNextPage: boolean; endCursor: string | null };
+          nodes: Array<{ key: string; value: string | null }>;
+        };
+      };
+    } = await adminJson(admin, LIST_CLAIM_STATE, { cursor });
+    for (const node of data.shop.metafields.nodes) {
+      if (!node.key.startsWith("klaviyo_outbox_") || !node.value) continue;
+      const state = parseState(node.value);
+      if (!state.claimedBy) continue;
+      const handle = node.key.slice("klaviyo_outbox_".length);
+      try {
+        const entry = await adminJson<{
+          metaobjectByHandle: { id: string; handle: string } | null;
+        }>(admin, READ_ENTRY, {
+          handle: { type: OUTBOX_TYPE, handle },
+        });
+        if (entry.metaobjectByHandle) continue;
+        await deleteDrainClaimState(admin, handle);
+      } catch (error) {
+        logError("klaviyo_orphan_claim_cleanup_failed", {
+          error: error instanceof Error ? error.message : String(error),
+          handle,
+        });
+      }
+    }
+    if (!data.shop.metafields.pageInfo.hasNextPage) break;
+    cursor = data.shop.metafields.pageInfo.endCursor;
+  }
+}
+
+export async function releaseDrainClaim(
+  admin: AdminGraphqlClient,
+  handle: string,
+): Promise<void> {
+  const stored = await readState(admin, handle);
+  let entry: { metaobjectByHandle: { id: string; handle: string } | null };
+  try {
+    entry = await adminJson<{
+      metaobjectByHandle: { id: string; handle: string } | null;
+    }>(admin, READ_ENTRY, {
+      handle: { type: OUTBOX_TYPE, handle },
+    });
+  } catch (error) {
+    logError("klaviyo_claim_release_unknown", {
+      error: error instanceof Error ? error.message : String(error),
+      handle,
+    });
+    return;
+  }
+  const marked = await readDeletingMark(admin, handle).catch(() => null);
+  if (marked === null) {
+    logError("klaviyo_claim_release_unknown", {
+      error: "deletion mark unreadable",
+      handle,
+    });
+    return;
+  }
+  if (!entry.metaobjectByHandle || marked) {
+    if (stored.digest && stored.state.claimedBy === "drain") {
+      await deleteDrainClaimState(admin, handle);
+    }
+    return;
+  }
+  if (!stored.digest) return;
+  if (stored.state.claimedBy !== "drain") return;
+  const ownerId = await shopId(admin);
+  await writeState(
+    admin,
+    ownerId,
+    handle,
+    { ...stored.state, claimedBy: null, claimedAt: null },
+    stored.digest,
+  );
 }
 
 export async function updateOutboxState(
@@ -770,6 +1140,12 @@ export async function updateOutboxState(
   if (stored.state.status !== "pending" && entry.state.status === "pending") {
     return false;
   }
+  if (
+    claimIsActive(stored.state) &&
+    stored.state.claimedBy === "erasure"
+  ) {
+    return false;
+  }
   const ownerId = await shopId(admin);
   const written = await writeState(
     admin,
@@ -779,6 +1155,195 @@ export async function updateOutboxState(
     stored.digest,
   );
   return written === "written";
+}
+
+export type OutboxIdentity = {
+  id: string;
+  handle: string;
+  customerId: string | null;
+};
+
+export async function listOutboxIdentities(
+  admin: AdminGraphqlClient,
+): Promise<OutboxIdentity[]> {
+  await ensureOutboxDefinition(admin);
+  const entries: OutboxIdentity[] = [];
+  let cursor: string | null = null;
+  for (;;) {
+    const data: {
+      metaobjects: {
+        pageInfo: { hasNextPage: boolean; endCursor: string | null };
+        nodes: Array<{
+          id: string;
+          handle: string;
+          fields: Array<{ key: string; value: string | null }>;
+        }>;
+      };
+    } = await adminJson(admin, LIST_ENTRIES, { type: OUTBOX_TYPE, cursor });
+    for (const node of data.metaobjects.nodes) {
+      const fields = fieldMap(node.fields);
+      entries.push({
+        id: node.id,
+        handle: node.handle,
+        customerId: fields.customer_id
+          ? canonicalCustomerId(fields.customer_id)
+          : null,
+      });
+    }
+    if (!data.metaobjects.pageInfo.hasNextPage) break;
+    cursor = data.metaobjects.pageInfo.endCursor;
+  }
+  return entries;
+}
+
+export async function outboxEntryIsDeliverable(
+  admin: AdminGraphqlClient,
+  handle: string,
+): Promise<boolean> {
+  const marked = await readDeletingMark(admin, handle);
+  if (marked) return false;
+  const stored = await readState(admin, handle);
+  if (stored.state.status !== "pending") return false;
+  const data = await adminJson<{
+    metaobjectByHandle: { id: string; handle: string } | null;
+  }>(admin, READ_ENTRY, {
+    handle: { type: OUTBOX_TYPE, handle },
+  });
+  if (!data.metaobjectByHandle) return false;
+  return !(await readDeletingMark(admin, handle));
+}
+
+async function readDeletingMark(
+  admin: AdminGraphqlClient,
+  handle: string,
+): Promise<boolean> {
+  const data = await adminJson<{
+    shop: { metafield: { value: string } | null };
+  }>(admin, READ_STATE, { key: deletingKey(handle) });
+  return Boolean(data.shop.metafield?.value);
+}
+
+async function writeDeletingMark(
+  admin: AdminGraphqlClient,
+  ownerId: string,
+  handle: string,
+): Promise<void> {
+  const result = await adminJson<{
+    metafieldsSet: {
+      userErrors: Array<{ code?: string | null; message: string }>;
+    };
+  }>(admin, SET_STATE, {
+    metafields: [
+      {
+        ownerId,
+        namespace: OUTBOX_STATE_NAMESPACE,
+        key: deletingKey(handle),
+        type: "single_line_text_field",
+        value: "1",
+        compareDigest: null,
+      },
+    ],
+  });
+  if (!result.metafieldsSet.userErrors.length) return;
+  if (result.metafieldsSet.userErrors.some((error) => error.code === "STALE_OBJECT")) {
+    return;
+  }
+  throw new Error(
+    result.metafieldsSet.userErrors.map((error) => error.message).join("; "),
+  );
+}
+
+async function clearDeletingMark(
+  admin: AdminGraphqlClient,
+  ownerId: string,
+  handle: string,
+): Promise<void> {
+  const cleared = await adminJson<{
+    metafieldsDelete: { userErrors: Array<{ message: string }> };
+  }>(admin, DELETE_STATE, {
+    metafields: [
+      {
+        ownerId,
+        namespace: OUTBOX_STATE_NAMESPACE,
+        key: deletingKey(handle),
+      },
+    ],
+  });
+  if (cleared.metafieldsDelete.userErrors.length) {
+    logError("klaviyo_outbox_deleting_mark_delete_failed", {
+      error: cleared.metafieldsDelete.userErrors
+        .map((error) => error.message)
+        .join("; "),
+    });
+  }
+}
+
+async function markOutboxDeleting(
+  admin: AdminGraphqlClient,
+  handle: string,
+): Promise<void> {
+  if (await readDeletingMark(admin, handle)) return;
+  const ownerId = await shopId(admin);
+  // The deleting mark is a separate metafield so it survives state
+  // deletion. Missing state alone cannot identify a partial erasure.
+  await writeDeletingMark(admin, ownerId, handle);
+  const stored = await readState(admin, handle);
+  if (stored.state.status === "deleting") return;
+  const marked: OutboxState = { ...stored.state, status: "deleting" };
+  const written = await writeState(
+    admin,
+    ownerId,
+    handle,
+    marked,
+    stored.digest,
+  );
+  if (written === "written") return;
+  const again = await readState(admin, handle);
+  if (again.state.status === "deleting" || (await readDeletingMark(admin, handle))) {
+    return;
+  }
+  throw new Error("outbox delete mark was not confirmed");
+}
+
+export async function deleteOutboxEntryConfirmed(
+  admin: AdminGraphqlClient,
+  entry: Pick<OutboxIdentity, "id" | "handle">,
+): Promise<void> {
+  // Take the entry out of circulation before either deletion. The
+  // deleting mark stays until the metaobject is gone, so a failed
+  // second deletion cannot make a dead row look pending again.
+  await markOutboxDeleting(admin, entry.handle);
+  const ownerId = await shopId(admin);
+  const cleared = await adminJson<{
+    metafieldsDelete: { userErrors: Array<{ message: string }> };
+  }>(admin, DELETE_STATE, {
+    metafields: [
+      {
+        ownerId,
+        namespace: OUTBOX_STATE_NAMESPACE,
+        key: stateKey(entry.handle),
+      },
+    ],
+  });
+  if (cleared.metafieldsDelete.userErrors.length) {
+    throw new Error(
+      cleared.metafieldsDelete.userErrors.map((error) => error.message).join("; "),
+    );
+  }
+  await waitForErasureDeletePauseForTests();
+  const deleted = await adminJson<{
+    metaobjectDelete: {
+      deletedId: string | null;
+      userErrors: Array<{ message: string }>;
+    };
+  }>(admin, DELETE_ENTRY, { id: entry.id });
+  if (deleted.metaobjectDelete.userErrors.length || !deleted.metaobjectDelete.deletedId) {
+    throw new Error(
+      deleted.metaobjectDelete.userErrors.map((error) => error.message).join("; ") ||
+        "outbox delete was not confirmed",
+    );
+  }
+  await clearDeletingMark(admin, ownerId, entry.handle);
 }
 
 export async function deleteSentOutboxEntry(

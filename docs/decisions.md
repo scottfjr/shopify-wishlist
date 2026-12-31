@@ -1611,6 +1611,48 @@ enhancement and is not built here. A queue left by a quiet period would
 otherwise wait for the next shopper event. It belongs with the hosting
 decision, alongside the expiry schedule.
 
+## D-105 — Drain and erasure claim an outbox entry before acting
+
+Date: 31 Dec 2026
+Status: decided (Scott, Brief #11 round 5)
+
+D-086's singleton drain covers drain against drain. It does not
+cover drain against erasure. Before sending, the drain claims the
+entry by writing `claimedBy: drain` and `claimedAt` on the state
+metafield under compare-and-swap. Before deleting, the erasure
+claims the same state as `erasure`. Whoever holds an unexpired
+claim proceeds; the other skips and retries later. A claim left by
+a crashed holder expires after two minutes, the same lifetime as
+the enqueue reservation in D-087.
+
+The Klaviyo call carries a hard timeout. A send is not started once
+the drain claim is too old to finish that call before the claim
+expires, so an expired claim cannot be taken over while its send is
+still in flight. The remaining-time check uses the `claimedAt` that
+the successful compare-and-swap persisted, read back after the write,
+never a timestamp reconstructed after the acknowledgement. Immediately
+before deleting, the erasure confirms the persisted claim is still its
+own and unexpired, then transitions that same read to `deleting` by
+compare-and-swap against the digest from the ownership read. A stale
+digest means the state changed and the erasure does not proceed.
+Claiming writes state only when a fresh metaobject read still finds
+the entry, and only after the deletion mark is read again at creation
+time. A skipped drain that finds the entry gone or marked deletes the
+state its claim created, rather than resetting that state to pending.
+A rejected cleanup deletion leaves the claim standing for retry. When
+the entry's existence cannot be confirmed, release writes no state.
+Each drain also lists claim-state metafields directly. Claimed state
+whose metaobject is absent is deleted, with `userErrors` checked;
+state whose entry still exists is left alone.
+A skipped drain otherwise releases its claim only when the state
+metafield still exists and still carries that drain claim. Customer erasure
+skips entries a drain holds and leaves the job pending. The job is
+marked complete only when a final check, run after every other
+erasure step, finds no outbox entries for that customer, including
+sent entries still inside retention and anything queued during the
+run. Jobs held this way still fault after 7 days. `shop/redact` keeps
+its inline shop deletion.
+
 ## D-087 — Drain scan, reservation recovery, and process backoff
 
 Date: 24 Dec 2026
@@ -1671,7 +1713,10 @@ Status: decided for Brief #10 round 8
 The initial state write after the outbox row is created uses the same
 30 second request deadline as the rest of the enqueue sequence. A
 drain that sees the row before that state exists treats it as pending
-and can deliver the event. If the enqueue's create-only write then
+and can deliver the event, but only when a fresh read immediately
+before the transport call still finds the metaobject present and
+unmarked. Missing state on a missing metaobject is never deliverable.
+If the enqueue's create-only write then
 conflicts, or the write times out and a state for that row already
 exists, initialisation adopts the existing state, leaves whatever the
 drain recorded, closes the reservation, and continues to the profile
@@ -1895,4 +1940,123 @@ items page labels the same way as the sold-out, maximum-quantity,
 full-bag, and generic failure messages. It is not a theme-editor
 setting. The theme guide does not list the move messages, so it is
 unchanged.
+
+## D-103 — Brief #11 analytics, GDPR, monitoring and hardening
+
+Date: 31 Dec 2026
+Status: decided for Brief #11, including Scott's 31 Dec 2026 amendments
+
+Compliance webhooks are subscribed in `shopify.app.toml` and handled
+on `/webhooks/customers/data_request`, `/webhooks/customers/redact`
+and `/webhooks/shop/redact`. Framework webhook authentication rejects
+an invalid HMAC with 401. Shopify's `customers/redact` payload puts
+customer identity at the top level; `customers/data_request` nests it
+under `customer`. Both shapes are accepted.
+
+Data-request records, erasure jobs and expiry outcomes are `$app`
+metaobjects, following the change-log precedent. A data request is
+due 30 days after receipt. The handler records shop, identity, match
+and held categories, and sends nothing. An email-only request uses
+an exact-match `customers` query `email:"..."`. Exactly one matching
+customer supplies the id. Zero or several matches leave the match as
+not determinable, with the identity recorded as received. A failed
+lookup is recorded as `lookup_failed`, not as a confirmed empty
+result. If held categories cannot be read, the record stores
+`unreadable` rather than an empty list.
+
+`customers/redact` records an erasure job and returns. Work starts
+in-process on the next app activity for that shop, with
+`POST /scheduler/erasure` as the backstop, under the throttle
+reserve. `shop/redact` runs inline, because no app activity follows
+an uninstall. It erases outbox entries and their state metafields,
+`klaviyo_qseq_*` shop metafields, import batch records and their
+version metafields, data-request records and erasure job records,
+and deletes the shop session. If Admin API access is already gone,
+unreachable steps are logged no-ops and the handler still returns
+200.
+
+Customer erasure deletes every `$app` customer metafield, deletes
+that customer's outbox entries and queue-sequence metafield, replaces
+the customer id in import operations and results with `redacted`,
+and de-identifies that customer's data-request records. A completed
+erasure job is de-identified the same way. Erasure enqueues nothing
+to Klaviyo. Pending erasure jobs are listed in the admin with their
+age. Health faults when any erasure job has been pending more than
+7 days.
+
+Health reuses `SAVED_ITEMS_SCHEDULER_SECRET`. Faults are a dead
+outbox entry, an oldest pending entry older than
+`outboxPendingFaultHours` (default 24, change-logged), a failed or
+incomplete expiry run, a failed import batch, damaged settings, and
+a stale erasure job. Skipped outbox entries, unmatched-market
+refusals observed by the server, and diagnostic events are counts,
+not faults. AC-14 is met in part: the summary counts what the server
+observes. In-page ambiguity and render-time unmatched-market cases
+publish `saved_items:diagnostic`. A server-side proxy diagnostics
+endpoint is an OQ-1 handover item.
+
+Analytics event names are `saved_items:save`, `saved_items:remove`,
+`saved_items:move_to_bag`, `saved_items:move_from_bag`,
+`saved_items:page_view` and `saved_items:diagnostic`. The line item
+property key is `_saved_items`. The snapshot stores full counts; the
+admin shows the top 20 products per market; the CSV carries every
+product. The reference pixel is merchant custom-pixel code in
+`docs/analytics.md`. Mixpanel consumption of custom events is unknown
+from public documentation.
+
+`[network_access] allowed_sources = []` and
+`allowed_navigation_hosts = []`. Deploy and config-link round-trip
+remain live steps with Scott.
+
+The analytics snapshot header lives in `analytics_snapshot`. Full
+product counts are sharded under a generation identifier,
+`analytics_snapshot_{generation}_{n}`, so each JSON metafield stays
+under the 128 KB limit. A write stores every shard of the new
+generation first, then publishes the header last, pointing at that
+completed generation. Readers load only the header's generation, so a
+read concurrent with a write returns one generation, whole, under its
+own timestamp. After the header is published, cleanup keeps the
+previous generation so a reader that started on it can finish, and
+deletes only generations older than that previous one. Admin and CSV
+stamp `producedAt`. A successful expiry run rebuilds the snapshot
+from a bulk read taken after the run's writes settle.
+
+Remove analytics read `SavedItemsUICore.readState()` when that
+reconciled state is present, so a lagging listing embed cannot
+publish a removal with empty surface, variant and price. The
+embedded JSON remains the fallback when the core is not loaded.
+
+Outbox erasure writes a durable `klaviyo_del_{handle}` mark, then
+marks the state metafield `deleting`, before either deletion. The
+drain skips a deleting mark or deleting state at listing time, and
+immediately before each transport call it re-reads the entry: the
+metaobject must still exist, carry no deletion mark, and still be
+pending. Missing state means pending only when that same fresh read
+finds the metaobject present and unmarked. A missing metaobject at
+the gate is never deliverable. The deleting mark survives state
+deletion, so a dead entry cannot return to deliverable pending if
+the metaobject deletion then fails.
+
+Erasure wraps the Admin client so each GraphQL response waits for the
+throttle reserve once. Nested wrappers reuse the same reserved
+client, and customer-metafield helpers skip a second wait when that
+client is already reserved. One logical operation therefore waits at
+most once per reserve deficit.
+
+## D-104 — D-095 limitations reconfirmed
+
+Date: 31 Dec 2026
+Status: reconfirmed for Brief #11; OQ-1 handover stands
+
+Two enqueue paths can treat a create as published after a failed
+handle read. A thrown create (a timeout) reconciles once in the
+catch. Because `created` stays undefined, the later
+`userErrors`/missing-metaobject branch then reconciles a second time.
+A create that returns `userErrors` or no metaobject reconciles once.
+If the last reconciliation read fails, absence is not confirmed and
+the path is treated as published, so a later-visible event can be
+delivered after a removal, and an unresolved summary create still
+leaves no durable marker. No behaviour change is made in this brief.
+A durable queue service would change this layer. The limitations
+remain recorded for the hosting decision (OQ-1).
 

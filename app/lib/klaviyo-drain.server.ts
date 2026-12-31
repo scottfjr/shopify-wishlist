@@ -3,6 +3,7 @@ import { readCustomerContact } from "./klaviyo-customer.server";
 import {
   createEventBody,
   klaviyoRequest,
+  klaviyoRequestTimeout,
   profileImportBody,
 } from "./klaviyo-client.server";
 import { readKlaviyoEventsConfig } from "./klaviyo-config.server";
@@ -15,10 +16,16 @@ import {
   MAX_DELIVERY_ATTEMPTS,
   abandonStaleReservations,
   canonicalCustomerId,
+  claimCanFinishSend,
+  claimOutboxEntry,
+  collectOrphanedClaimStates,
   deleteSentOutboxEntry,
+  releaseDrainClaim,
   listOutboxEntries,
+  outboxEntryIsDeliverable,
   readQueueReservations,
   updateOutboxState,
+  waitForDrainClaimPauseForTests,
   type OutboxEntry,
   type OutboxState,
 } from "./klaviyo-outbox.server";
@@ -44,13 +51,32 @@ const DEFAULT_RATE_LIMIT_MS = 60_000;
 
 type DeliveryResult =
   | { ok: true }
+  | { ok: false; skipped: true }
   | {
       ok: false;
+      skipped: false;
       retry: boolean;
       error: string;
       status: number;
       retryAfterMs: number | null;
     };
+
+async function stillDeliverable(
+  admin: AdminGraphqlClient,
+  handle: string,
+): Promise<boolean> {
+  try {
+    return await outboxEntryIsDeliverable(admin, handle);
+  } catch (error) {
+    // An unreadable gate is not a confirmed send. Leave the entry for
+    // the next drain or for erasure.
+    logError("klaviyo_delivery_gate_unreadable", {
+      error: error instanceof Error ? error.message : String(error),
+      handle,
+    });
+    return false;
+  }
+}
 
 type PassResult = "progress" | "idle" | "halt";
 
@@ -236,6 +262,7 @@ async function deliverEvent(
   if (!config) {
     return {
       ok: false,
+      skipped: false,
       retry: true,
       error: "not configured",
       status: 0,
@@ -253,6 +280,12 @@ async function deliverEvent(
       payload.language = payload.language ?? null;
     }
   }
+  if (!(await stillDeliverable(admin, entry.handle))) {
+    return { ok: false, skipped: true };
+  }
+  if (!claimCanFinishSend(entry.state, klaviyoRequestTimeout())) {
+    return { ok: false, skipped: true };
+  }
   const result = await klaviyoRequest(
     config,
     "/api/events",
@@ -268,6 +301,7 @@ async function deliverEvent(
   if (result.status === 202 || result.status === 200) return { ok: true };
   return {
     ok: false,
+    skipped: false,
     retry: result.status === 429 || result.status >= 500 || result.status === 0,
     error: result.body || `HTTP ${result.status}`,
     status: result.status,
@@ -296,6 +330,7 @@ async function deliverSummary(
   if (!config) {
     return {
       ok: false,
+      skipped: false,
       retry: true,
       error: "not configured",
       status: 0,
@@ -305,6 +340,7 @@ async function deliverSummary(
   if (!entry.customerId) {
     return {
       ok: false,
+      skipped: false,
       retry: false,
       error: "no email available",
       status: 0,
@@ -313,6 +349,12 @@ async function deliverSummary(
   }
   const list = await getList(admin, entry.customerId, entry.marketKey);
   const summary = summaryFromList(list);
+  if (!(await stillDeliverable(admin, entry.handle))) {
+    return { ok: false, skipped: true };
+  }
+  if (!claimCanFinishSend(entry.state, klaviyoRequestTimeout())) {
+    return { ok: false, skipped: true };
+  }
   const result = await klaviyoRequest(
     config,
     "/api/profile-import",
@@ -330,6 +372,7 @@ async function deliverSummary(
   }
   return {
     ok: false,
+    skipped: false,
     retry: result.status === 429 || result.status >= 500 || result.status === 0,
     error: result.body || `HTTP ${result.status}`,
     status: result.status,
@@ -366,6 +409,8 @@ async function settleFailure(
     lastError: error,
     status: attempts >= MAX_DELIVERY_ATTEMPTS ? "dead" : "pending",
     nextAttemptAt: new Date(Date.now() + backoffMs(attempts)).toISOString(),
+    claimedBy: null,
+    claimedAt: null,
   });
   if (!written) throw new Error("outbox state write was not confirmed");
 }
@@ -374,7 +419,7 @@ async function settleRateLimit(
   admin: AdminGraphqlClient,
   entries: OutboxEntry[],
   entry: OutboxEntry,
-  result: Extract<DeliveryResult, { ok: false }>,
+  result: Extract<DeliveryResult, { ok: false; skipped: false }>,
 ): Promise<"rate_limited" | "blocked"> {
   const wait = result.retryAfterMs ?? DEFAULT_RATE_LIMIT_MS;
   const until = Date.now() + wait;
@@ -391,6 +436,8 @@ async function settleRateLimit(
       ...entry.state,
       lastError: result.error,
       nextAttemptAt: new Date(until).toISOString(),
+      claimedBy: null,
+      claimedAt: null,
     });
   } catch (error) {
     logError("klaviyo_backoff_release_failed", {
@@ -404,7 +451,7 @@ async function settleRow(
   admin: AdminGraphqlClient,
   entries: OutboxEntry[],
   entry: OutboxEntry,
-): Promise<"continue" | "rate_limited" | "blocked"> {
+): Promise<"continue" | "skipped" | "rate_limited" | "blocked"> {
   try {
     if (!entry.customerId) {
       const written = await persistState(admin, entries, entry, {
@@ -431,40 +478,64 @@ async function settleRow(
         ...entry.state,
         status: "skipped",
         lastError: "no email available",
+        claimedBy: null,
+        claimedAt: null,
       });
       return written ? "continue" : "blocked";
     }
 
+    const claimed = await claimOutboxEntry(admin, entry.handle, "drain");
+    if (claimed.outcome !== "claimed") return "skipped";
+    const claimedEntry = {
+      ...entry,
+      state: claimed.state,
+    };
+    replaceEntry(entries, claimedEntry);
+    await waitForDrainClaimPauseForTests();
+
     const historical =
       entry.payload.historical === true || heldTooLong(entry, Date.now());
     const result =
-      entry.messageType === "profile_summary"
-        ? await deliverSummary(admin, entry, contact.email)
+      claimedEntry.messageType === "profile_summary"
+        ? await deliverSummary(admin, claimedEntry, contact.email)
         : await deliverEvent(
             admin,
-            entry,
+            claimedEntry,
             contact.email,
             contact.locale,
             historical,
           );
 
     if (result.ok) {
-      const written = await persistState(admin, entries, entry, {
-        ...entry.state,
+      const written = await persistState(admin, entries, claimedEntry, {
+        ...claimedEntry.state,
         status: "sent",
         lastError: null,
         sentAt: new Date().toISOString(),
         nextAttemptAt: null,
+        claimedBy: null,
+        claimedAt: null,
       });
       return written ? "continue" : "blocked";
     }
+    if (!result.ok && result.skipped) {
+      try {
+        await releaseDrainClaim(admin, claimedEntry.handle);
+      } catch (error) {
+        logError("klaviyo_claim_release_failed", {
+          error: error instanceof Error ? error.message : String(error),
+          handle: claimedEntry.handle,
+        });
+      }
+      return "skipped";
+    }
 
     if (result.status === 429) {
-      return settleRateLimit(admin, entries, entry, result);
+      return settleRateLimit(admin, entries, claimedEntry, result);
     }
 
     logError("klaviyo_delivery_failed", { error: result.error });
-    await settleFailure(admin, entries, entry, result.error);
+    await settleFailure(admin, entries, claimedEntry, result.error);
     return "continue";
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -484,6 +555,13 @@ async function drainPass(admin: AdminGraphqlClient): Promise<PassResult> {
     parsed.klaviyoOutboxRetentionDays ??
     parseSettingsDocument(null).klaviyoOutboxRetentionDays ??
     7;
+  try {
+    await collectOrphanedClaimStates(admin);
+  } catch (error) {
+    logError("klaviyo_orphan_claim_scan_failed", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
   let entries = await listOutboxEntries(admin);
   await sweepSent(admin, entries, retention);
   let scanned = await listConsistentOutbox(admin);
@@ -526,6 +604,7 @@ async function drainPass(admin: AdminGraphqlClient): Promise<PassResult> {
       blockedCustomers.add(customerKey(current));
       continue;
     }
+    if (outcome === "skipped") continue;
     progressed = true;
   }
 

@@ -335,7 +335,11 @@ describe("bag moves", () => {
     );
     const add = fetches.find((call) => call.url.includes("cart/add.js"));
     expect(add).toBeTruthy();
-    expect(JSON.parse(add!.body)).toEqual({ id: "111", quantity: 1 });
+    expect(JSON.parse(add!.body)).toEqual({
+      id: "111",
+      quantity: 1,
+      properties: { _saved_items: "1" },
+    });
     expect(fetches.every((call) => !call.url.includes("/apps/"))).toBe(true);
     expect(storedGuest(window)).toEqual([
       expect.objectContaining({
@@ -412,7 +416,11 @@ describe("bag moves", () => {
       expect(fetches.some((call) => call.url.includes("cart/add.js"))).toBe(true),
     );
     const add = fetches.find((call) => call.url.includes("cart/add.js"));
-    expect(JSON.parse(add!.body)).toEqual({ id: "112", quantity: 1 });
+    expect(JSON.parse(add!.body)).toEqual({
+      id: "112",
+      quantity: 1,
+      properties: { _saved_items: "1" },
+    });
   });
 
   it("AC-2 guest asks for a size and writes the chosen size before the add", async () => {
@@ -453,6 +461,7 @@ describe("bag moves", () => {
     expect(JSON.parse(fetches.find((call) => call.url.includes("cart/add.js"))!.body)).toEqual({
       id: "112",
       quantity: 1,
+      properties: { _saved_items: "1" },
     });
   });
 
@@ -553,7 +562,11 @@ describe("bag moves", () => {
       "Choose a size before moving this item to the bag.",
     );
     const add = fetches.find((call) => call.url.includes("cart/add.js"));
-    expect(JSON.parse(add!.body)).toEqual({ id: "111", quantity: 1 });
+    expect(JSON.parse(add!.body)).toEqual({
+      id: "111",
+      quantity: 1,
+      properties: { _saved_items: "1" },
+    });
     const moved = fetches.find((call) => call.url.includes("/moved-to-bag"));
     expect(moved).toBeTruthy();
     expect(JSON.parse(moved!.body)).toMatchObject({
@@ -2579,6 +2592,7 @@ describe("cart Liquid", () => {
     ) as Record<string, string>;
     const engine = new Liquid({ strictFilters: true, strictVariables: false });
     engine.registerFilter("t", (key: string) => locales[key] ?? key);
+    engine.registerFilter("asset_url", (file: string) => `/assets/${file}`);
     const source = readFileSync(
       join(root, "extensions/saved-items/blocks/saved-items-cart.liquid"),
       "utf8",

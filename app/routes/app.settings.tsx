@@ -128,6 +128,10 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       stored.parsed.klaviyoOutboxRetentionDays ??
         DEFAULT_SETTINGS.klaviyoOutboxRetentionDays,
     ),
+    outboxPendingFaultHours: String(
+      stored.parsed.outboxPendingFaultHours ??
+        DEFAULT_SETTINGS.outboxPendingFaultHours,
+    ),
     backInStockConsentLabels: JSON.stringify(
       stored.parsed.backInStockConsentLabels ?? {},
       null,
@@ -198,6 +202,7 @@ function readForm(form: FormData): SettingsFormInput {
     sendImportEvents: String(form.get("sendImportEvents") ?? ""),
     klaviyoEnabled: String(form.get("klaviyoEnabled") ?? ""),
     klaviyoOutboxRetentionDays: String(form.get("klaviyoOutboxRetentionDays") ?? ""),
+    outboxPendingFaultHours: String(form.get("outboxPendingFaultHours") ?? ""),
     klaviyoListId: String(form.get("klaviyoListId") ?? ""),
     backInStockConsentLabels: String(form.get("backInStockConsentLabels") ?? ""),
     markets,
@@ -365,6 +370,13 @@ export default function SettingsPage() {
             <input
               name="klaviyoOutboxRetentionDays"
               defaultValue={data.klaviyoOutboxRetentionDays}
+            />
+          </label>
+          <label>
+            Pending outbox fault threshold in hours
+            <input
+              name="outboxPendingFaultHours"
+              defaultValue={data.outboxPendingFaultHours}
             />
           </label>
           <label>

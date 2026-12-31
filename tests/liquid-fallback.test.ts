@@ -23,6 +23,7 @@ function createEngine(): Liquid {
   });
 
   engine.registerFilter("t", (key: string) => locales[key] ?? key);
+  engine.registerFilter("asset_url", (file: string) => `/assets/${file}`);
   return engine;
 }
 
@@ -260,6 +261,7 @@ describe("Liquid state block", () => {
         p: "111",
         v: "222",
         t: "2026-12-21T12:00:00.000Z",
+        w: null,
         pr: { amount: "10.00", currency: "GBP" },
       },
     ]);

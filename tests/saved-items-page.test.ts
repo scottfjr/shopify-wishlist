@@ -1879,6 +1879,7 @@ describe("fix round 7 saved page", () => {
         v: "111",
         t: "2026-12-22T10:00:00.000Z",
         pr: { amount: "25.00", currency: "GBP" },
+        w: null,
       },
     ]);
   });
@@ -2012,27 +2013,10 @@ describe("fix round 8 saved page", () => {
       const items =
         productId === "11"
           ? [
-              {
-                p: "22",
-                v: null,
-                t: "2026-01-01T00:00:00.000Z",
-                pr: { amount: "29.00", currency: "GBP" },
-              },
-              {
-                p: "11",
-                v: null,
-                t: "2026-12-22T12:00:00.000Z",
-                pr: { amount: "19.99", currency: "GBP" },
-              },
+              { p: "22", v: null },
+              { p: "11", v: null },
             ]
-          : [
-              {
-                p: "22",
-                v: null,
-                t: "2026-01-01T00:00:00.000Z",
-                pr: { amount: "29.00", currency: "GBP" },
-              },
-            ];
+          : [{ p: "22", v: null }];
       return new Response(
         JSON.stringify({ items, count: items.length, removed: null }),
         { status: 200, headers: { "content-type": "application/json" } },
@@ -2044,23 +2028,31 @@ describe("fix round 8 saved page", () => {
         click: () => void;
       }
     ).click();
-    await vi.waitFor(() =>
-      expect(
-        listing.sessionStorage.getItem("saved_items_confirmed_101_640264ab53e5"),
-      ).toBeTruthy(),
-    );
+    let capturedTwentyTwo: { p: string; t?: string; pr?: { amount: string } } | undefined;
+    await vi.waitFor(() => {
+      const pending = JSON.parse(
+        listing.sessionStorage.getItem("saved_items_confirmed_101_640264ab53e5") || "{}",
+      ) as { additions?: Array<{ p: string; t?: string; pr?: { amount: string } }> };
+      capturedTwentyTwo = pending.additions?.find((item) => item.p === "22");
+      expect(capturedTwentyTwo?.t).toBeTruthy();
+    });
     (
       listing.document
         .querySelector("[data-saved-items-product='11'] [data-saved-items-toggle]") as unknown as {
         click: () => void;
       }
     ).click();
+    let capturedEleven: { p: string; t?: string; pr?: { amount: string } } | undefined;
     await vi.waitFor(() => {
       const pending = JSON.parse(
         listing.sessionStorage.getItem("saved_items_confirmed_101_640264ab53e5") || "{}",
-      ) as { additions?: Array<{ p: string }> };
+      ) as { additions?: Array<{ p: string; t?: string; pr?: { amount: string } }> };
       expect(pending.additions?.map((item) => item.p)).toEqual(["22", "11"]);
+      capturedEleven = pending.additions?.find((item) => item.p === "11");
+      expect(capturedEleven?.t).toBeTruthy();
     });
+    expect(capturedTwentyTwo?.t).toBeTruthy();
+    expect(capturedEleven?.t).toBeTruthy();
 
     const pageWindow = loadPage(signedPage([]));
     for (let i = 0; i < listing.sessionStorage.length; i += 1) {
@@ -2106,10 +2098,68 @@ describe("fix round 8 saved page", () => {
     ).SavedItemsPage;
     const held = page.state.items.find((item) => item.p === "22");
     const saved = page.state.items.find((item) => item.p === "11");
-    expect(held?.t).toBe("2026-01-01T00:00:00.000Z");
+    expect(held?.t).toBe(capturedTwentyTwo?.t);
     expect(held?.pr).toEqual({ amount: "29.00", currency: "GBP" });
     expect(saved?.pr).toEqual({ amount: "19.99", currency: "GBP" });
-    expect(saved?.t).toBeTruthy();
+    expect(saved?.t).toBe(capturedEleven?.t);
+  });
+
+  it("keeps explicit replacement dates and prices after an ID-only save", async () => {
+    const pageWindow = loadPage(signedPage([]));
+    pageWindow.sessionStorage.setItem("saved_items_shopper_640264ab53e5", "101");
+    pageWindow.sessionStorage.setItem(
+      "saved_items_confirmed_101_640264ab53e5",
+      JSON.stringify({
+        customerId: "101",
+        marketKey: "640264ab53e5",
+        at: Date.now(),
+        additions: [
+          {
+            p: "11",
+            v: null,
+            t: "2026-03-03T03:03:03.000Z",
+            pr: { amount: "11.11", currency: "GBP" },
+          },
+        ],
+        held: [
+          {
+            p: "11",
+            v: null,
+            t: "2026-03-03T03:03:03.000Z",
+            pr: { amount: "11.11", currency: "GBP" },
+          },
+        ],
+      }),
+    );
+    pageWindow.eval(readAsset("saved-items-confirm.js"));
+    pageWindow.eval(readAsset("saved-items-ui-core.js"));
+    pageWindow.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          data: { nodes: [productFixture({ id: "11", title: "Coat" })] },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      )) as unknown as typeof pageWindow.fetch;
+    startPage(pageWindow);
+    await vi.waitFor(() =>
+      expect(pageWindow.document.body.textContent).toContain("Coat"),
+    );
+    const page = (
+      pageWindow as unknown as {
+        SavedItemsPage: {
+          state: {
+            items: Array<{
+              p: string;
+              t?: string;
+              pr: { amount: string; currency: string } | null;
+            }>;
+          };
+        };
+      }
+    ).SavedItemsPage;
+    const saved = page.state.items.find((item) => item.p === "11");
+    expect(saved?.t).toBe("2026-03-03T03:03:03.000Z");
+    expect(saved?.pr).toEqual({ amount: "11.11", currency: "GBP" });
   });
 });
 

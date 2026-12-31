@@ -57,6 +57,7 @@
       v: item.v == null ? null : item.v,
       t: item.t,
       pr: item.pr,
+      w: item.w == null ? null : item.w,
       at: item.at || fallback || Date.now(),
     };
     return copy;
@@ -154,6 +155,7 @@
         v: has.call(next, "v") ? next.v : item.v,
         t: has.call(next, "t") ? next.t : item.t,
         pr: has.call(next, "pr") ? next.pr : item.pr,
+        w: has.call(next, "w") ? next.w : item.w,
         at: item.at,
       });
     }
@@ -167,6 +169,7 @@
       v: has.call(item, "v") ? item.v : meta.v,
       t: has.call(item, "t") ? item.t : meta.t,
       pr: has.call(item, "pr") ? item.pr : meta.pr,
+      w: has.call(item, "w") ? item.w : meta.w,
       at: item.at || meta.at,
     };
   }
@@ -284,6 +287,7 @@
         v: has.call(item, "v") ? item.v : prev.v == null ? null : prev.v,
         t: has.call(item, "t") ? item.t : prev.t,
         pr: has.call(item, "pr") ? item.pr : prev.pr,
+        w: has.call(item, "w") ? item.w : prev.w,
       });
     }
     return out;

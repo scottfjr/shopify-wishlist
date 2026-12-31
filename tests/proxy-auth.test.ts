@@ -1,7 +1,6 @@
 import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
-  handlePingRequest,
   signAppProxyQuery,
   verifyAppProxyQuery,
 } from "../app/lib/proxy-auth.server";
@@ -40,67 +39,34 @@ describe("Shopify documented app proxy example", () => {
 });
 
 describe("AC-2 missing or invalid signature is refused", () => {
-  it("AC-2 refuses a request with no signature", async () => {
-    const request = new Request(
-      "https://app.example/apps/saved-items/ping?shop=shop-name.myshopify.com&logged_in_customer_id=1&path_prefix=%2Fapps%2Fsaved-items&timestamp=1317327555",
-    );
-    const response = await handlePingRequest(request, SECRET, NOW);
-    expect(response.status).toBe(401);
-    expect(await response.json()).toEqual({ error: "unauthorized" });
+  it("AC-2 refuses a request with no signature", () => {
+    const query =
+      "shop=shop-name.myshopify.com&logged_in_customer_id=1&path_prefix=%2Fapps%2Fsaved-items&timestamp=1317327555";
+    const result = verifyAppProxyQuery(query, SECRET, NOW);
+    expect(result).toMatchObject({ ok: false, status: 401 });
   });
 
-  it("AC-2 refuses a request with an invalid signature", async () => {
+  it("AC-2 refuses a request with an invalid signature", () => {
     const query = signedQuery();
     const tampered = query.replace(/signature=[0-9a-f]+/, "signature=deadbeef");
-    const request = new Request(
-      `https://app.example/apps/saved-items/ping?${tampered}`,
-    );
-    const response = await handlePingRequest(request, SECRET, NOW);
-    expect(response.status).toBe(401);
+    const result = verifyAppProxyQuery(tampered, SECRET, NOW);
+    expect(result).toMatchObject({ ok: false, status: 401 });
   });
 
-  it("AC-2 refuses a full-length well-formed signature that does not match", async () => {
+  it("AC-2 refuses a full-length well-formed signature that does not match", () => {
     const query = signedQuery({}, "a-different-test-secret");
     const signature = new URLSearchParams(query).get("signature");
     expect(signature).toMatch(/^[0-9a-f]{64}$/);
-
-    const request = new Request(
-      `https://app.example/apps/saved-items/ping?${query}`,
-    );
-    const response = await handlePingRequest(request, SECRET, NOW);
-    expect(response.status).toBe(401);
-    expect(await response.json()).toEqual({ error: "unauthorized" });
+    const result = verifyAppProxyQuery(query, SECRET, NOW);
+    expect(result).toMatchObject({ ok: false, status: 401 });
   });
 });
 
 describe("AC-3 stale timestamp is refused", () => {
-  it("AC-3 refuses a valid signature whose timestamp is older than 90 seconds", async () => {
+  it("AC-3 refuses a valid signature whose timestamp is older than 90 seconds", () => {
     const query = signedQuery({ timestamp: String(NOW - 91) });
-    const request = new Request(
-      `https://app.example/apps/saved-items/ping?${query}`,
-    );
-    const response = await handlePingRequest(request, SECRET, NOW);
-    expect(response.status).toBe(401);
-  });
-});
-
-describe("AC-4 body customer is ignored", () => {
-  it("AC-4 acts only for logged_in_customer_id when the body names another customer", async () => {
-    const query = signedQuery({ logged_in_customer_id: "42" });
-    const request = new Request(
-      `https://app.example/apps/saved-items/ping?${query}`,
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ customerId: "999", logged_in_customer_id: "999" }),
-      },
-    );
-    const response = await handlePingRequest(request, SECRET, NOW);
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({
-      loggedInCustomerId: "42",
-      shop: "shop-name.myshopify.com",
-    });
+    const result = verifyAppProxyQuery(query, SECRET, NOW);
+    expect(result).toMatchObject({ ok: false, status: 401 });
   });
 });
 

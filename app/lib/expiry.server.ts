@@ -20,6 +20,11 @@ import {
 import { readStoredSettingsWithCost } from "./settings.server";
 import { enqueueExpiryRemovals } from "./klaviyo-enqueue.server";
 import { scheduleKlaviyoDrain } from "./klaviyo-drain.server";
+import {
+  snapshotFromLists,
+  writeAnalyticsSnapshot,
+} from "./analytics-snapshot.server";
+import { appendExpiryOutcome } from "./privacy-records.server";
 
 export const EXPIRY_WRITE_BATCH = 25;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -669,6 +674,32 @@ export async function runExpiry(input: {
       callAdmin,
     );
     logInfo("expiry_run_completed", { ...report });
+    try {
+      const settled = await readBulkLists(input.admin, input.download);
+      await writeAnalyticsSnapshot(
+        input.admin,
+        snapshotFromLists(
+          settled.lists.map((list) => ({
+            marketKey: list.marketKey,
+            items: list.items,
+          })),
+        ),
+      );
+    } catch (error) {
+      logError("analytics_snapshot_failed", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    try {
+      await appendExpiryOutcome(input.admin, {
+        status: "complete",
+        actor: input.actor,
+      });
+    } catch (error) {
+      logError("expiry_outcome_write_failed", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
     scheduleKlaviyoDrain(input.admin);
     return report;
   } catch (error) {
@@ -690,7 +721,35 @@ export async function runExpiry(input: {
         },
         callAdmin,
       );
+      try {
+        await appendExpiryOutcome(input.admin, {
+          status: "incomplete",
+          actor: input.actor,
+          error: message,
+        });
+      } catch (outcomeError) {
+        logError("expiry_outcome_write_failed", {
+          error:
+            outcomeError instanceof Error
+              ? outcomeError.message
+              : String(outcomeError),
+        });
+      }
       return { incomplete: true };
+    }
+    try {
+      await appendExpiryOutcome(input.admin, {
+        status: "failed",
+        actor: input.actor,
+        error: message,
+      });
+    } catch (outcomeError) {
+      logError("expiry_outcome_write_failed", {
+        error:
+          outcomeError instanceof Error
+            ? outcomeError.message
+            : String(outcomeError),
+      });
     }
     throw error;
   } finally {

@@ -109,6 +109,9 @@
         at: new Date().toISOString(),
       }),
     );
+    if (typeof window !== "undefined" && window.SavedItemsAnalytics) {
+      window.SavedItemsAnalytics.diagnostic("ambiguous_size");
+    }
   }
 
   function attach(api) {

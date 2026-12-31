@@ -33,6 +33,8 @@ import {
 } from "./saved-items-surfaces";
 import { readSettingsDocument, readStoredSettings } from "./settings.server";
 import { resolveMarketSettings } from "./settings-document";
+import { recordUnmatchedMarket } from "./health-counters.server";
+import { scheduleErasureDrain } from "./erasure.server";
 
 export type ProxyAdminLoader = (
   shop: string,
@@ -247,11 +249,22 @@ export async function handleSaveRequest(
   customerIdFromBody(body);
   const input = parseWriteInput(body);
   if (!input.ok) {
+    if (!isMarketKey(body.marketKey)) {
+      try {
+        const admin = await getAdmin(verified.shop);
+        await recordUnmatchedMarket(admin);
+      } catch (error) {
+        logError("unmatched_market_count_failed", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
     return jsonError(400, "invalid_request");
   }
 
   try {
     const admin = await getAdmin(verified.shop);
+    scheduleErasureDrain(admin, verified.shop);
     const stored = await readWriteSettings(admin);
     const marketOff = await marketWriteGuard(admin, input.marketKey, stored);
     if (marketOff) return marketOff;
@@ -352,11 +365,22 @@ export async function handleRemoveRequest(
   customerIdFromBody(body);
   const input = parseWriteInput(body);
   if (!input.ok) {
+    if (!isMarketKey(body.marketKey)) {
+      try {
+        const admin = await getAdmin(verified.shop);
+        await recordUnmatchedMarket(admin);
+      } catch (error) {
+        logError("unmatched_market_count_failed", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
     return jsonError(400, "invalid_request");
   }
 
   try {
     const admin = await getAdmin(verified.shop);
+    scheduleErasureDrain(admin, verified.shop);
     const marketOff = await marketWriteGuard(admin, input.marketKey);
     if (marketOff) return marketOff;
     const surface = surfaceFrom(body, await extraSurfaces(admin));
@@ -398,124 +422,6 @@ export async function handleRemoveRequest(
   }
 }
 
-function seedFormHtml(query: string): string {
-  return `<!doctype html>
-<html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <title>Saved items seed</title>
-  </head>
-  <body>
-    <h1>Seed the signed-in customer</h1>
-    <p>Writes only for the customer Shopify signed on this proxy request.</p>
-    <form method="post" action="?${query}">
-      <label>productId <input name="productId" required /></label>
-      <label>variantId <input name="variantId" /></label>
-      <label>marketKey <input name="marketKey" required /></label>
-      <button type="submit">Seed</button>
-    </form>
-  </body>
-</html>`;
-}
-
-export async function handleSeedRequest(
-  request: Request,
-  clientSecret: string | undefined,
-  getAdmin: ProxyAdminLoader,
-  nowSeconds?: number,
-): Promise<Response> {
-  const verified = verifyAppProxyQuery(
-    queryStringFrom(request),
-    clientSecret,
-    nowSeconds,
-  );
-  if (!verified.ok) {
-    return jsonError(verified.status, "unauthorized");
-  }
-  if (!verified.loggedInCustomerId) {
-    return jsonError(401, "unauthorized");
-  }
-
-  if (request.method === "GET" || request.method === "HEAD") {
-    return new Response(seedFormHtml(queryStringFrom(request)), {
-      status: 200,
-      headers: { "content-type": "text/html; charset=utf-8" },
-    });
-  }
-
-  if (request.method !== "POST") {
-    return jsonError(405, "method_not_allowed");
-  }
-
-  const body = await readBody(request);
-  const suppliedCustomerId = body.customerId;
-  if (
-    suppliedCustomerId != null &&
-    String(suppliedCustomerId) !== "" &&
-    String(suppliedCustomerId) !== verified.loggedInCustomerId
-  ) {
-    return jsonError(401, "unauthorized");
-  }
-
-  const marketKey = body.marketKey;
-  const productId = String(body.productId ?? "");
-  const variantRaw = body.variantId;
-  const variantId =
-    variantRaw == null || variantRaw === "" ? null : String(variantRaw);
-
-  if (
-    !isMarketKey(marketKey) ||
-    !isShopifyResourceId(productId) ||
-    (variantId !== null && !isShopifyResourceId(variantId))
-  ) {
-    return jsonError(400, "invalid_request");
-  }
-
-  try {
-    const admin = await getAdmin(verified.shop);
-    const stored = await readWriteSettings(admin);
-    const marketOff = await marketWriteGuard(admin, marketKey, stored);
-    if (marketOff) return marketOff;
-    const limit = await limitWriteGuard(admin, stored);
-    if (limit instanceof Response) return limit;
-    const result = await addItem(
-      admin,
-      verified.loggedInCustomerId,
-      marketKey,
-      storefrontItem(productId, variantId, null),
-      limit.snapshot,
-    );
-    const saved = result.list.find((entry) => String(entry.p) === productId);
-    if (saved) {
-      await recordSavedItemSaved(
-        admin,
-        verified.loggedInCustomerId,
-        {
-          productId,
-          variantId,
-          marketKey,
-          surface: "pdp",
-          priceWhenSaved: null,
-        },
-        saved,
-        localeFrom(body),
-      );
-    }
-    scheduleKlaviyoDrain(admin);
-    return Response.json({
-      customerId: verified.loggedInCustomerId,
-      marketKey,
-      items: idsOnly(result.list),
-      count: result.list.length,
-    });
-  } catch (error) {
-    logError("saved_items_seed_failed", {
-      error: error instanceof Error ? error.message : String(error),
-    });
-    return jsonError(503, "unavailable");
-  }
-}
-
 export async function handleSizeRequest(
   request: Request,
   clientSecret: string | undefined,
@@ -542,11 +448,22 @@ export async function handleSizeRequest(
   customerIdFromBody(body);
   const input = parseWriteInput(body);
   if (!input.ok) {
+    if (!isMarketKey(body.marketKey)) {
+      try {
+        const admin = await getAdmin(verified.shop);
+        await recordUnmatchedMarket(admin);
+      } catch (error) {
+        logError("unmatched_market_count_failed", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
     return jsonError(400, "invalid_request");
   }
 
   try {
     const admin = await getAdmin(verified.shop);
+    scheduleErasureDrain(admin, verified.shop);
     const marketOff = await marketWriteGuard(admin, input.marketKey);
     if (marketOff) return marketOff;
     const list = await changeVariant(
@@ -640,11 +557,22 @@ export async function handleMergeRequest(
       : undefined;
   const payload = readMergePayload(body);
   if (!payload.ok || !isMarketKey(marketKey)) {
+    if (!isMarketKey(marketKey)) {
+      try {
+        const admin = await getAdmin(verified.shop);
+        await recordUnmatchedMarket(admin);
+      } catch (error) {
+        logError("unmatched_market_count_failed", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
     return jsonError(400, "invalid_request");
   }
 
   try {
     const admin = await getAdmin(verified.shop);
+    scheduleErasureDrain(admin, verified.shop);
     const stored = await readStoredSettings(admin);
     const resolved = resolveMarketSettings(stored.parsed, marketKey);
     if (!resolved.enabled) {
@@ -724,10 +652,21 @@ export async function handleMovedToBagRequest(
   customerIdFromBody(body);
   const input = parseWriteInput(body);
   if (!input.ok) {
+    if (!isMarketKey(body.marketKey)) {
+      try {
+        const admin = await getAdmin(verified.shop);
+        await recordUnmatchedMarket(admin);
+      } catch (error) {
+        logError("unmatched_market_count_failed", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
     return jsonError(400, "invalid_request");
   }
   try {
     const admin = await getAdmin(verified.shop);
+    scheduleErasureDrain(admin, verified.shop);
     const list = await getList(
       admin,
       verified.loggedInCustomerId,

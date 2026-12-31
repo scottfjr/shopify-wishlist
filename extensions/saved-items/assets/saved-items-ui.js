@@ -191,6 +191,7 @@
                 v: variantId,
                 t: new Date().toISOString(),
                 pr: priceWhenSaved,
+                w: surface,
               });
             }
             // Response IDs update metadata of products already held. They do

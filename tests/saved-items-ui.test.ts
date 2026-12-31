@@ -77,6 +77,7 @@ async function renderedPriceScript() {
   ) as Record<string, string>;
   const engine = new Liquid({ strictFilters: true, strictVariables: false });
   engine.registerFilter("t", (key: string) => locales[key] ?? key);
+  engine.registerFilter("asset_url", (file: string) => `/assets/${file}`);
   const source = readFileSync(
     join(root, "extensions/saved-items/blocks/save-item.liquid"),
     "utf8",

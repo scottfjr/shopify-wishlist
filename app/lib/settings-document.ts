@@ -16,6 +16,7 @@ export const DEFAULT_SETTINGS = {
   klaviyoEnabled: true,
   klaviyoOutboxRetentionDays: 7,
   klaviyoListId: "",
+  outboxPendingFaultHours: 24,
 };
 
 export const MARKER_DEFAULTS = {
@@ -109,6 +110,7 @@ export type SettingsDamage = {
   klaviyoEnabled: boolean;
   klaviyoOutboxRetentionDays: boolean;
   klaviyoListId: boolean;
+  outboxPendingFaultHours: boolean;
   backInStockConsentLabels: boolean;
   markers: boolean;
   footprint: boolean;
@@ -138,6 +140,7 @@ export type ParsedSettings = {
   klaviyoEnabled: boolean | null;
   klaviyoOutboxRetentionDays: number | null;
   klaviyoListId: string | null;
+  outboxPendingFaultHours: number | null;
   backInStockConsentLabels: Record<string, string>;
   markets: Record<string, MarketOverride>;
 };
@@ -173,6 +176,7 @@ function emptyDamage(): SettingsDamage {
     klaviyoEnabled: false,
     klaviyoOutboxRetentionDays: false,
     klaviyoListId: false,
+    outboxPendingFaultHours: false,
     backInStockConsentLabels: false,
     markers: false,
     footprint: false,
@@ -355,6 +359,7 @@ export function parseSettingsDocument(rawValue: string | null): ParsedSettings {
       klaviyoEnabled: DEFAULT_SETTINGS.klaviyoEnabled,
       klaviyoOutboxRetentionDays: DEFAULT_SETTINGS.klaviyoOutboxRetentionDays,
       klaviyoListId: DEFAULT_SETTINGS.klaviyoListId,
+      outboxPendingFaultHours: DEFAULT_SETTINGS.outboxPendingFaultHours,
       backInStockConsentLabels: {},
       markets: {},
     };
@@ -451,6 +456,14 @@ export function parseSettingsDocument(rawValue: string | null): ParsedSettings {
       klaviyoListId = raw.klaviyoListId.trim();
     }
   }
+  const outboxPendingFaultHours = parseRetention(
+    raw.outboxPendingFaultHours,
+    DEFAULT_SETTINGS.outboxPendingFaultHours,
+    () => {
+      damage.outboxPendingFaultHours = true;
+      logError("settings_damaged", { setting: "outboxPendingFaultHours" });
+    },
+  );
   const backInStockConsentLabels =
     parseConsentLabels(raw.backInStockConsentLabels, () => {
       damage.backInStockConsentLabels = true;
@@ -566,6 +579,7 @@ export function parseSettingsDocument(rawValue: string | null): ParsedSettings {
     klaviyoEnabled,
     klaviyoOutboxRetentionDays,
     klaviyoListId,
+    outboxPendingFaultHours,
     backInStockConsentLabels,
     markets,
   };
@@ -581,6 +595,7 @@ function damagedDocument(damage: SettingsDamage): ParsedSettings {
   damage.klaviyoEnabled = true;
   damage.klaviyoOutboxRetentionDays = true;
   damage.klaviyoListId = true;
+  damage.outboxPendingFaultHours = true;
   damage.backInStockConsentLabels = true;
   damage.markers = true;
   damage.footprint = true;
@@ -597,38 +612,46 @@ function damagedDocument(damage: SettingsDamage): ParsedSettings {
     klaviyoEnabled: null,
     klaviyoOutboxRetentionDays: null,
     klaviyoListId: null,
+    outboxPendingFaultHours: null,
     backInStockConsentLabels: {},
     markets: {},
   };
 }
 
-export function settingsAreDamaged(damage: SettingsDamage): boolean {
-  if (
-    damage.document ||
-    damage.savedItemsLimit ||
-    damage.unavailableItems ||
-    damage.retentionDays ||
-    damage.expiryEnabled ||
-    damage.importBatchRetentionDays ||
-    damage.sendImportEvents ||
-    damage.klaviyoEnabled ||
-    damage.klaviyoOutboxRetentionDays ||
-    damage.klaviyoListId ||
-    damage.backInStockConsentLabels ||
-    damage.markers ||
-    damage.footprint
-  ) {
-    return true;
+export function settingsDamageCount(damage: SettingsDamage): number {
+  let count = 0;
+  const flags: Array<keyof Omit<SettingsDamage, "markets">> = [
+    "document",
+    "savedItemsLimit",
+    "unavailableItems",
+    "retentionDays",
+    "expiryEnabled",
+    "importBatchRetentionDays",
+    "sendImportEvents",
+    "klaviyoEnabled",
+    "klaviyoOutboxRetentionDays",
+    "klaviyoListId",
+    "outboxPendingFaultHours",
+    "backInStockConsentLabels",
+    "markers",
+    "footprint",
+  ];
+  for (const flag of flags) {
+    if (damage[flag]) count += 1;
   }
-  return Object.values(damage.markets).some(
-    (entry) =>
-      entry.enabled ||
-      entry.unavailableItems ||
-      entry.retentionDays ||
-      entry.expiryEnabled ||
-      entry.klaviyoEnabled ||
-      entry.backInStockConsentLabels,
-  );
+  for (const entry of Object.values(damage.markets)) {
+    if (entry.enabled) count += 1;
+    if (entry.unavailableItems) count += 1;
+    if (entry.retentionDays) count += 1;
+    if (entry.expiryEnabled) count += 1;
+    if (entry.klaviyoEnabled) count += 1;
+    if (entry.backInStockConsentLabels) count += 1;
+  }
+  return count;
+}
+
+export function settingsAreDamaged(damage: SettingsDamage): boolean {
+  return settingsDamageCount(damage) > 0;
 }
 
 export function resolvedKlaviyoListId(parsed: ParsedSettings): string {

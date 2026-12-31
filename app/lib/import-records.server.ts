@@ -496,7 +496,7 @@ function fieldMap(
   return out;
 }
 
-function chunkJson(value: unknown): string[] {
+export function chunkJson(value: unknown): string[] {
   const raw = JSON.stringify(value);
   if (Buffer.byteLength(raw, "utf8") <= IMPORT_JSON_CHUNK_BYTES) {
     return [raw];
@@ -1334,4 +1334,34 @@ export async function deleteImportBatch(
     [creatingFieldKey(record.handle), deletingFieldKey(record.handle)],
     request,
   );
+}
+
+const UPDATE_OPERATIONS = `#graphql
+  mutation RewriteImportOperations($id: ID!, $metaobject: MetaobjectUpdateInput!) {
+    metaobjectUpdate(id: $id, metaobject: $metaobject) {
+      userErrors { message }
+    }
+  }
+`;
+
+export async function rewriteImportOperations(
+  admin: AdminGraphqlClient,
+  record: ImportBatchRecord,
+  operations: ImportOperation[],
+  request: AdminRequest = adminJson,
+): Promise<void> {
+  const chunks = chunkJson(operations);
+  const updated = await request<{
+    metaobjectUpdate: { userErrors: Array<{ message: string }> };
+  }>(admin, UPDATE_OPERATIONS, {
+    id: record.metaobjectId,
+    metaobject: {
+      fields: chunkFields("operations", chunks),
+    },
+  });
+  if (updated.metaobjectUpdate.userErrors.length) {
+    throw new Error(
+      updated.metaobjectUpdate.userErrors.map((error) => error.message).join("; "),
+    );
+  }
 }

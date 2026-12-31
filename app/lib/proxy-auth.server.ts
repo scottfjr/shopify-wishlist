@@ -102,12 +102,6 @@ function signaturesMatch(expectedHex: string, actual: string): boolean {
   return timingSafeEqual(expected, received);
 }
 
-export function isDevPingEnabled(
-  nodeEnv: string | undefined = process.env.NODE_ENV,
-): boolean {
-  return nodeEnv === "development";
-}
-
 export function verifyAppProxyQuery(
   queryString: string,
   clientSecret: string | undefined,
@@ -178,54 +172,6 @@ export function customerIdFromBody(body: unknown): null {
   // The body may name products and variants, never a customer.
   void body;
   return null;
-}
-
-export async function readIgnoredCustomerHint(request: Request): Promise<void> {
-  const contentType = request.headers.get("content-type") ?? "";
-  if (!contentType.includes("application/json") && !contentType.includes("form")) {
-    return;
-  }
-  try {
-    if (contentType.includes("application/json")) {
-      await request.clone().json();
-    } else {
-      await request.clone().formData();
-    }
-  } catch {
-    // A malformed body is ignored; identity still comes from the signed query.
-  }
-}
-
-export async function handlePingRequest(
-  request: Request,
-  clientSecret: string | undefined,
-  nowSeconds?: number,
-): Promise<Response> {
-  const url = new URL(request.url);
-  const queryString = url.search.startsWith("?")
-    ? url.search.slice(1)
-    : url.search;
-  const verified = verifyAppProxyQuery(queryString, clientSecret, nowSeconds);
-  if (!verified.ok) {
-    return Response.json(
-      { error: "unauthorized" },
-      { status: verified.status },
-    );
-  }
-
-  await readIgnoredCustomerHint(request);
-  if (request.method !== "GET" && request.method !== "HEAD") {
-    try {
-      customerIdFromBody(await request.clone().json());
-    } catch {
-      customerIdFromBody(null);
-    }
-  }
-
-  return Response.json({
-    loggedInCustomerId: verified.loggedInCustomerId,
-    shop: verified.shop,
-  });
 }
 
 export function signAppProxyQuery(

@@ -4,6 +4,15 @@ import {
 } from "./klaviyo-config.server";
 
 export const KLAVIYO_REQUEST_TIMEOUT_MS = 15_000;
+let klaviyoRequestTimeoutMs = KLAVIYO_REQUEST_TIMEOUT_MS;
+
+export function klaviyoRequestTimeout(): number {
+  return klaviyoRequestTimeoutMs;
+}
+
+export function setKlaviyoRequestTimeoutForTests(ms: number | null): void {
+  klaviyoRequestTimeoutMs = ms ?? KLAVIYO_REQUEST_TIMEOUT_MS;
+}
 
 export type KlaviyoHttpResult = {
   status: number;
@@ -41,7 +50,7 @@ async function defaultTransport(
 ): Promise<KlaviyoHttpResult> {
   const response = await fetch(url, {
     ...init,
-    signal: AbortSignal.timeout(KLAVIYO_REQUEST_TIMEOUT_MS),
+    signal: AbortSignal.timeout(klaviyoRequestTimeoutMs),
   });
   return {
     status: response.status,
@@ -72,7 +81,7 @@ export async function klaviyoRequest(
       new Promise<KlaviyoHttpResult>((_, reject) => {
         timer = setTimeout(() => {
           reject(new Error("Klaviyo request timed out"));
-        }, KLAVIYO_REQUEST_TIMEOUT_MS);
+        }, klaviyoRequestTimeoutMs);
       }),
     ]);
   } finally {
