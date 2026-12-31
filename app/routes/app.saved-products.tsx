@@ -8,6 +8,7 @@ import { readAnalyticsSnapshot } from "../lib/analytics-snapshot.server";
 import { lookupSavedProducts } from "../lib/admin-catalog.server";
 import {
   PAGE_HEADINGS,
+  SAVED_PRODUCTS_CSV_PATH,
   marketOptions,
   productsForMarket,
   selectedMarketKey,
@@ -55,8 +56,8 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
 export default function SavedProductsPage() {
   const { markets, marketKey, view, error } = useLoaderData<typeof loader>();
   const csvHref = marketKey
-    ? `/app/saved-products.csv?market=${encodeURIComponent(marketKey)}`
-    : "/app/saved-products.csv";
+    ? `${SAVED_PRODUCTS_CSV_PATH}?market=${encodeURIComponent(marketKey)}`
+    : SAVED_PRODUCTS_CSV_PATH;
 
   return (
     <s-page heading={PAGE_HEADINGS.savedProducts}>

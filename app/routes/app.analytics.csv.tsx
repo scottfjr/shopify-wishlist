@@ -8,7 +8,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   const market = url.searchParams.get("market");
   return redirect(
     market
-      ? `/app/saved-products.csv?market=${encodeURIComponent(market)}`
-      : "/app/saved-products.csv",
+      ? `/app/saved-products/csv?market=${encodeURIComponent(market)}`
+      : "/app/saved-products/csv",
   );
 };

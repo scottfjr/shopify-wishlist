@@ -1,6 +1,9 @@
 import type { AnalyticsSnapshot, ProductMarketCount } from "./analytics-snapshot.server";
 import type { MarketKeyRecord } from "./market-keys.server";
-import type { ParsedSettings } from "./settings-document";
+import {
+  resolveMarketSettings,
+  type ParsedSettings,
+} from "./settings-document";
 
 export const ADMIN_NAV = [
   { href: "/app", label: "Overview" },
@@ -26,6 +29,7 @@ export const PRODUCT_TABLE_HEADINGS = [
   "Availability",
 ] as const;
 
+export const SAVED_PRODUCTS_CSV_PATH = "/app/saved-products/csv";
 export const COUNTS_TAKEN_LABEL = "Counts taken at";
 export const NO_LONGER_AVAILABLE = "no longer available";
 export const NO_SNAPSHOT_MESSAGE =
@@ -197,6 +201,10 @@ export function savedProductsCsv(input: {
     );
   }
   return `${lines.join("\n")}\n`;
+}
+
+export function klaviyoIntegrationEnabled(parsed: ParsedSettings): boolean {
+  return resolveMarketSettings(parsed, "").klaviyoEnabled;
 }
 
 export function klaviyoConfiguredState(input: {
