@@ -5,6 +5,7 @@ import { AppProvider } from "@shopify/shopify-app-react-router/react";
 
 import { authenticate } from "../shopify.server";
 import { scheduleKlaviyoDrain } from "../lib/klaviyo-drain.server";
+import { ADMIN_NAV } from "../lib/admin-presentation";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const { admin, session } = await authenticate.admin(request);
@@ -22,13 +23,11 @@ export default function App() {
   return (
     <AppProvider apiKey={apiKey}>
       <s-app-nav>
-        <s-link href="/app">Home</s-link>
-        <s-link href="/app/settings">Settings</s-link>
-        <s-link href="/app/change-log">Change log</s-link>
-        <s-link href="/app/expiry">Expiry</s-link>
-        <s-link href="/app/privacy">Privacy</s-link>
-        <s-link href="/app/health">Health</s-link>
-        <s-link href="/app/analytics">Analytics</s-link>
+        {ADMIN_NAV.map((item) => (
+          <s-link key={item.href} href={item.href}>
+            {item.label}
+          </s-link>
+        ))}
       </s-app-nav>
       <Outlet />
     </AppProvider>

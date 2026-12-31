@@ -2060,3 +2060,73 @@ leaves no durable marker. No behaviour change is made in this brief.
 A durable queue service would change this layer. The limitations
 remain recorded for the hosting decision (OQ-1).
 
+
+## D-106 — Admin UX guideline files were absent at Brief #12
+
+Date: 31 Dec 2026
+Status: recorded for Brief #12
+
+The brief cites adopted guidelines in `admin-ux-gemini-31-dec/` and
+`admin-ux-gemini-31-dec/adjudication.md`. Those files were not in the
+clone, on `origin/main`, in the GitHub repository root, or in the
+Project store. This build follows the Polaris standards written in
+the brief itself and does not invent mockup content.
+
+## D-107 — Polaris React names map onto the existing web components
+
+Date: 31 Dec 2026
+Status: decided for Brief #12
+
+The built admin already uses Polaris web components. Switching to
+`@shopify/polaris` React would add a dependency and is not required
+to meet the written standards. Mapping:
+
+- `Page` → `s-page`, one per screen, at most one primary action
+- `Card` → `s-section`; sections are not nested
+- `IndexTable` + `IndexFilters` inside `Card padding="0"` →
+  `s-table` inside `s-section padding="none"`, with the market
+  selector as the table filter on Overview and Saved products
+- `Layout.AnnotatedSection` → `s-query-container` + `s-grid` with an
+  annotation column and a controls column, as Shopify's Layout
+  migration guide documents
+- App Bridge SaveBar → `data-save-bar` on the existing settings
+  `<Form>`, so Save still POSTs the same fields to the same action
+
+Settings fields stay native inputs so the existing FormData names
+and save path are unchanged. No `@shopify/polaris` package is added.
+
+## D-108 — Reversible Brief #12 presentation choices
+
+Date: 31 Dec 2026
+Status: decided for Brief #12
+
+Overview remains the landing page and keeps Sync markets, because
+that was an existing admin function. Old routes `/app/health`,
+`/app/analytics`, `/app/analytics/csv`, `/app/privacy`,
+`/app/change-log` and `/app/expiry` redirect to the new areas.
+
+The default selected market is the first switched-on market with a
+saved-items key, otherwise the first known market. A switched-off
+market stays in the selector and is labelled `off`.
+
+The setup checklist follows `docs/theme-integration.md`. Theme-editor
+steps have no completion state, because the app cannot read theme
+settings. The market-key step states how many listed markets have a
+saved-items key. The theme integration guide is served at
+`/app/guide` from the existing markdown.
+
+The Saved products CSV download uses the registered route
+`/app/saved-products/csv`. The legacy analytics CSV address redirects
+there.
+
+Saved-product titles and the "no longer available" label come from
+an Admin `nodes` lookup of `Product.title` and `Product.status`,
+plus the import path's `publishedOnPublication` check. A lookup that
+returns nothing is treated as deleted. A failed lookup does not
+invent that label. `snapshotCsv` is unchanged so Brief #11 tests
+still pass; Saved products exports a market-scoped CSV.
+
+The Settings page still edits `expiryEnabled` and
+`klaviyoOutboxRetentionDays`, which the current document and screen
+already hold, so settings editing stays reachable. Back-in-stock
+wording is re-presented and not otherwise changed.
