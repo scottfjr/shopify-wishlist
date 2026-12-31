@@ -65,6 +65,17 @@ const DELETE = `#graphql
   }
 `;
 
+const LIST_KEYS = `#graphql
+  query AnalyticsSnapshotKeys($cursor: String) {
+    shop {
+      metafields(first: 50, after: $cursor, namespace: "$app") {
+        pageInfo { hasNextPage endCursor }
+        nodes { key }
+      }
+    }
+  }
+`;
+
 export function snapshotFromLists(
   lists: Array<{ marketKey: string; items: SavedItem[] }>,
   producedAt = new Date().toISOString(),
@@ -184,13 +195,43 @@ async function deleteShardKeys(
   }
 }
 
-function previousShardKeys(header: SnapshotHeader | null): string[] {
-  if (!header || typeof header.shardCount !== "number" || header.shardCount < 1) {
-    return [];
-  }
+function generationPrefix(generation: string | undefined): string | null {
+  return generation ? `${ANALYTICS_SNAPSHOT_KEY}_${generation}_` : null;
+}
+
+function isLegacyShardKey(key: string): boolean {
+  return /^analytics_snapshot_\d+$/.test(key);
+}
+
+function keepShardKey(
+  key: string,
+  currentGeneration: string,
+  previous: SnapshotHeader | null,
+): boolean {
+  if (key === ANALYTICS_SNAPSHOT_KEY) return true;
+  const currentPrefix = generationPrefix(currentGeneration);
+  if (currentPrefix && key.startsWith(currentPrefix)) return true;
+  const previousPrefix = generationPrefix(previous?.generation);
+  if (previousPrefix && key.startsWith(previousPrefix)) return true;
+  if (previous && !previous.generation && isLegacyShardKey(key)) return true;
+  return false;
+}
+
+async function listSnapshotKeys(admin: AdminGraphqlClient): Promise<string[]> {
   const keys: string[] = [];
-  for (let index = 1; index <= header.shardCount; index += 1) {
-    keys.push(shardKey(index, header.generation));
+  let cursor: string | null = null;
+  for (;;) {
+    const data: {
+      shop: {
+        metafields: {
+          pageInfo: { hasNextPage: boolean; endCursor: string | null };
+          nodes: Array<{ key: string }>;
+        };
+      };
+    } = await adminJson(admin, LIST_KEYS, { cursor });
+    for (const node of data.shop.metafields.nodes) keys.push(node.key);
+    if (!data.shop.metafields.pageInfo.hasNextPage) break;
+    cursor = data.shop.metafields.pageInfo.endCursor;
   }
   return keys;
 }
@@ -236,7 +277,14 @@ export async function writeAnalyticsSnapshot(
       compareDigest: current.shop.metafield?.compareDigest ?? null,
     },
   ]);
-  await deleteShardKeys(admin, current.shop.id, previousShardKeys(previous));
+  // Keep the generation a reader may still be finishing. Remove only
+  // shards older than that previous published generation.
+  const stale = (await listSnapshotKeys(admin)).filter(
+    (key) =>
+      key.startsWith(`${ANALYTICS_SNAPSHOT_KEY}_`) &&
+      !keepShardKey(key, generation, previous),
+  );
+  await deleteShardKeys(admin, current.shop.id, stale);
 }
 
 export async function readAnalyticsSnapshot(

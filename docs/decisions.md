@@ -1970,10 +1970,24 @@ under the 128 KB limit. A write stores every shard of the new
 generation first, then publishes the header last, pointing at that
 completed generation. Readers load only the header's generation, so a
 read concurrent with a write returns one generation, whole, under its
-own timestamp. After the header is published, the previous
-generation's shards are deleted. Admin and CSV stamp `producedAt`. A
-successful expiry run rebuilds the snapshot from a bulk read taken
-after the run's writes settle.
+own timestamp. After the header is published, cleanup keeps the
+previous generation so a reader that started on it can finish, and
+deletes only generations older than that previous one. Admin and CSV
+stamp `producedAt`. A successful expiry run rebuilds the snapshot
+from a bulk read taken after the run's writes settle.
+
+Remove analytics read `SavedItemsUICore.readState()` when that
+reconciled state is present, so a lagging listing embed cannot
+publish a removal with empty surface, variant and price. The
+embedded JSON remains the fallback when the core is not loaded.
+
+Outbox erasure writes a durable `klaviyo_del_{handle}` mark, then
+marks the state metafield `deleting`, before either deletion. The
+drain skips a deleting mark or deleting state. Missing state on an
+unmarked row stays pending, because D-090 still treats a listed row
+whose first state write has not landed as deliverable. The deleting
+mark survives state deletion, so a dead entry cannot return to
+deliverable pending if the metaobject deletion then fails.
 
 Erasure wraps the Admin client so each GraphQL response waits for the
 throttle reserve once. Nested wrappers reuse the same reserved

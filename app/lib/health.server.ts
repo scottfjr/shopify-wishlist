@@ -56,6 +56,14 @@ export async function computeHealthSummary(
     outbox.dead = 0;
     outbox.skipped = 0;
     for (const entry of entries) {
+      if (
+        entry.state.status !== "pending" &&
+        entry.state.status !== "sent" &&
+        entry.state.status !== "dead" &&
+        entry.state.status !== "skipped"
+      ) {
+        continue;
+      }
       outbox[entry.state.status] = (outbox[entry.state.status] ?? 0) + 1;
       if (entry.state.status === "pending") {
         const age = nowMs - Date.parse(entry.enqueuedAt);

@@ -209,6 +209,19 @@ function mockExpiryAdmin(options: {
           extensions: { cost },
         });
       }
+      if (query.includes("AnalyticsSnapshotKeys")) {
+        return Response.json({
+          data: {
+            shop: {
+              metafields: {
+                pageInfo: { hasNextPage: false, endCursor: null },
+                nodes: [],
+              },
+            },
+          },
+          extensions: { cost },
+        });
+      }
       if (query.includes("AnalyticsSnapshot") || query.includes("SetAnalyticsSnapshot")) {
         return Response.json({
           data: {

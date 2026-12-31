@@ -79,7 +79,9 @@ product per market, taken from the lists as they stand after the
 run's writes settle. The header metafield stores `producedAt`,
 market totals and the current generation. Full product counts are
 sharded under that generation so no value exceeds Shopify's 128 KB
-JSON limit. Shards are written first; the header is published last. The
+JSON limit. Shards are written first; the header is published last.
+Cleanup keeps the previous generation until a newer one has replaced
+it, so a reader of the published generation can finish. The
 admin Analytics page shows the generation time and the top 20
 products per market. The CSV export carries every product and the
 same generation time, so a stale snapshot is never presented as

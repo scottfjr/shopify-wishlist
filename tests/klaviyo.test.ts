@@ -586,6 +586,10 @@ describe("outbox enqueue and drain", () => {
           });
         }
         if (query.includes("KlaviyoOutboxState")) {
+          const key = String(options?.variables?.key ?? "");
+          if (key.startsWith("klaviyo_del_")) {
+            return Response.json({ data: { shop: { metafield: null } } });
+          }
           return Response.json({
             data: {
               shop: {

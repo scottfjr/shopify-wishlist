@@ -6,7 +6,12 @@ export const OUTBOX_TYPE = "$app:klaviyo_outbox";
 export const OUTBOX_STATE_NAMESPACE = "$app";
 export const MAX_DELIVERY_ATTEMPTS = 8;
 
-export type OutboxStatus = "pending" | "sent" | "dead" | "skipped";
+export type OutboxStatus =
+  | "pending"
+  | "sent"
+  | "dead"
+  | "skipped"
+  | "deleting";
 export type OutboxMessageType = "event" | "profile_summary";
 
 export type OutboxState = {
@@ -130,6 +135,10 @@ const DELETE_STATE = `#graphql
 
 function stateKey(handle: string): string {
   return `klaviyo_outbox_${handle}`.slice(0, 64);
+}
+
+function deletingKey(handle: string): string {
+  return `klaviyo_del_${handle}`.slice(0, 64);
 }
 
 function sequenceKey(customerId: string): string {
@@ -447,22 +456,29 @@ function fieldMap(
   return map;
 }
 
+function pendingState(): OutboxState {
+  return {
+    status: "pending",
+    attempts: 0,
+    lastError: null,
+    sentAt: null,
+    nextAttemptAt: null,
+  };
+}
+
 function parseState(raw: string | null): OutboxState {
-  if (!raw) {
-    return {
-      status: "pending",
-      attempts: 0,
-      lastError: null,
-      sentAt: null,
-      nextAttemptAt: null,
-    };
-  }
+  // A missing state metafield is still the enqueue race in D-090: the
+  // row can be listed before its first state write lands. Erasure takes
+  // an entry out of circulation with a separate deleting mark that
+  // survives state deletion, so missing state alone is not unknown.
+  if (!raw) return pendingState();
   const parsed = JSON.parse(raw) as Partial<OutboxState>;
   return {
     status:
       parsed.status === "sent" ||
       parsed.status === "dead" ||
-      parsed.status === "skipped"
+      parsed.status === "skipped" ||
+      parsed.status === "deleting"
         ? parsed.status
         : "pending",
     attempts: typeof parsed.attempts === "number" ? parsed.attempts : 0,
@@ -655,9 +671,12 @@ async function readState(
     : await adminJson<{
         shop: { metafield: { value: string; compareDigest: string } | null };
       }>(admin, READ_STATE, { key: stateKey(handle) });
+  if (!data.shop.metafield?.value) {
+    return { state: pendingState(), digest: null };
+  }
   return {
-    state: parseState(data.shop.metafield?.value ?? null),
-    digest: data.shop.metafield?.compareDigest ?? null,
+    state: parseState(data.shop.metafield.value),
+    digest: data.shop.metafield.compareDigest ?? null,
   };
 }
 
@@ -728,6 +747,7 @@ export async function listOutboxEntries(
     for (const node of data.metaobjects.nodes) {
       const fields = fieldMap(node.fields);
       const stored = await readState(admin, node.handle);
+      const marked = await readDeletingMark(admin, node.handle);
       let payload: Record<string, unknown> = {};
       try {
         payload = JSON.parse(fields.payload ?? "{}") as Record<string, unknown>;
@@ -751,7 +771,9 @@ export async function listOutboxEntries(
         queueSeq: Number(fields.queue_seq ?? "0") || 0,
         languageSource:
           fields.language_source === "background" ? "background" : "shopper",
-        state: stored.state,
+        state: marked
+          ? { ...stored.state, status: "deleting" }
+          : stored.state,
         stateDigest: stored.digest,
       });
     }
@@ -820,12 +842,106 @@ export async function listOutboxIdentities(
   return entries;
 }
 
+async function readDeletingMark(
+  admin: AdminGraphqlClient,
+  handle: string,
+): Promise<boolean> {
+  const data = await adminJson<{
+    shop: { metafield: { value: string } | null };
+  }>(admin, READ_STATE, { key: deletingKey(handle) });
+  return Boolean(data.shop.metafield?.value);
+}
+
+async function writeDeletingMark(
+  admin: AdminGraphqlClient,
+  ownerId: string,
+  handle: string,
+): Promise<void> {
+  const result = await adminJson<{
+    metafieldsSet: {
+      userErrors: Array<{ code?: string | null; message: string }>;
+    };
+  }>(admin, SET_STATE, {
+    metafields: [
+      {
+        ownerId,
+        namespace: OUTBOX_STATE_NAMESPACE,
+        key: deletingKey(handle),
+        type: "single_line_text_field",
+        value: "1",
+        compareDigest: null,
+      },
+    ],
+  });
+  if (!result.metafieldsSet.userErrors.length) return;
+  if (result.metafieldsSet.userErrors.some((error) => error.code === "STALE_OBJECT")) {
+    return;
+  }
+  throw new Error(
+    result.metafieldsSet.userErrors.map((error) => error.message).join("; "),
+  );
+}
+
+async function clearDeletingMark(
+  admin: AdminGraphqlClient,
+  ownerId: string,
+  handle: string,
+): Promise<void> {
+  const cleared = await adminJson<{
+    metafieldsDelete: { userErrors: Array<{ message: string }> };
+  }>(admin, DELETE_STATE, {
+    metafields: [
+      {
+        ownerId,
+        namespace: OUTBOX_STATE_NAMESPACE,
+        key: deletingKey(handle),
+      },
+    ],
+  });
+  if (cleared.metafieldsDelete.userErrors.length) {
+    logError("klaviyo_outbox_deleting_mark_delete_failed", {
+      error: cleared.metafieldsDelete.userErrors
+        .map((error) => error.message)
+        .join("; "),
+    });
+  }
+}
+
+async function markOutboxDeleting(
+  admin: AdminGraphqlClient,
+  handle: string,
+): Promise<void> {
+  if (await readDeletingMark(admin, handle)) return;
+  const ownerId = await shopId(admin);
+  // The deleting mark is a separate metafield so it survives state
+  // deletion. Missing state alone cannot identify a partial erasure.
+  await writeDeletingMark(admin, ownerId, handle);
+  const stored = await readState(admin, handle);
+  if (stored.state.status === "deleting") return;
+  const marked: OutboxState = { ...stored.state, status: "deleting" };
+  const written = await writeState(
+    admin,
+    ownerId,
+    handle,
+    marked,
+    stored.digest,
+  );
+  if (written === "written") return;
+  const again = await readState(admin, handle);
+  if (again.state.status === "deleting" || (await readDeletingMark(admin, handle))) {
+    return;
+  }
+  throw new Error("outbox delete mark was not confirmed");
+}
+
 export async function deleteOutboxEntryConfirmed(
   admin: AdminGraphqlClient,
   entry: Pick<OutboxIdentity, "id" | "handle">,
 ): Promise<void> {
-  // Keep the metaobject until the state metafield deletion is confirmed,
-  // so a later attempt can still rediscover the entry.
+  // Take the entry out of circulation before either deletion. The
+  // deleting mark stays until the metaobject is gone, so a failed
+  // second deletion cannot make a dead row look pending again.
+  await markOutboxDeleting(admin, entry.handle);
   const ownerId = await shopId(admin);
   const cleared = await adminJson<{
     metafieldsDelete: { userErrors: Array<{ message: string }> };
@@ -855,6 +971,7 @@ export async function deleteOutboxEntryConfirmed(
         "outbox delete was not confirmed",
     );
   }
+  await clearDeletingMark(admin, ownerId, entry.handle);
 }
 
 export async function deleteSentOutboxEntry(

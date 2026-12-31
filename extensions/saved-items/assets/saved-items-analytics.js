@@ -9,6 +9,11 @@
   }
 
   function state() {
+    var core = root.SavedItemsUICore;
+    if (core && typeof core.readState === "function") {
+      var live = core.readState();
+      if (live) return live;
+    }
     var node = document.querySelector("[data-saved-items-state]");
     if (!node || !node.textContent) return null;
     try {
