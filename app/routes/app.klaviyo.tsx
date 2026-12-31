@@ -5,11 +5,13 @@ import { authenticate } from "../shopify.server";
 import { klaviyoApiKey } from "../lib/klaviyo-config.server";
 import { computeHealthSummary } from "../lib/health.server";
 import { readStoredSettings } from "../lib/settings.server";
-import { resolvedKlaviyoListId } from "../lib/settings-document";
+import {
+  resolveMarketSettings,
+  resolvedKlaviyoListId,
+} from "../lib/settings-document";
 import {
   PAGE_HEADINGS,
   klaviyoConfiguredState,
-  klaviyoIntegrationEnabled,
 } from "../lib/admin-presentation";
 import { logError } from "../lib/log.server";
 
@@ -22,7 +24,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   const { admin } = await authenticate.admin(request);
   const stored = await readStoredSettings(admin);
   const apiKeyPresent = Boolean(klaviyoApiKey());
-  const enabled = klaviyoIntegrationEnabled(stored.parsed);
+  const enabled = resolveMarketSettings(stored.parsed, "").klaviyoEnabled;
   const listId = resolvedKlaviyoListId(stored.parsed);
   let delivery = null;
   let error: string | null = null;

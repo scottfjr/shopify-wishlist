@@ -20,7 +20,6 @@ import {
   SAVED_PRODUCTS_CSV_PATH,
   adminCopyContainsBannedName,
   klaviyoConfiguredState,
-  klaviyoIntegrationEnabled,
   labelImpliesMissingData,
   marketOptions,
   productsForMarket,
@@ -30,7 +29,10 @@ import {
   snapshotView,
 } from "../app/lib/admin-presentation";
 import type { AdminGraphqlClient } from "../app/lib/admin";
-import { parseSettingsDocument } from "../app/lib/settings-document";
+import {
+  parseSettingsDocument,
+  resolveMarketSettings,
+} from "../app/lib/settings-document";
 import type { SavedItem } from "../app/lib/saved-items.server";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -341,7 +343,7 @@ describe("brief 12 admin presentation", () => {
     expect(klaviyo).not.toMatch(/KLAVIYO_API_KEY/);
     expect(klaviyo).not.toMatch(/test-connection|test connection/i);
     expect(klaviyo).toContain("apiKeyPresent ? \"present\" : \"missing\"");
-    expect(klaviyo).toContain("klaviyoIntegrationEnabled");
+    expect(klaviyo).toContain("resolveMarketSettings");
     expect(settings).toContain("heartFootprintWidth");
     expect(settings).toContain("data.damage.footprint");
     expect(settings).toContain("setting={name}");
@@ -452,11 +454,11 @@ describe("brief 12 admin presentation", () => {
     );
     expect(parsed.klaviyoEnabled).toBeNull();
     expect(parsed.klaviyoEnabled !== false).toBe(true);
-    expect(klaviyoIntegrationEnabled(parsed)).toBe(false);
+    expect(resolveMarketSettings(parsed, "").klaviyoEnabled).toBe(false);
     expect(
       klaviyoConfiguredState({
         apiKeyPresent: true,
-        enabled: klaviyoIntegrationEnabled(parsed),
+        enabled: resolveMarketSettings(parsed, "").klaviyoEnabled,
         listIdPresent: true,
       }),
     ).toBe("not configured");

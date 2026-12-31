@@ -1,9 +1,6 @@
 import type { AnalyticsSnapshot, ProductMarketCount } from "./analytics-snapshot.server";
 import type { MarketKeyRecord } from "./market-keys.server";
-import {
-  resolveMarketSettings,
-  type ParsedSettings,
-} from "./settings-document";
+import type { ParsedSettings } from "./settings-document";
 
 export const ADMIN_NAV = [
   { href: "/app", label: "Overview" },
@@ -201,10 +198,6 @@ export function savedProductsCsv(input: {
     );
   }
   return `${lines.join("\n")}\n`;
-}
-
-export function klaviyoIntegrationEnabled(parsed: ParsedSettings): boolean {
-  return resolveMarketSettings(parsed, "").klaviyoEnabled;
 }
 
 export function klaviyoConfiguredState(input: {
