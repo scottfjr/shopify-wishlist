@@ -1,8 +1,15 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
-import { snapshotFromLists } from "../app/lib/analytics-snapshot.server";
+import { describe, expect, it, vi } from "vitest";
+import {
+  readAnalyticsSnapshot,
+  snapshotFromLists,
+  writeAnalyticsSnapshot,
+} from "../app/lib/analytics-snapshot.server";
+import { lookupSavedProducts } from "../app/lib/admin-catalog.server";
+import { loadOperationsPage } from "../app/lib/admin-operations.server";
+import { presentOverview } from "../app/lib/admin-overview.server";
 import {
   ADMIN_NAV,
   COUNTS_TAKEN_LABEL,
@@ -10,8 +17,10 @@ import {
   NO_SNAPSHOT_MESSAGE,
   PAGE_HEADINGS,
   PRODUCT_TABLE_HEADINGS,
+  SAVED_PRODUCTS_CSV_PATH,
   adminCopyContainsBannedName,
   klaviyoConfiguredState,
+  klaviyoIntegrationEnabled,
   labelImpliesMissingData,
   marketOptions,
   productsForMarket,
@@ -20,6 +29,7 @@ import {
   setupChecklist,
   snapshotView,
 } from "../app/lib/admin-presentation";
+import type { AdminGraphqlClient } from "../app/lib/admin";
 import { parseSettingsDocument } from "../app/lib/settings-document";
 import type { SavedItem } from "../app/lib/saved-items.server";
 
@@ -34,6 +44,83 @@ function item(product: string): SavedItem {
     s: "storefront",
     w: "pdp",
     pr: null,
+  };
+}
+
+function json(data: unknown) {
+  return new Response(JSON.stringify({ data }));
+}
+
+function registeredAdminPath(fileName: string): string {
+  const stem = fileName.replace(/\.tsx$/, "");
+  if (stem === "app") return "/app";
+  const parts = stem.split(".");
+  if (parts.at(-1) === "_index") parts.pop();
+  return `/${parts.join("/")}`;
+}
+
+function snapshotAdmin(options: {
+  stored: Map<string, string>;
+  failShardWrite?: boolean;
+  failHeaderWrite?: boolean;
+}): AdminGraphqlClient {
+  return {
+    async graphql(query, requestOptions) {
+      if (query.includes("query AnalyticsSnapshotShard")) {
+        const key = String(requestOptions?.variables?.key);
+        return json({
+          shop: { metafield: { value: options.stored.get(key) ?? null } },
+        });
+      }
+      if (query.includes("AnalyticsSnapshotKeys")) {
+        return json({
+          shop: {
+            metafields: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [...options.stored.keys()].map((key) => ({ key })),
+            },
+          },
+        });
+      }
+      if (query.includes("DeleteAnalyticsSnapshotShards")) {
+        const fields = (requestOptions?.variables?.metafields ?? []) as Array<{
+          key: string;
+        }>;
+        for (const field of fields) options.stored.delete(field.key);
+        return json({ metafieldsDelete: { userErrors: [] } });
+      }
+      if (query.includes("query AnalyticsSnapshot")) {
+        return json({
+          shop: {
+            id: "gid://shopify/Shop/1",
+            metafield: options.stored.has("analytics_snapshot")
+              ? {
+                  value: options.stored.get("analytics_snapshot"),
+                  compareDigest: "s",
+                }
+              : null,
+          },
+        });
+      }
+      if (query.includes("SetAnalyticsSnapshot")) {
+        const fields = (requestOptions?.variables?.metafields ?? []) as Array<{
+          key: string;
+          value: string;
+        }>;
+        const writingHeader = fields.some(
+          (field) => field.key === "analytics_snapshot",
+        );
+        if (writingHeader && options.failHeaderWrite) {
+          throw new Error("header write failed");
+        }
+        if (!writingHeader && options.failShardWrite) {
+          throw new Error("shard write failed");
+        }
+        for (const field of fields) options.stored.set(field.key, field.value);
+        return json({ metafieldsSet: { userErrors: [] } });
+      }
+      throw new Error(`Unexpected query: ${query}`);
+    },
   };
 }
 
@@ -254,5 +341,306 @@ describe("brief 12 admin presentation", () => {
     expect(klaviyo).not.toMatch(/KLAVIYO_API_KEY/);
     expect(klaviyo).not.toMatch(/test-connection|test connection/i);
     expect(klaviyo).toContain("apiKeyPresent ? \"present\" : \"missing\"");
+    expect(klaviyo).toContain("klaviyoIntegrationEnabled");
+    expect(settings).toContain("heartFootprintWidth");
+    expect(settings).toContain("data.damage.footprint");
+    expect(settings).toContain("setting={name}");
+    expect(settings).not.toContain("data.damage.markers || data.damage.footprint");
+  });
+
+  it("points the CSV button and legacy redirect at the registered CSV route", () => {
+    const csvRoute = registeredAdminPath("app.saved-products.csv.tsx");
+    expect(csvRoute).toBe("/app/saved-products/csv");
+    expect(SAVED_PRODUCTS_CSV_PATH).toBe(csvRoute);
+    const savedProducts = readFileSync(
+      join(root, "app/routes/app.saved-products.tsx"),
+      "utf8",
+    );
+    const redirect = readFileSync(
+      join(root, "app/routes/app.analytics.csv.tsx"),
+      "utf8",
+    );
+    expect(savedProducts).toContain("SAVED_PRODUCTS_CSV_PATH");
+    expect(savedProducts).not.toContain("/app/saved-products.csv");
+    expect(redirect).toContain(csvRoute);
+    expect(redirect).not.toContain("/app/saved-products.csv");
+    expect(
+      readdirSync(join(root, "app/routes")).includes("app.saved-products.csv.tsx"),
+    ).toBe(true);
+  });
+
+  it("isolates a failed operations read to its own section", async () => {
+    const page = await loadOperationsPage({} as AdminGraphqlClient, {
+      requests: async () => {
+        throw new Error("requests unreadable");
+      },
+      jobs: async () => [],
+      outcomes: async () => [
+        {
+          id: "1",
+          occurredAt: "2026-12-31T00:00:00.000Z",
+          status: "complete",
+          actor: "staff",
+          error: null,
+        },
+      ],
+      batches: async () => [],
+      entries: async () => [],
+    });
+    expect(page.requests).toEqual({ status: "unreadable" });
+    expect(page.pendingJobs).toEqual({ status: "ok", records: [] });
+    expect(page.outcomes.status).toBe("ok");
+    if (page.outcomes.status === "ok") {
+      expect(page.outcomes.records).toHaveLength(1);
+    }
+    const operations = readFileSync(
+      join(root, "app/routes/app.operations.tsx"),
+      "utf8",
+    );
+    expect(operations).toContain("Data requests could not be read.");
+    expect(operations).toContain("No data requests.");
+    expect(operations).toContain("Pending deletions could not be read.");
+    expect(operations).toContain("No pending erasure jobs.");
+  });
+
+  it("keeps Overview health visible when settings or markets cannot be read", () => {
+    const snapshot = snapshotFromLists(
+      [{ marketKey: "uk", items: [item("11")] }],
+      "2026-12-30T00:00:00.000Z",
+    );
+    const presented = presentOverview({
+      shop: "example.myshopify.com",
+      marketParam: null,
+      summary: {
+        outbox: {
+          pending: 0,
+          sent: 0,
+          dead: 0,
+          skipped: 0,
+          oldestPendingAgeMs: null,
+        },
+        unmatchedMarket: 0,
+        damagedSettings: 1,
+        failedExpiryRuns: 0,
+        failedImportBatches: 0,
+        pendingErasureJobs: [],
+        faults: ["settings damaged"],
+        healthy: false,
+      },
+      healthError: null,
+      settings: "unreadable",
+      listedMarkets: [
+        { marketId: "1", marketName: "United Kingdom", key: "uk" },
+      ],
+      snapshot,
+      catalog: [],
+    });
+    expect(presented.summary?.faults).toEqual(["settings damaged"]);
+    expect(presented.marketsUnreadable).toBe(true);
+    expect(presented.view).toEqual({ kind: "unreadable" });
+    expect(
+      presented.checklist.find((step) => step.id === "market-keys")?.observation,
+    ).toBe("Market keys could not be read.");
+    const overview = readFileSync(join(root, "app/routes/app._index.tsx"), "utf8");
+    expect(overview).toContain("readOverviewPart");
+    expect(overview).toContain("HealthSummaryView");
+  });
+
+  it("uses the settings resolver for a damaged Klaviyo boolean", () => {
+    const parsed = parseSettingsDocument(
+      JSON.stringify({ klaviyoEnabled: "yes", klaviyoListId: "abc" }),
+    );
+    expect(parsed.klaviyoEnabled).toBeNull();
+    expect(parsed.klaviyoEnabled !== false).toBe(true);
+    expect(klaviyoIntegrationEnabled(parsed)).toBe(false);
+    expect(
+      klaviyoConfiguredState({
+        apiKeyPresent: true,
+        enabled: klaviyoIntegrationEnabled(parsed),
+        listIdPresent: true,
+      }),
+    ).toBe("not configured");
+  });
+
+  it("treats publication discovery failure as unknown and confirmed empty as D-052", async () => {
+    const logs: string[] = [];
+    const spy = vi.spyOn(console, "error").mockImplementation((line) => {
+      logs.push(String(line));
+    });
+
+    const catalogAdmin = (mode: "empty" | "fail" | "published"): AdminGraphqlClient => ({
+      async graphql(query) {
+        if (query.includes("SavedProductCatalog")) {
+          return json({
+            nodes: [
+              {
+                id: "gid://shopify/Product/11",
+                title: "Coat",
+                status: "ACTIVE",
+              },
+            ],
+          });
+        }
+        if (query.includes("ImportMarketsWithCatalogs")) {
+          if (mode === "fail") throw new Error("publication discovery failed");
+          return json({
+            markets: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [
+                {
+                  id: "gid://shopify/Market/1",
+                  metafield: { value: "uk" },
+                  catalogs: {
+                    nodes:
+                      mode === "empty"
+                        ? []
+                        : [
+                            {
+                              status: "ACTIVE",
+                              publication: { id: "gid://shopify/Publication/9" },
+                            },
+                          ],
+                  },
+                },
+              ],
+            },
+          });
+        }
+        if (query.includes("ImportProductPublished")) {
+          return json({ product: { publishedOnPublication: false } });
+        }
+        throw new Error(`Unexpected query: ${query}`);
+      },
+    });
+
+    try {
+      const confirmedEmpty = await lookupSavedProducts(
+        catalogAdmin("empty"),
+        ["11"],
+        "uk",
+      );
+      expect(confirmedEmpty).toEqual([
+        { productId: "11", title: "Coat", available: true },
+      ]);
+
+      const unpublished = await lookupSavedProducts(
+        catalogAdmin("published"),
+        ["11"],
+        "uk",
+      );
+      expect(unpublished[0]?.available).toBe(false);
+
+      const failed = await lookupSavedProducts(catalogAdmin("fail"), ["11"], "uk");
+      expect(failed).toEqual([
+        { productId: "11", title: "Coat", available: true },
+      ]);
+      expect(
+        logs.some((line) => line.includes("admin_market_publication_lookup_failed")),
+      ).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("keeps confirmed catalogue results when a later batch fails", async () => {
+    const ids = Array.from({ length: 51 }, (_, index) => String(index + 1));
+    const admin: AdminGraphqlClient = {
+      async graphql(query, options) {
+        if (query.includes("SavedProductCatalog")) {
+          const requested = (options?.variables?.ids ?? []) as string[];
+          if (requested.some((id) => id.endsWith("/51"))) {
+            throw new Error("batch 2 failed");
+          }
+          return json({
+            nodes: requested.map((id) => {
+              const productId = id.slice(id.lastIndexOf("/") + 1);
+              if (productId === "2") return null;
+              return {
+                id,
+                title: productId === "1" ? "Archived coat" : `Product ${productId}`,
+                status: productId === "1" ? "ARCHIVED" : "ACTIVE",
+              };
+            }),
+          });
+        }
+        if (query.includes("ImportMarketsWithCatalogs")) {
+          return json({
+            markets: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [
+                {
+                  id: "gid://shopify/Market/1",
+                  metafield: { value: "uk" },
+                  catalogs: { nodes: [] },
+                },
+              ],
+            },
+          });
+        }
+        throw new Error(`Unexpected query: ${query}`);
+      },
+    };
+    const rows = await lookupSavedProducts(admin, ids, "uk");
+    expect(rows.find((row) => row.productId === "1")).toEqual({
+      productId: "1",
+      title: "Archived coat",
+      available: false,
+    });
+    expect(rows.find((row) => row.productId === "2")).toEqual({
+      productId: "2",
+      title: null,
+      available: false,
+    });
+    expect(rows.find((row) => row.productId === "3")).toEqual({
+      productId: "3",
+      title: "Product 3",
+      available: true,
+    });
+    expect(rows.find((row) => row.productId === "51")).toEqual({
+      productId: "51",
+      title: null,
+      available: true,
+    });
+  });
+
+  it("keeps the last good snapshot after a failed shard or header write", async () => {
+    const stored = new Map<string, string>();
+    const original = snapshotFromLists(
+      [{ marketKey: "uk", items: [item("11"), item("11"), item("12")] }],
+      "2026-12-30T00:00:00.000Z",
+    );
+    await writeAnalyticsSnapshot(snapshotAdmin({ stored }), original);
+    const replacement = snapshotFromLists(
+      [{ marketKey: "uk", items: [item("99")] }],
+      "2026-12-31T12:00:00.000Z",
+    );
+
+    await expect(
+      writeAnalyticsSnapshot(
+        snapshotAdmin({ stored, failShardWrite: true }),
+        replacement,
+      ),
+    ).rejects.toThrow(/shard write failed/);
+    const afterShard = await readAnalyticsSnapshot(snapshotAdmin({ stored }));
+    expect(afterShard && afterShard !== "unreadable" && afterShard.producedAt).toBe(
+      "2026-12-30T00:00:00.000Z",
+    );
+    expect(afterShard && afterShard !== "unreadable" && afterShard.counts).toEqual(
+      original.counts,
+    );
+
+    await expect(
+      writeAnalyticsSnapshot(
+        snapshotAdmin({ stored, failHeaderWrite: true }),
+        replacement,
+      ),
+    ).rejects.toThrow(/header write failed/);
+    const afterHeader = await readAnalyticsSnapshot(snapshotAdmin({ stored }));
+    expect(afterHeader && afterHeader !== "unreadable" && afterHeader.producedAt).toBe(
+      "2026-12-30T00:00:00.000Z",
+    );
+    expect(afterHeader && afterHeader !== "unreadable" && afterHeader.counts).toEqual(
+      original.counts,
+    );
   });
 });

@@ -2115,6 +2115,10 @@ settings. The market-key step states how many listed markets have a
 saved-items key. The theme integration guide is served at
 `/app/guide` from the existing markdown.
 
+The Saved products CSV download uses the registered route
+`/app/saved-products/csv`. The legacy analytics CSV address redirects
+there.
+
 Saved-product titles and the "no longer available" label come from
 an Admin `nodes` lookup of `Product.title` and `Product.status`,
 plus the import path's `publishedOnPublication` check. A lookup that
