@@ -36,7 +36,6 @@ import {
   setErasureDeletePauseForTests,
   setErasureOwnershipPauseForTests,
   setOutboxClaimMsForTests,
-  releaseDrainClaim,
 } from "../app/lib/klaviyo-outbox.server";
 import { computeHealthSummary } from "../app/lib/health.server";
 import {
@@ -2598,6 +2597,24 @@ describe("drain re-validates immediately before send", () => {
         if (query.includes("ClearKlaviyoConfigurationFault")) {
           return json({ metafieldsDelete: { userErrors: [] } });
         }
+        if (query.includes("OutboxClaimMetafields")) {
+          return json({
+            shop: {
+              id: "gid://shopify/Shop/1",
+              metafields: {
+                pageInfo: { hasNextPage: false, endCursor: null },
+                nodes: state
+                  ? [
+                      {
+                        key: "klaviyo_outbox_live",
+                        value: JSON.stringify(state),
+                      },
+                    ]
+                  : [],
+              },
+            },
+          });
+        }
         throw new Error(`Unexpected query: ${query}`);
       },
     };
@@ -3051,7 +3068,8 @@ describe("drain re-validates immediately before send", () => {
       expect(sent).toEqual([]);
       expect(fixture.currentState()?.claimedBy).toBe("drain");
       options.rejectStateDelete = false;
-      await releaseDrainClaim(fixture.admin, "live");
+      await drainKlaviyoOutbox(fixture.admin);
+      expect(sent).toEqual([]);
       expect(fixture.currentState()).toBeNull();
     },
   );
@@ -3087,8 +3105,10 @@ describe("drain re-validates immediately before send", () => {
       expect(fixture.currentState()?.claimedBy).toBe("drain");
       expect(fixture.currentState()?.attempts).toBe(0);
       options.failEntryRead = false;
+      fixture.outbox.length = 0;
       await drainKlaviyoOutbox(fixture.admin);
-      expect(sent.length).toBeGreaterThan(0);
+      expect(sent).toEqual([]);
+      expect(fixture.currentState()).toBeNull();
     },
   );
 });

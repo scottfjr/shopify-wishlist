@@ -1641,6 +1641,9 @@ time. A skipped drain that finds the entry gone or marked deletes the
 state its claim created, rather than resetting that state to pending.
 A rejected cleanup deletion leaves the claim standing for retry. When
 the entry's existence cannot be confirmed, release writes no state.
+Each drain also lists claim-state metafields directly. Claimed state
+whose metaobject is absent is deleted, with `userErrors` checked;
+state whose entry still exists is left alone.
 A skipped drain otherwise releases its claim only when the state
 metafield still exists and still carries that drain claim. Customer erasure
 skips entries a drain holds and leaves the job pending. The job is

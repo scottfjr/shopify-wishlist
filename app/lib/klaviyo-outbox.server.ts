@@ -189,6 +189,18 @@ const SHOP_ID = `#graphql
   }
 `;
 
+const LIST_CLAIM_STATE = `#graphql
+  query OutboxClaimMetafields($cursor: String) {
+    shop {
+      id
+      metafields(first: 50, after: $cursor, namespace: "$app") {
+        pageInfo { hasNextPage endCursor }
+        nodes { key value }
+      }
+    }
+  }
+`;
+
 const READ_STATE = `#graphql
   query KlaviyoOutboxState($key: String!) {
     shop {
@@ -1033,6 +1045,44 @@ async function deleteDrainClaimState(
     throw new Error(
       cleared.metafieldsDelete.userErrors.map((error) => error.message).join("; "),
     );
+  }
+}
+
+export async function collectOrphanedClaimStates(
+  admin: AdminGraphqlClient,
+): Promise<void> {
+  let cursor: string | null = null;
+  for (;;) {
+    const data: {
+      shop: {
+        metafields: {
+          pageInfo: { hasNextPage: boolean; endCursor: string | null };
+          nodes: Array<{ key: string; value: string | null }>;
+        };
+      };
+    } = await adminJson(admin, LIST_CLAIM_STATE, { cursor });
+    for (const node of data.shop.metafields.nodes) {
+      if (!node.key.startsWith("klaviyo_outbox_") || !node.value) continue;
+      const state = parseState(node.value);
+      if (!state.claimedBy) continue;
+      const handle = node.key.slice("klaviyo_outbox_".length);
+      try {
+        const entry = await adminJson<{
+          metaobjectByHandle: { id: string; handle: string } | null;
+        }>(admin, READ_ENTRY, {
+          handle: { type: OUTBOX_TYPE, handle },
+        });
+        if (entry.metaobjectByHandle) continue;
+        await deleteDrainClaimState(admin, handle);
+      } catch (error) {
+        logError("klaviyo_orphan_claim_cleanup_failed", {
+          error: error instanceof Error ? error.message : String(error),
+          handle,
+        });
+      }
+    }
+    if (!data.shop.metafields.pageInfo.hasNextPage) break;
+    cursor = data.shop.metafields.pageInfo.endCursor;
   }
 }
 

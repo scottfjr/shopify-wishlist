@@ -18,6 +18,7 @@ import {
   canonicalCustomerId,
   claimCanFinishSend,
   claimOutboxEntry,
+  collectOrphanedClaimStates,
   deleteSentOutboxEntry,
   releaseDrainClaim,
   listOutboxEntries,
@@ -554,6 +555,13 @@ async function drainPass(admin: AdminGraphqlClient): Promise<PassResult> {
     parsed.klaviyoOutboxRetentionDays ??
     parseSettingsDocument(null).klaviyoOutboxRetentionDays ??
     7;
+  try {
+    await collectOrphanedClaimStates(admin);
+  } catch (error) {
+    logError("klaviyo_orphan_claim_scan_failed", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
   let entries = await listOutboxEntries(admin);
   await sweepSent(admin, entries, retention);
   let scanned = await listConsistentOutbox(admin);
