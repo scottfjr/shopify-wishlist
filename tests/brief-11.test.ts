@@ -20,7 +20,10 @@ import {
 } from "../app/lib/erasure.server";
 import { setThrottleSleepForTests } from "../app/lib/admin-cost.server";
 import { setKlaviyoTransportForTests } from "../app/lib/klaviyo-client.server";
-import { drainKlaviyoOutbox } from "../app/lib/klaviyo-drain.server";
+import {
+  cancelScheduledKlaviyoDrainForTests,
+  drainKlaviyoOutbox,
+} from "../app/lib/klaviyo-drain.server";
 import { computeHealthSummary } from "../app/lib/health.server";
 import {
   handleCustomerRedact,
@@ -85,7 +88,9 @@ function json(data: unknown): Response {
 
 afterEach(() => {
   cancelScheduledErasureDrainForTests();
+  cancelScheduledKlaviyoDrainForTests();
   setThrottleSleepForTests(null);
+  setKlaviyoTransportForTests(null);
   vi.restoreAllMocks();
 });
 
@@ -2280,6 +2285,260 @@ describe("lagging listing remove analytics", () => {
     expect(removal?.data.size_selected).toBe(true);
   });
 });
+
+describe("drain re-validates immediately before send", () => {
+  function overlapAdmin(options?: {
+    missingState?: boolean;
+    rejectMetaobject?: boolean;
+    holdContact?: Promise<void>;
+    onContact?: () => void;
+  }) {
+    const outbox = [{ id: "live", handle: "live", customerId: "9" }];
+    let deleting = false;
+    let state: Record<string, unknown> | null = options?.missingState
+      ? null
+      : {
+          status: "pending",
+          attempts: 0,
+          lastError: null,
+          sentAt: null,
+          nextAttemptAt: null,
+        };
+    const admin: AdminGraphqlClient = {
+      async graphql(query, graphqlOptions) {
+        if (
+          query.includes("KlaviyoQueueBackoff") ||
+          query.includes("ShopSavedItemsSettings") ||
+          query.includes("KlaviyoConfigurationFault")
+        ) {
+          return json({
+            shop: { id: "gid://shopify/Shop/1", metafield: null },
+          });
+        }
+        if (query.includes("KlaviyoOutboxDefinition")) {
+          return json({ metaobjectDefinitionByType: { id: "def" } });
+        }
+        if (query.includes("ListKlaviyoOutbox")) {
+          return json({
+            metaobjects: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: outbox.map((entry) => ({
+                id: entry.id,
+                handle: entry.handle,
+                fields: [
+                  { key: "event_id", value: entry.handle },
+                  { key: "message_type", value: "event" },
+                  { key: "event_type", value: "Saved Item" },
+                  { key: "payload", value: JSON.stringify({ language: "en" }) },
+                  { key: "customer_id", value: entry.customerId },
+                  { key: "market_key", value: "uk" },
+                  { key: "occurred_at", value: "2026-12-01T00:00:00.000Z" },
+                  { key: "enqueued_at", value: "2026-12-01T00:00:00.000Z" },
+                  { key: "queue_seq", value: "1" },
+                  { key: "language_source", value: "background" },
+                ],
+              })),
+            },
+          });
+        }
+        if (query.includes("ReadKlaviyoOutboxEntry")) {
+          const handle = String(
+            (graphqlOptions?.variables?.handle as { handle?: string } | undefined)
+              ?.handle ?? "",
+          );
+          const row = outbox.find((entry) => entry.handle === handle);
+          return json({
+            metaobjectByHandle: row ? { id: row.id, handle: row.handle } : null,
+          });
+        }
+        if (query.includes("SetKlaviyoOutboxState")) {
+          const fields = (graphqlOptions?.variables?.metafields ?? []) as Array<{
+            key: string;
+            value: string;
+          }>;
+          if (fields[0]?.key.startsWith("klaviyo_del_")) deleting = true;
+          else state = JSON.parse(fields[0]!.value) as Record<string, unknown>;
+          return json({ metafieldsSet: { metafields: [], userErrors: [] } });
+        }
+        if (query.includes("DeleteKlaviyoOutboxState")) {
+          const fields = (graphqlOptions?.variables?.metafields ?? []) as Array<{
+            key: string;
+          }>;
+          if (fields[0]?.key.startsWith("klaviyo_del_")) deleting = false;
+          else state = null;
+          return json({ metafieldsDelete: { userErrors: [] } });
+        }
+        if (query.includes("KlaviyoOutboxState")) {
+          const key = String(graphqlOptions?.variables?.key ?? "");
+          if (key.startsWith("klaviyo_qseq_")) {
+            return json({ shop: { metafield: null } });
+          }
+          if (key.startsWith("klaviyo_del_")) {
+            return json({
+              shop: { metafield: deleting ? { value: "1" } : null },
+            });
+          }
+          return json({
+            shop: {
+              metafield: state
+                ? { value: JSON.stringify(state), compareDigest: "s" }
+                : null,
+            },
+          });
+        }
+        if (query.includes("KlaviyoOutboxShop") || query.includes("ErasureShopId")) {
+          return json({ shop: { id: "gid://shopify/Shop/1" } });
+        }
+        if (query.includes("DeleteKlaviyoOutboxEntry")) {
+          if (options?.rejectMetaobject) {
+            return json({
+              metaobjectDelete: {
+                deletedId: null,
+                userErrors: [{ message: "entry denied" }],
+              },
+            });
+          }
+          outbox.length = 0;
+          return json({
+            metaobjectDelete: { deletedId: "live", userErrors: [] },
+          });
+        }
+        if (query.includes("SavedItemsCustomerContact")) {
+          options?.onContact?.();
+          if (options?.holdContact) await options.holdContact;
+          return json({
+            customer: {
+              id: "gid://shopify/Customer/9",
+              locale: "en",
+              defaultEmailAddress: { emailAddress: "nine@example.com" },
+            },
+          });
+        }
+        if (query.includes("CustomerAppMetafields")) {
+          return json({
+            customer: {
+              id: "gid://shopify/Customer/9",
+              metafields: {
+                pageInfo: { hasNextPage: false, endCursor: null },
+                nodes: [],
+              },
+            },
+          });
+        }
+        if (query.includes("ImportBatchDefinition")) {
+          return json({
+            metaobjectDefinitionByType: {
+              id: "def",
+              fieldDefinitions: IMPORT_FIELDS,
+            },
+          });
+        }
+        if (query.includes("ImportBatches")) {
+          return json({
+            shop: { id: "gid://shopify/Shop/1" },
+            metaobjects: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [],
+            },
+          });
+        }
+        if (query.includes("PrivacyDefinition")) {
+          return json({ metaobjectDefinitionByType: { id: "def" } });
+        }
+        if (query.includes("ListPrivacyEntries")) {
+          return json({
+            metaobjects: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [],
+            },
+          });
+        }
+        if (query.includes("DeleteShopMetafield")) {
+          return json({ metafieldsDelete: { userErrors: [] } });
+        }
+        if (query.includes("ClearKlaviyoConfigurationFault")) {
+          return json({ metafieldsDelete: { userErrors: [] } });
+        }
+        throw new Error(`Unexpected query: ${query}`);
+      },
+    };
+    return { admin, outbox };
+  }
+
+  it("does not deliver after erasure completes following the drain listing", async () => {
+    process.env.KLAVIYO_API_KEY = "pk_test";
+    const sent: string[] = [];
+    setKlaviyoTransportForTests(async (url) => {
+      sent.push(url);
+      return { status: 202, body: "", retryAfterMs: null };
+    });
+    let releaseContact: () => void = () => undefined;
+    const holdContact = new Promise<void>((resolve) => {
+      releaseContact = resolve;
+    });
+    let contactStarted = false;
+    const fixture = overlapAdmin({
+      holdContact,
+      onContact: () => {
+        contactStarted = true;
+      },
+    });
+    const draining = drainKlaviyoOutbox(fixture.admin);
+    try {
+      await vi.waitFor(() => expect(contactStarted).toBe(true));
+      await eraseCustomer(fixture.admin, "9");
+      expect(fixture.outbox).toHaveLength(0);
+    } finally {
+      releaseContact();
+    }
+    await draining;
+    expect(sent).toEqual([]);
+  });
+
+  it("does not deliver when a deletion mark lands during contact resolution", async () => {
+    process.env.KLAVIYO_API_KEY = "pk_test";
+    const sent: string[] = [];
+    setKlaviyoTransportForTests(async (url) => {
+      sent.push(url);
+      return { status: 202, body: "", retryAfterMs: null };
+    });
+    let releaseContact: () => void = () => undefined;
+    const holdContact = new Promise<void>((resolve) => {
+      releaseContact = resolve;
+    });
+    let contactStarted = false;
+    const fixture = overlapAdmin({
+      rejectMetaobject: true,
+      holdContact,
+      onContact: () => {
+        contactStarted = true;
+      },
+    });
+    const draining = drainKlaviyoOutbox(fixture.admin);
+    try {
+      await vi.waitFor(() => expect(contactStarted).toBe(true));
+      await expect(eraseCustomer(fixture.admin, "9")).rejects.toThrow("entry denied");
+      expect(fixture.outbox).toHaveLength(1);
+    } finally {
+      releaseContact();
+    }
+    await draining;
+    expect(sent).toEqual([]);
+  });
+
+  it("still delivers an unmarked row whose state is missing", async () => {
+    process.env.KLAVIYO_API_KEY = "pk_test";
+    const sent: string[] = [];
+    setKlaviyoTransportForTests(async (url) => {
+      sent.push(url);
+      return { status: 202, body: "", retryAfterMs: null };
+    });
+    const fixture = overlapAdmin({ missingState: true });
+    await drainKlaviyoOutbox(fixture.admin);
+    expect(sent.some((url) => url.includes("/api/events"))).toBe(true);
+  });
+});
+
 
 
 

@@ -17,6 +17,7 @@ import {
   canonicalCustomerId,
   deleteSentOutboxEntry,
   listOutboxEntries,
+  outboxEntryIsDeliverable,
   readQueueReservations,
   updateOutboxState,
   type OutboxEntry,
@@ -44,13 +45,32 @@ const DEFAULT_RATE_LIMIT_MS = 60_000;
 
 type DeliveryResult =
   | { ok: true }
+  | { ok: false; skipped: true }
   | {
       ok: false;
+      skipped: false;
       retry: boolean;
       error: string;
       status: number;
       retryAfterMs: number | null;
     };
+
+async function stillDeliverable(
+  admin: AdminGraphqlClient,
+  handle: string,
+): Promise<boolean> {
+  try {
+    return await outboxEntryIsDeliverable(admin, handle);
+  } catch (error) {
+    // An unreadable gate is not a confirmed send. Leave the entry for
+    // the next drain or for erasure.
+    logError("klaviyo_delivery_gate_unreadable", {
+      error: error instanceof Error ? error.message : String(error),
+      handle,
+    });
+    return false;
+  }
+}
 
 type PassResult = "progress" | "idle" | "halt";
 
@@ -236,6 +256,7 @@ async function deliverEvent(
   if (!config) {
     return {
       ok: false,
+      skipped: false,
       retry: true,
       error: "not configured",
       status: 0,
@@ -253,6 +274,9 @@ async function deliverEvent(
       payload.language = payload.language ?? null;
     }
   }
+  if (!(await stillDeliverable(admin, entry.handle))) {
+    return { ok: false, skipped: true };
+  }
   const result = await klaviyoRequest(
     config,
     "/api/events",
@@ -268,6 +292,7 @@ async function deliverEvent(
   if (result.status === 202 || result.status === 200) return { ok: true };
   return {
     ok: false,
+    skipped: false,
     retry: result.status === 429 || result.status >= 500 || result.status === 0,
     error: result.body || `HTTP ${result.status}`,
     status: result.status,
@@ -296,6 +321,7 @@ async function deliverSummary(
   if (!config) {
     return {
       ok: false,
+      skipped: false,
       retry: true,
       error: "not configured",
       status: 0,
@@ -305,6 +331,7 @@ async function deliverSummary(
   if (!entry.customerId) {
     return {
       ok: false,
+      skipped: false,
       retry: false,
       error: "no email available",
       status: 0,
@@ -313,6 +340,9 @@ async function deliverSummary(
   }
   const list = await getList(admin, entry.customerId, entry.marketKey);
   const summary = summaryFromList(list);
+  if (!(await stillDeliverable(admin, entry.handle))) {
+    return { ok: false, skipped: true };
+  }
   const result = await klaviyoRequest(
     config,
     "/api/profile-import",
@@ -330,6 +360,7 @@ async function deliverSummary(
   }
   return {
     ok: false,
+    skipped: false,
     retry: result.status === 429 || result.status >= 500 || result.status === 0,
     error: result.body || `HTTP ${result.status}`,
     status: result.status,
@@ -374,7 +405,7 @@ async function settleRateLimit(
   admin: AdminGraphqlClient,
   entries: OutboxEntry[],
   entry: OutboxEntry,
-  result: Extract<DeliveryResult, { ok: false }>,
+  result: Extract<DeliveryResult, { ok: false; skipped: false }>,
 ): Promise<"rate_limited" | "blocked"> {
   const wait = result.retryAfterMs ?? DEFAULT_RATE_LIMIT_MS;
   const until = Date.now() + wait;
@@ -404,7 +435,7 @@ async function settleRow(
   admin: AdminGraphqlClient,
   entries: OutboxEntry[],
   entry: OutboxEntry,
-): Promise<"continue" | "rate_limited" | "blocked"> {
+): Promise<"continue" | "skipped" | "rate_limited" | "blocked"> {
   try {
     if (!entry.customerId) {
       const written = await persistState(admin, entries, entry, {
@@ -458,6 +489,7 @@ async function settleRow(
       });
       return written ? "continue" : "blocked";
     }
+    if (!result.ok && result.skipped) return "skipped";
 
     if (result.status === 429) {
       return settleRateLimit(admin, entries, entry, result);
@@ -526,6 +558,7 @@ async function drainPass(admin: AdminGraphqlClient): Promise<PassResult> {
       blockedCustomers.add(customerKey(current));
       continue;
     }
+    if (outcome === "skipped") continue;
     progressed = true;
   }
 

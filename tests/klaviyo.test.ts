@@ -652,6 +652,16 @@ describe("outbox enqueue and drain", () => {
             },
           });
         }
+        if (query.includes("ReadKlaviyoOutboxEntry")) {
+          return Response.json({
+            data: {
+              metaobjectByHandle: {
+                id: "gid://shopify/Metaobject/1",
+                handle,
+              },
+            },
+          });
+        }
         return Response.json({ data: {} });
       },
     };

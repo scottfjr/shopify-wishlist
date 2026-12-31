@@ -1671,7 +1671,10 @@ Status: decided for Brief #10 round 8
 The initial state write after the outbox row is created uses the same
 30 second request deadline as the rest of the enqueue sequence. A
 drain that sees the row before that state exists treats it as pending
-and can deliver the event. If the enqueue's create-only write then
+and can deliver the event, but only when a fresh read immediately
+before the transport call still finds the metaobject present and
+unmarked. Missing state on a missing metaobject is never deliverable.
+If the enqueue's create-only write then
 conflicts, or the write times out and a state for that row already
 exists, initialisation adopts the existing state, leaves whatever the
 drain recorded, closes the reservation, and continues to the profile
@@ -1983,11 +1986,14 @@ embedded JSON remains the fallback when the core is not loaded.
 
 Outbox erasure writes a durable `klaviyo_del_{handle}` mark, then
 marks the state metafield `deleting`, before either deletion. The
-drain skips a deleting mark or deleting state. Missing state on an
-unmarked row stays pending, because D-090 still treats a listed row
-whose first state write has not landed as deliverable. The deleting
-mark survives state deletion, so a dead entry cannot return to
-deliverable pending if the metaobject deletion then fails.
+drain skips a deleting mark or deleting state at listing time, and
+immediately before each transport call it re-reads the entry: the
+metaobject must still exist, carry no deletion mark, and still be
+pending. Missing state means pending only when that same fresh read
+finds the metaobject present and unmarked. A missing metaobject at
+the gate is never deliverable. The deleting mark survives state
+deletion, so a dead entry cannot return to deliverable pending if
+the metaobject deletion then fails.
 
 Erasure wraps the Admin client so each GraphQL response waits for the
 throttle reserve once. Nested wrappers reuse the same reserved

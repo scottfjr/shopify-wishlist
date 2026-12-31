@@ -467,10 +467,10 @@ function pendingState(): OutboxState {
 }
 
 function parseState(raw: string | null): OutboxState {
-  // A missing state metafield is still the enqueue race in D-090: the
-  // row can be listed before its first state write lands. Erasure takes
-  // an entry out of circulation with a separate deleting mark that
-  // survives state deletion, so missing state alone is not unknown.
+  // Missing state is pending only after a fresh read has confirmed the
+  // metaobject still exists and is unmarked. The send gate does that
+  // check; a listed row whose first state write has not landed can
+  // still deliver under D-090.
   if (!raw) return pendingState();
   const parsed = JSON.parse(raw) as Partial<OutboxState>;
   return {
@@ -840,6 +840,23 @@ export async function listOutboxIdentities(
     cursor = data.metaobjects.pageInfo.endCursor;
   }
   return entries;
+}
+
+export async function outboxEntryIsDeliverable(
+  admin: AdminGraphqlClient,
+  handle: string,
+): Promise<boolean> {
+  const marked = await readDeletingMark(admin, handle);
+  if (marked) return false;
+  const stored = await readState(admin, handle);
+  if (stored.state.status !== "pending") return false;
+  const data = await adminJson<{
+    metaobjectByHandle: { id: string; handle: string } | null;
+  }>(admin, READ_ENTRY, {
+    handle: { type: OUTBOX_TYPE, handle },
+  });
+  if (!data.metaobjectByHandle) return false;
+  return !(await readDeletingMark(admin, handle));
 }
 
 async function readDeletingMark(
