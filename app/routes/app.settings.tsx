@@ -29,8 +29,12 @@ import {
 } from "../lib/settings-validate";
 import { staffIdentity } from "../lib/staff.server";
 import { scheduleKlaviyoDrain } from "../lib/klaviyo-drain.server";
-import { klaviyoApiKey } from "../lib/klaviyo-config.server";
-import { klaviyoScreenState } from "../lib/klaviyo-status.server";
+import { handleAdminExpiryForm } from "../lib/admin-expiry.server";
+import { PAGE_HEADINGS } from "../lib/admin-presentation";
+import {
+  AnnotatedSection,
+  SettingWarning,
+} from "../components/admin/AnnotatedSection";
 import { logError } from "../lib/log.server";
 
 function markerFormFrom(raw: Record<string, unknown>) {
@@ -109,6 +113,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   return {
     version: stored.compareDigest ?? "",
     damaged: settingsAreDamaged(stored.parsed.damage),
+    damage: stored.parsed.damage,
     savedItemsLimit: String(
       stored.parsed.savedItemsLimit ?? DEFAULT_SETTINGS.savedItemsLimit,
     ),
@@ -137,8 +142,6 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       null,
       2,
     ),
-    klaviyoState: await klaviyoScreenState(admin),
-    klaviyoApiKeyPresent: Boolean(klaviyoApiKey()),
     klaviyoListId: resolvedKlaviyoListId(stored.parsed),
     markets: markets
       .filter((market) => market.key)
@@ -166,6 +169,14 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
           backInStockConsentLabels: override.backInStockConsentLabels
             ? JSON.stringify(override.backInStockConsentLabels, null, 2)
             : "",
+          damage: stored.parsed.damage.markets[market.key!] ?? {
+            enabled: false,
+            unavailableItems: false,
+            retentionDays: false,
+            expiryEnabled: false,
+            klaviyoEnabled: false,
+            backInStockConsentLabels: false,
+          },
         };
       }),
     markers: markerFormFrom(raw),
@@ -230,9 +241,13 @@ function readForm(form: FormData): SettingsFormInput {
   };
 }
 
-export const action = async ({ request }: ActionFunctionArgs) => {
-  const { admin, sessionToken } = await authenticate.admin(request);
-  const form = await request.formData();
+export const action = async (args: ActionFunctionArgs) => {
+  const form = await args.request.formData();
+  const intent = String(form.get("intent") ?? "");
+  if (intent === "dry-run" || intent === "run") {
+    return handleAdminExpiryForm(args, form);
+  }
+  const { admin, sessionToken } = await authenticate.admin(args.request);
   try {
     const write = validateSettingsForm(readForm(form));
     const result = await saveSettings({
@@ -266,9 +281,19 @@ export const action = async ({ request }: ActionFunctionArgs) => {
 export default function SettingsPage() {
   const data = useLoaderData<typeof loader>();
   const actionData = useActionData<typeof action>();
+  const preview =
+    actionData && actionData.ok && "preview" in actionData
+      ? actionData.preview
+      : null;
+  const report =
+    actionData && actionData.ok && "report" in actionData
+      ? actionData.report
+      : null;
+  const settingsResult =
+    actionData && "changed" in actionData ? actionData : null;
 
   return (
-    <s-page heading="Saved items settings">
+    <s-page heading={PAGE_HEADINGS.settings}>
       {data.damaged && (
         <s-banner tone="critical">
           Settings are damaged. Repair or replace the damaged values on this
@@ -278,16 +303,21 @@ export default function SettingsPage() {
       {actionData?.ok === false && (
         <s-banner tone="critical">{actionData.error}</s-banner>
       )}
-      {actionData?.ok && (
+      {settingsResult?.ok && (
         <s-banner tone="success">
-          {actionData.changed
+          {settingsResult.changed
             ? "Settings saved."
             : "No settings were changed."}
         </s-banner>
       )}
-      <Form method="post" key={data.version}>
+      <Form method="post" key={data.version} data-save-bar data-discard-confirmation>
         <input type="hidden" name="version" value={data.version} />
-        <s-section heading="Saved items limit">
+
+        <AnnotatedSection
+          title="Saved items limit"
+          description="One value applies to every market separately. The system maximum of 500 cannot be raised here."
+        >
+          <SettingWarning damaged={data.damage.savedItemsLimit} />
           <label>
             Limit per market
             <input
@@ -295,13 +325,10 @@ export default function SettingsPage() {
               defaultValue={data.savedItemsLimit}
             />
           </label>
-          <s-paragraph>
-            One value applies to every market separately. The system maximum
-            of 500 cannot be raised here.
-          </s-paragraph>
-        </s-section>
+        </AnnotatedSection>
 
-        <s-section heading="Unavailable items">
+        <AnnotatedSection title="Unavailable items">
+          <SettingWarning damaged={data.damage.unavailableItems} />
           <label>
             Global display
             <select name="unavailableItems" defaultValue={data.unavailableItems}>
@@ -309,13 +336,15 @@ export default function SettingsPage() {
               <option value="hide">Hide</option>
             </select>
           </label>
-        </s-section>
+        </AnnotatedSection>
 
-        <s-section heading="Retention and expiry">
+        <AnnotatedSection title="Retention and expiry">
+          <SettingWarning damaged={data.damage.retentionDays} />
           <label>
             Retention period in days
             <input name="retentionDays" defaultValue={data.retentionDays} />
           </label>
+          <SettingWarning damaged={data.damage.expiryEnabled} />
           <label>
             Expiry
             <select name="expiryEnabled" defaultValue={data.expiryEnabled}>
@@ -323,6 +352,7 @@ export default function SettingsPage() {
               <option value="off">Off</option>
             </select>
           </label>
+          <SettingWarning damaged={data.damage.importBatchRetentionDays} />
           <label>
             Import batch retention in days
             <input
@@ -330,23 +360,15 @@ export default function SettingsPage() {
               defaultValue={data.importBatchRetentionDays}
             />
           </label>
-        </s-section>
+        </AnnotatedSection>
 
-        <s-section heading="Klaviyo connection">
-          <s-paragraph>
-            API key: {data.klaviyoApiKeyPresent ? "present" : "missing"}
-          </s-paragraph>
+        <AnnotatedSection title="Klaviyo">
+          <SettingWarning damaged={data.damage.klaviyoListId} />
           <label>
             Consent list ID
             <input name="klaviyoListId" defaultValue={data.klaviyoListId} />
           </label>
-          <s-paragraph>
-            Enablement: {data.klaviyoEnabled === "off" ? "off" : "on"}
-          </s-paragraph>
-          <s-paragraph>Integration: {data.klaviyoState}</s-paragraph>
-        </s-section>
-
-        <s-section heading="Klaviyo">
+          <SettingWarning damaged={data.damage.sendImportEvents} />
           <label>
             Send import events
             <select name="sendImportEvents" defaultValue={data.sendImportEvents}>
@@ -358,6 +380,7 @@ export default function SettingsPage() {
             Leave import events off until the CRM team confirms their flows
             filter out historical events.
           </s-paragraph>
+          <SettingWarning damaged={data.damage.klaviyoEnabled} />
           <label>
             Klaviyo integration
             <select name="klaviyoEnabled" defaultValue={data.klaviyoEnabled}>
@@ -365,6 +388,7 @@ export default function SettingsPage() {
               <option value="off">Off</option>
             </select>
           </label>
+          <SettingWarning damaged={data.damage.klaviyoOutboxRetentionDays} />
           <label>
             Sent outbox retention in days
             <input
@@ -372,6 +396,7 @@ export default function SettingsPage() {
               defaultValue={data.klaviyoOutboxRetentionDays}
             />
           </label>
+          <SettingWarning damaged={data.damage.outboxPendingFaultHours} />
           <label>
             Pending outbox fault threshold in hours
             <input
@@ -379,6 +404,7 @@ export default function SettingsPage() {
               defaultValue={data.outboxPendingFaultHours}
             />
           </label>
+          <SettingWarning damaged={data.damage.backInStockConsentLabels} />
           <label>
             Back-in-stock consent labels
             <textarea
@@ -387,9 +413,14 @@ export default function SettingsPage() {
               rows={6}
             />
           </label>
-        </s-section>
+        </AnnotatedSection>
 
-        <s-section heading="Markets">
+        <AnnotatedSection title="Markets">
+          {data.damage.document && (
+            <s-banner tone="warning">
+              The markets section of the settings document is damaged.
+            </s-banner>
+          )}
           {data.markets.map((market) => (
             <s-box
               key={market.key}
@@ -401,6 +432,7 @@ export default function SettingsPage() {
               <s-paragraph>
                 {market.name} ({market.key})
               </s-paragraph>
+              <SettingWarning damaged={market.damage.enabled} />
               <label>
                 <input
                   type="checkbox"
@@ -409,6 +441,7 @@ export default function SettingsPage() {
                 />
                 Saved items on
               </label>
+              <SettingWarning damaged={market.damage.unavailableItems} />
               <label>
                 Unavailable items
                 <select
@@ -420,6 +453,7 @@ export default function SettingsPage() {
                   <option value="hide">Hide</option>
                 </select>
               </label>
+              <SettingWarning damaged={market.damage.retentionDays} />
               <label>
                 Retention override in days
                 <input
@@ -427,6 +461,7 @@ export default function SettingsPage() {
                   defaultValue={market.retentionDays}
                 />
               </label>
+              <SettingWarning damaged={market.damage.expiryEnabled} />
               <label>
                 Expiry override
                 <select
@@ -438,6 +473,7 @@ export default function SettingsPage() {
                   <option value="off">Off</option>
                 </select>
               </label>
+              <SettingWarning damaged={market.damage.klaviyoEnabled} />
               <label>
                 Klaviyo override
                 <select
@@ -449,6 +485,7 @@ export default function SettingsPage() {
                   <option value="off">Off</option>
                 </select>
               </label>
+              <SettingWarning damaged={market.damage.backInStockConsentLabels} />
               <label>
                 Back-in-stock consent labels override
                 <textarea
@@ -459,9 +496,13 @@ export default function SettingsPage() {
               </label>
             </s-box>
           ))}
-        </s-section>
+        </AnnotatedSection>
 
-        <s-section heading="Tile markers and footprint">
+        <AnnotatedSection
+          title="Tile markers and footprint"
+          description="Appearance and labels of the control are set in the theme editor."
+        >
+          <SettingWarning damaged={data.damage.markers || data.damage.footprint} />
           {Object.entries(data.markers).map(([name, value]) => (
             <label key={name}>
               {name}
@@ -472,10 +513,46 @@ export default function SettingsPage() {
               )}
             </label>
           ))}
-        </s-section>
+        </AnnotatedSection>
 
         <s-button type="submit">Save settings</s-button>
       </Form>
+
+      <s-section heading="Expiry">
+        <s-paragraph>
+          An expiry run removes signed-in items that have outlived the retention
+          setting for their market. Imported items are measured from their import
+          date. The report holds counts only.
+        </s-paragraph>
+        {report && (
+          <s-banner tone="success">
+            Scanned {report.customersScanned} customers, removed{" "}
+            {report.itemsRemoved} items, skipped {report.listsSkipped} lists.
+          </s-banner>
+        )}
+        {!preview && (
+          <Form method="post">
+            <input type="hidden" name="intent" value="dry-run" />
+            <s-button type="submit">Run expiry now</s-button>
+          </Form>
+        )}
+        {preview && (
+          <>
+            <s-paragraph>
+              This run would affect {preview.customersAffected} customers and{" "}
+              {preview.itemsAffected} items.
+            </s-paragraph>
+            <Form method="post">
+              <input type="hidden" name="intent" value="run" />
+              <input type="hidden" name="previewId" value={preview.previewId ?? ""} />
+              <s-button type="submit">Confirm run</s-button>
+            </Form>
+            <Form method="get">
+              <s-button type="submit">Abandon</s-button>
+            </Form>
+          </>
+        )}
+      </s-section>
     </s-page>
   );
 }
