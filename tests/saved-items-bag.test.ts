@@ -521,6 +521,87 @@ describe("bag moves", () => {
     expect(fetches.every((call) => !call.url.includes("cart/add.js"))).toBe(true);
   });
 
+  it("AC-5 moves a product-only save of a single-variant product with no prompt", async () => {
+    const item = {
+      p: "11",
+      v: null,
+      t: "2026-12-22T10:00:00.000Z",
+      pr: null,
+    };
+    const window = prepareSavedPage(pageHtml({ signedIn: true, items: [item] }));
+    mockFetch(window, (call) => {
+      if (call.url.includes("cart/add.js")) {
+        return { id: 111, quantity: 1, variant_id: 111, product_id: 11 };
+      }
+      if (call.url.includes("/moved-to-bag")) {
+        return { ok: true };
+      }
+      return (
+        catalogue(call, productFixture({ id: "11", title: "Pin", sized: false })) ||
+        {}
+      );
+    });
+    startSavedPage(window);
+    await readyMove(window);
+    expect(window.document.querySelector("[data-saved-items-size]")).toBeNull();
+    click(window, "[data-saved-items-page-bag]");
+    await vi.waitFor(() =>
+      expect(window.document.body.textContent).toContain("Added to bag"),
+    );
+    expect(window.document.body.textContent).not.toContain(
+      "Choose a size before moving this item to the bag.",
+    );
+    const add = fetches.find((call) => call.url.includes("cart/add.js"));
+    expect(JSON.parse(add!.body)).toEqual({ id: "111", quantity: 1 });
+    const moved = fetches.find((call) => call.url.includes("/moved-to-bag"));
+    expect(moved).toBeTruthy();
+    expect(JSON.parse(moved!.body)).toMatchObject({
+      productId: "11",
+      variantId: "111",
+      surface: "saved-page",
+    });
+    expect(window.document.querySelector("[data-saved-items-entry]")).toBeTruthy();
+  });
+
+  it("AC-6 shows the sold-out refusal for an out-of-stock single-variant product", async () => {
+    const item = {
+      p: "11",
+      v: null,
+      t: "2026-12-22T10:00:00.000Z",
+      pr: null,
+    };
+    const window = prepareSavedPage(pageHtml({ signedIn: true, items: [item] }));
+    mockFetch(window, (call) => {
+      if (call.url.includes("cart/add.js")) {
+        throw new Error("cart should not be called");
+      }
+      return (
+        catalogue(
+          call,
+          productFixture({
+            id: "11",
+            title: "Pin",
+            sized: false,
+            available: false,
+          }),
+        ) || {}
+      );
+    });
+    startSavedPage(window);
+    await readyMove(window);
+    click(window, "[data-saved-items-page-bag]");
+    await vi.waitFor(() =>
+      expect(window.document.body.textContent).toContain("That size sold out."),
+    );
+    expect(window.document.body.textContent).not.toContain(
+      "Choose a size before moving this item to the bag.",
+    );
+    expect(window.document.body.textContent).not.toContain(
+      "Could not add this item to the bag. Please try again.",
+    );
+    expect(fetches.every((call) => !call.url.includes("cart/add.js"))).toBe(true);
+  });
+
   it("AC-3 shows the sold-out refusal and refreshes availability", async () => {
     const item = {
       p: "11",

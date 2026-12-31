@@ -60,6 +60,21 @@
       : item.v
         ? String(item.v)
         : "";
+    // A product-only save of a confirmed single-variant product has no size
+    // to choose. Use that variant only when the catalogue list is complete.
+    if (!candidate && !select) {
+      var nodes =
+        product.variants && Array.isArray(product.variants.nodes)
+          ? product.variants.nodes
+          : [];
+      var more =
+        product.variants &&
+        product.variants.pageInfo &&
+        product.variants.pageInfo.hasNextPage;
+      if (!more && nodes.length === 1 && nodes[0] && nodes[0].id) {
+        candidate = catalog.numericId(nodes[0].id);
+      }
+    }
     if (!candidate || !catalog.findVariant(product, candidate)) return "";
     return candidate;
   }
