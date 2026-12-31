@@ -1628,12 +1628,19 @@ the enqueue reservation in D-087.
 The Klaviyo call carries a hard timeout. A send is not started once
 the drain claim is too old to finish that call before the claim
 expires, so an expired claim cannot be taken over while its send is
-still in flight. Customer erasure skips entries a drain holds and
-leaves the job pending. The job is marked complete only when a final
-check finds no outbox entries for that customer, including sent
-entries still inside retention and anything queued during the run.
-Jobs held this way still fault after 7 days. `shop/redact` keeps its
-inline shop deletion.
+still in flight. The remaining-time check uses the `claimedAt` that
+the successful compare-and-swap persisted, read back after the write,
+never a timestamp reconstructed after the acknowledgement. Immediately
+before deleting, the erasure confirms the persisted claim is still its
+own and unexpired. A skipped drain releases its claim only when the
+state metafield still exists and still carries that drain claim, so
+release cannot recreate state for a deleted entry. Customer erasure
+skips entries a drain holds and leaves the job pending. The job is
+marked complete only when a final check, run after every other
+erasure step, finds no outbox entries for that customer, including
+sent entries still inside retention and anything queued during the
+run. Jobs held this way still fault after 7 days. `shop/redact` keeps
+its inline shop deletion.
 
 ## D-087 — Drain scan, reservation recovery, and process backoff
 

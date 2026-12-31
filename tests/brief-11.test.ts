@@ -28,6 +28,7 @@ import {
   drainKlaviyoOutbox,
 } from "../app/lib/klaviyo-drain.server";
 import {
+  setClaimWriteAckDelayForTests,
   setDrainClaimPauseForTests,
   setErasureClaimPauseForTests,
   setOutboxClaimMsForTests,
@@ -103,6 +104,7 @@ afterEach(() => {
   setOutboxClaimMsForTests(null);
   setDrainClaimPauseForTests(null);
   setErasureClaimPauseForTests(null);
+  setClaimWriteAckDelayForTests(null);
   vi.restoreAllMocks();
 });
 
@@ -1155,6 +1157,7 @@ describe("populated erasure", () => {
     const deletedOutbox: string[] = [];
     const created: string[] = [];
     const shopDeletes: string[] = [];
+    const outboxStates: Record<string, Record<string, unknown>> = {};
 
     const admin: AdminGraphqlClient = {
       async graphql(query, options) {
@@ -1222,9 +1225,25 @@ describe("populated erasure", () => {
           return json({ shop: { id: "gid://shopify/Shop/1" } });
         }
         if (query.includes("SetKlaviyoOutboxState")) {
+          const fields = (options?.variables?.metafields ?? []) as Array<{
+            key: string;
+            value: string;
+          }>;
+          if (!fields[0]?.key.startsWith("klaviyo_del_")) {
+            outboxStates[fields[0]!.key] = JSON.parse(fields[0]!.value) as Record<
+              string,
+              unknown
+            >;
+          }
           return json({ metafieldsSet: { metafields: [], userErrors: [] } });
         }
         if (query.includes("DeleteKlaviyoOutboxState")) {
+          const fields = (options?.variables?.metafields ?? []) as Array<{
+            key: string;
+          }>;
+          if (!fields[0]?.key.startsWith("klaviyo_del_")) {
+            delete outboxStates[fields[0]!.key];
+          }
           return json({ metafieldsDelete: { userErrors: [] } });
         }
         if (query.includes("KlaviyoOutboxState")) {
@@ -1232,16 +1251,19 @@ describe("populated erasure", () => {
           if (key.startsWith("klaviyo_del_")) {
             return json({ shop: { metafield: null } });
           }
+          const stored = outboxStates[key];
           return json({
             shop: {
               metafield: {
-                value: JSON.stringify({
-                  status: "pending",
-                  attempts: 0,
-                  lastError: null,
-                  sentAt: null,
-                  nextAttemptAt: null,
-                }),
+                value: JSON.stringify(
+                  stored ?? {
+                    status: "pending",
+                    attempts: 0,
+                    lastError: null,
+                    sentAt: null,
+                    nextAttemptAt: null,
+                  },
+                ),
                 compareDigest: "s",
               },
             },
@@ -1456,6 +1478,13 @@ describe("populated erasure", () => {
     const outbox = [{ id: "live", handle: "live", customerId: "9" }];
     let rejectState = true;
     const jobUpdates: string[] = [];
+    let storedState: Record<string, unknown> = {
+      status: "pending",
+      attempts: 0,
+      lastError: null,
+      sentAt: null,
+      nextAttemptAt: null,
+    };
     const admin: AdminGraphqlClient = {
       async graphql(query, options) {
         if (query.includes("CustomerAppMetafields")) {
@@ -1495,6 +1524,13 @@ describe("populated erasure", () => {
           });
         }
         if (query.includes("SetKlaviyoOutboxState")) {
+          const fields = (options?.variables?.metafields ?? []) as Array<{
+            key: string;
+            value: string;
+          }>;
+          if (!fields[0]?.key.startsWith("klaviyo_del_")) {
+            storedState = JSON.parse(fields[0]!.value) as Record<string, unknown>;
+          }
           return json({ metafieldsSet: { metafields: [], userErrors: [] } });
         }
         if (query.includes("DeleteKlaviyoOutboxState")) {
@@ -1513,13 +1549,7 @@ describe("populated erasure", () => {
           return json({
             shop: {
               metafield: {
-                value: JSON.stringify({
-                  status: rejectState ? "pending" : "deleting",
-                  attempts: 0,
-                  lastError: null,
-                  sentAt: null,
-                  nextAttemptAt: null,
-                }),
+                value: JSON.stringify(storedState),
                 compareDigest: "s",
               },
             },
@@ -2334,6 +2364,8 @@ describe("drain re-validates immediately before send", () => {
     rejectMetaobject?: boolean;
     holdContact?: Promise<void>;
     onContact?: () => void;
+    messageType?: "event" | "profile_summary";
+    onImportList?: () => void;
   }) {
     const outbox = [{ id: "live", handle: "live", customerId: "9" }];
     let deleting = false;
@@ -2369,8 +2401,17 @@ describe("drain re-validates immediately before send", () => {
                 handle: entry.handle,
                 fields: [
                   { key: "event_id", value: entry.handle },
-                  { key: "message_type", value: "event" },
-                  { key: "event_type", value: "Saved Item" },
+                  {
+                    key: "message_type",
+                    value: options?.messageType ?? "event",
+                  },
+                  {
+                    key: "event_type",
+                    value:
+                      options?.messageType === "profile_summary"
+                        ? "profile_summary"
+                        : "Saved Item",
+                  },
                   { key: "payload", value: JSON.stringify({ language: "en" }) },
                   { key: "customer_id", value: entry.customerId },
                   { key: "market_key", value: "uk" },
@@ -2476,11 +2517,20 @@ describe("drain re-validates immediately before send", () => {
           });
         }
         if (query.includes("ImportBatches")) {
+          options?.onImportList?.();
           return json({
             shop: { id: "gid://shopify/Shop/1" },
             metaobjects: {
               pageInfo: { hasNextPage: false, endCursor: null },
               nodes: [],
+            },
+          });
+        }
+        if (query.includes("CustomerSavedItemsList")) {
+          return json({
+            customer: {
+              id: "gid://shopify/Customer/9",
+              metafield: null,
             },
           });
         }
@@ -2577,7 +2627,7 @@ describe("drain re-validates immediately before send", () => {
     });
     const fixture = overlapAdmin({ missingState: true });
     await drainKlaviyoOutbox(fixture.admin);
-    expect(sent.some((url) => url.includes("/api/events"))).toBe(true);
+    expect(sent.filter((url) => url.includes("/api/events"))).toHaveLength(1);
   });
 
   it("does not send after erasure while the drain holds a claim", async () => {
@@ -2678,6 +2728,133 @@ describe("drain re-validates immediately before send", () => {
     expect(fixture.outbox).toHaveLength(0);
     expect(sent).toEqual([]);
   });
+
+  it.each(["event", "profile_summary"] as const)(
+    "uses the persisted claim timestamp after a delayed write acknowledgement for %s",
+    async (messageType) => {
+      process.env.KLAVIYO_API_KEY = "pk_test";
+      setOutboxClaimMsForTests(120);
+      setKlaviyoRequestTimeoutForTests(15);
+      const sent: string[] = [];
+      setKlaviyoTransportForTests(async (url) => {
+        sent.push(url);
+        return { status: 202, body: "", retryAfterMs: null };
+      });
+      let releaseAck: () => void = () => undefined;
+      setClaimWriteAckDelayForTests(
+        new Promise<void>((resolve) => {
+          releaseAck = resolve;
+        }),
+      );
+      const fixture = overlapAdmin({ messageType });
+      const draining = drainKlaviyoOutbox(fixture.admin);
+      try {
+        await vi.waitFor(() =>
+          expect(fixture.currentState()?.claimedBy).toBe("drain"),
+        );
+        const claimedAt = Date.parse(String(fixture.currentState()?.claimedAt));
+        await vi.waitFor(() => expect(Date.now() - claimedAt).toBeGreaterThan(121));
+        await eraseCustomer(fixture.admin, "9");
+        expect(fixture.outbox).toHaveLength(0);
+      } finally {
+        releaseAck();
+      }
+      await draining;
+      expect(sent).toEqual([]);
+    },
+  );
+
+  it("does not delete after the erasure claim expires and the drain takes over", async () => {
+    process.env.KLAVIYO_API_KEY = "pk_test";
+    setOutboxClaimMsForTests(80);
+    setKlaviyoRequestTimeoutForTests(10);
+    const sent: string[] = [];
+    setKlaviyoTransportForTests(async (url) => {
+      sent.push(url);
+      return { status: 202, body: "", retryAfterMs: null };
+    });
+    let releaseClaim: () => void = () => undefined;
+    setErasureClaimPauseForTests(
+      new Promise<void>((resolve) => {
+        releaseClaim = resolve;
+      }),
+    );
+    const fixture = overlapAdmin();
+    const erasing = eraseCustomer(fixture.admin, "9");
+    try {
+      await vi.waitFor(() =>
+        expect(fixture.currentState()?.claimedBy).toBe("erasure"),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 90));
+      await drainKlaviyoOutbox(fixture.admin);
+      expect(sent.some((url) => url.includes("/api/events"))).toBe(true);
+    } finally {
+      releaseClaim();
+    }
+    await expect(erasing).rejects.toThrow("outbox delete was not confirmed");
+    expect(fixture.outbox).toHaveLength(1);
+  });
+
+  it("does not complete the job when an entry is queued during import redaction", async () => {
+    const queued: Array<{ id: string; handle: string; customerId: string }> = [];
+    const fixture = overlapAdmin({
+      onImportList: () => {
+        if (!queued.some((entry) => entry.handle === "late")) {
+          queued.push({ id: "late", handle: "late", customerId: "9" });
+        }
+      },
+    });
+    const original = fixture.admin.graphql.bind(fixture.admin);
+    fixture.admin.graphql = async (query, options) => {
+      if (query.includes("ListKlaviyoOutbox") && queued.length) {
+        for (const entry of queued) {
+          if (!fixture.outbox.some((row) => row.handle === entry.handle)) {
+            fixture.outbox.push(entry);
+          }
+        }
+      }
+      return original(query, options);
+    };
+    await expect(eraseCustomer(fixture.admin, "9")).rejects.toThrow(
+      "outbox delete was not confirmed",
+    );
+    expect(fixture.outbox.some((entry) => entry.handle === "late")).toBe(true);
+  });
+
+  it.each(["event", "profile_summary"] as const)(
+    "does not recreate deleted state when releasing a skipped %s claim",
+    async (messageType) => {
+      process.env.KLAVIYO_API_KEY = "pk_test";
+      setOutboxClaimMsForTests(80);
+      const sent: string[] = [];
+      setKlaviyoTransportForTests(async (url) => {
+        sent.push(url);
+        return { status: 202, body: "", retryAfterMs: null };
+      });
+      let releaseClaim: () => void = () => undefined;
+      setDrainClaimPauseForTests(
+        new Promise<void>((resolve) => {
+          releaseClaim = resolve;
+        }),
+      );
+      const fixture = overlapAdmin({ messageType });
+      const draining = drainKlaviyoOutbox(fixture.admin);
+      try {
+        await vi.waitFor(() =>
+          expect(fixture.currentState()?.claimedBy).toBe("drain"),
+        );
+        await new Promise((resolve) => setTimeout(resolve, 90));
+        await eraseCustomer(fixture.admin, "9");
+        expect(fixture.outbox).toHaveLength(0);
+        expect(fixture.currentState()).toBeNull();
+      } finally {
+        releaseClaim();
+      }
+      await draining;
+      expect(sent).toEqual([]);
+      expect(fixture.currentState()).toBeNull();
+    },
+  );
 });
 
 

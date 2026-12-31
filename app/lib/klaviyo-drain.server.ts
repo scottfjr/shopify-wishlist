@@ -19,6 +19,7 @@ import {
   claimCanFinishSend,
   claimOutboxEntry,
   deleteSentOutboxEntry,
+  releaseDrainClaim,
   listOutboxEntries,
   outboxEntryIsDeliverable,
   readQueueReservations,
@@ -483,14 +484,10 @@ async function settleRow(
     }
 
     const claimed = await claimOutboxEntry(admin, entry.handle, "drain");
-    if (claimed !== "claimed") return "skipped";
+    if (claimed.outcome !== "claimed") return "skipped";
     const claimedEntry = {
       ...entry,
-      state: {
-        ...entry.state,
-        claimedBy: "drain" as const,
-        claimedAt: new Date().toISOString(),
-      },
+      state: claimed.state,
     };
     replaceEntry(entries, claimedEntry);
     await waitForDrainClaimPauseForTests();
@@ -521,11 +518,7 @@ async function settleRow(
       return written ? "continue" : "blocked";
     }
     if (!result.ok && result.skipped) {
-      await persistState(admin, entries, claimedEntry, {
-        ...claimedEntry.state,
-        claimedBy: null,
-        claimedAt: null,
-      });
+      await releaseDrainClaim(admin, claimedEntry.handle);
       return "skipped";
     }
 

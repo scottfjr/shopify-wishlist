@@ -30,6 +30,7 @@ export const OUTBOX_CLAIM_MS = 2 * 60 * 1000;
 let outboxClaimMs = OUTBOX_CLAIM_MS;
 let drainClaimPauseForTests: Promise<void> | null = null;
 let erasureClaimPauseForTests: Promise<void> | null = null;
+let claimWriteAckDelayForTests: Promise<void> | null = null;
 
 export function outboxClaimLifetimeMs(): number {
   return outboxClaimMs;
@@ -45,6 +46,10 @@ export function setDrainClaimPauseForTests(pause: Promise<void> | null): void {
 
 export function setErasureClaimPauseForTests(pause: Promise<void> | null): void {
   erasureClaimPauseForTests = pause;
+}
+
+export function setClaimWriteAckDelayForTests(delay: Promise<void> | null): void {
+  claimWriteAckDelayForTests = delay;
 }
 
 export async function waitForDrainClaimPauseForTests(): Promise<void> {
@@ -837,25 +842,34 @@ export async function listOutboxEntries(
   return entries;
 }
 
+export type OutboxClaimResult =
+  | { outcome: "claimed"; state: OutboxState }
+  | { outcome: "held" }
+  | { outcome: "gone" };
+
 export async function claimOutboxEntry(
   admin: AdminGraphqlClient,
   handle: string,
   holder: OutboxClaimHolder,
-): Promise<"claimed" | "held" | "gone"> {
+): Promise<OutboxClaimResult> {
   const data = await adminJson<{
     metaobjectByHandle: { id: string; handle: string } | null;
   }>(admin, READ_ENTRY, {
     handle: { type: OUTBOX_TYPE, handle },
   });
-  if (!data.metaobjectByHandle) return "gone";
+  if (!data.metaobjectByHandle) return { outcome: "gone" };
   if (await readDeletingMark(admin, handle)) {
-    return holder === "erasure" ? "claimed" : "held";
+    if (holder !== "erasure") return { outcome: "held" };
+    const marked = await readState(admin, handle);
+    return { outcome: "claimed", state: marked.state };
   }
   const stored = await readState(admin, handle);
   if (claimIsActive(stored.state) && stored.state.claimedBy !== holder) {
-    return "held";
+    return { outcome: "held" };
   }
-  if (holder === "drain" && stored.state.status !== "pending") return "held";
+  if (holder === "drain" && stored.state.status !== "pending") {
+    return { outcome: "held" };
+  }
   const ownerId = await shopId(admin);
   const claimed: OutboxState = {
     ...stored.state,
@@ -869,12 +883,53 @@ export async function claimOutboxEntry(
     claimed,
     stored.digest,
   );
-  if (written === "written") return "claimed";
-  const again = await readState(admin, handle);
-  if (claimIsActive(again.state) && again.state.claimedBy !== holder) {
-    return "held";
+  if (written === "written") {
+    if (holder === "drain" && claimWriteAckDelayForTests) {
+      await claimWriteAckDelayForTests;
+    }
+    const persisted = await readState(admin, handle);
+    if (
+      persisted.state.claimedBy === holder &&
+      persisted.state.claimedAt &&
+      claimIsActive(persisted.state)
+    ) {
+      return { outcome: "claimed", state: persisted.state };
+    }
+    return { outcome: "held" };
   }
-  return "held";
+  return { outcome: "held" };
+}
+
+export async function erasureHoldsClaim(
+  admin: AdminGraphqlClient,
+  handle: string,
+): Promise<boolean> {
+  const data = await adminJson<{
+    metaobjectByHandle: { id: string; handle: string } | null;
+  }>(admin, READ_ENTRY, {
+    handle: { type: OUTBOX_TYPE, handle },
+  });
+  if (!data.metaobjectByHandle) return false;
+  if (await readDeletingMark(admin, handle)) return true;
+  const stored = await readState(admin, handle);
+  return stored.state.claimedBy === "erasure" && claimIsActive(stored.state);
+}
+
+export async function releaseDrainClaim(
+  admin: AdminGraphqlClient,
+  handle: string,
+): Promise<void> {
+  const stored = await readState(admin, handle);
+  if (!stored.digest) return;
+  if (stored.state.claimedBy !== "drain") return;
+  const ownerId = await shopId(admin);
+  await writeState(
+    admin,
+    ownerId,
+    handle,
+    { ...stored.state, claimedBy: null, claimedAt: null },
+    stored.digest,
+  );
 }
 
 export async function updateOutboxState(

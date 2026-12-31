@@ -8,6 +8,7 @@ import {
 import {
   claimOutboxEntry,
   deleteOutboxEntryConfirmed,
+  erasureHoldsClaim,
   waitForErasureClaimPauseForTests,
   listOutboxIdentities,
   listOutboxEntries,
@@ -242,16 +243,19 @@ async function deleteCustomerOutbox(
   for (const entry of entries) {
     if (entry.customerId !== customerId) continue;
     const claimed = await claimOutboxEntry(admin, entry.handle, "erasure");
-    if (claimed === "gone") continue;
-    if (claimed === "held") {
+    if (claimed.outcome === "gone") continue;
+    if (claimed.outcome === "held") {
       held = true;
       continue;
     }
     await waitForErasureClaimPauseForTests();
+    if (!(await erasureHoldsClaim(admin, entry.handle))) {
+      held = true;
+      continue;
+    }
     await deleteOutboxEntryConfirmed(admin, entry);
   }
-  const remaining = await listOutboxIdentities(admin);
-  if (held || remaining.some((entry) => entry.customerId === customerId)) {
+  if (held) {
     throw new Error("outbox delete was not confirmed");
   }
   const shop = await adminJson<{ shop: { id: string } }>(admin, SHOP_ID);
@@ -358,6 +362,10 @@ export async function eraseCustomer(
   await deleteCustomerOutbox(reserved, customerId);
   await redactImportBatches(reserved, customerId);
   await deidentifyDataRequests(reserved, customerId, email);
+  const remaining = await listOutboxIdentities(reserved);
+  if (remaining.some((entry) => entry.customerId === customerId)) {
+    throw new Error("outbox delete was not confirmed");
+  }
 }
 
 async function resolveJobCustomer(
