@@ -1,12 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  isDevPingEnabled,
-  signAppProxyQuery,
-} from "../app/lib/proxy-auth.server";
+import { cancelScheduledErasureDrainForTests } from "../app/lib/erasure.server";
+import { signAppProxyQuery } from "../app/lib/proxy-auth.server";
 import {
   handleRemoveRequest,
   handleSaveRequest,
-  handleSeedRequest,
   handleSizeRequest,
 } from "../app/lib/saved-items-proxy.server";
 import { addItem, changeVariant, removeItem } from "../app/lib/saved-items.server";
@@ -14,8 +11,6 @@ import {
   recordSavedItemRemoved,
   recordSavedItemRemovedOldest,
 } from "../app/lib/saved-items-events.server";
-import { action, loader } from "../app/routes/apps.saved-items.seed";
-
 vi.mock("../app/lib/saved-items-events.server", () => ({
   recordSavedItemSaved: vi.fn(),
   recordSavedItemRemoved: vi.fn(),
@@ -48,6 +43,7 @@ afterEach(() => {
   changeVariantMock.mockReset();
   removedMock.mockReset();
   removedOldestMock.mockReset();
+  cancelScheduledErasureDrainForTests();
 });
 
 function signedQuery(
@@ -604,125 +600,16 @@ describe("remove proxy", () => {
 });
 
 describe("dev-only seed route", () => {
-  const originalNodeEnv = process.env.NODE_ENV;
-
-  afterEach(() => {
-    process.env.NODE_ENV = originalNodeEnv;
-  });
-
-  it("returns 404 unless NODE_ENV is exactly development", async () => {
-    process.env.NODE_ENV = "production";
-    const request = new Request("https://app.example/apps/saved-items/seed");
-    expect(
-      (
-        await loader({
-          request,
-          params: {},
-          context: {},
-        } as never)
-      ).status,
-    ).toBe(404);
-    expect(
-      (
-        await action({
-          request,
-          params: {},
-          context: {},
-        } as never)
-      ).status,
-    ).toBe(404);
-    expect(isDevPingEnabled("development")).toBe(true);
-  });
-
-  it("GET serves a form and does not write", async () => {
-    const query = signedQuery({ logged_in_customer_id: "42" });
-    const request = new Request(
-      `https://app.example/apps/saved-items/seed?${query}`,
+  it("is removed from the app", async () => {
+    const { existsSync } = await import("node:fs");
+    const { dirname, join } = await import("node:path");
+    const { fileURLToPath } = await import("node:url");
+    const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+    expect(existsSync(join(root, "app/routes/apps.saved-items.seed.tsx"))).toBe(
+      false,
     );
-    const response = await handleSeedRequest(request, SECRET, getAdmin, NOW);
-    expect(response.status).toBe(200);
-    expect(response.headers.get("content-type")).toContain("text/html");
-    expect(await response.text()).toContain("method=\"post\"");
-    expect(addItemMock).not.toHaveBeenCalled();
-  });
-
-  it("rejects a guest seed even when a customerId is supplied", async () => {
-    const query = signedQuery({
-      logged_in_customer_id: "",
-    });
-    const request = new Request(
-      `https://app.example/apps/saved-items/seed?${query}`,
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          customerId: "31553071677779",
-          productId: "111",
-          variantId: "222",
-          marketKey: "acb9f40e6001",
-        }),
-      },
-    );
-    const response = await handleSeedRequest(request, SECRET, getAdmin, NOW);
-    expect(response.status).toBe(401);
-    expect(addItemMock).not.toHaveBeenCalled();
-  });
-
-  it("rejects a customerId that does not match the signed customer", async () => {
-    const query = signedQuery({ logged_in_customer_id: "42" });
-    const request = new Request(
-      `https://app.example/apps/saved-items/seed?${query}`,
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          customerId: "999",
-          productId: "111",
-          marketKey: "acb9f40e6001",
-        }),
-      },
-    );
-    const response = await handleSeedRequest(request, SECRET, getAdmin, NOW);
-    expect(response.status).toBe(401);
-    expect(addItemMock).not.toHaveBeenCalled();
-  });
-
-  it("seeds only the signed-in customer through addItem", async () => {
-    addItemMock.mockResolvedValue({
-      list: [
-        {
-          p: "111",
-          v: "222",
-          t: "2026-12-21T12:00:00.000Z",
-          i: null,
-          s: "storefront",
-          w: "pdp",
-          pr: null,
-        },
-      ],
-      removed: null,
-    });
-    const query = signedQuery({ logged_in_customer_id: "42" });
-    const request = new Request(
-      `https://app.example/apps/saved-items/seed?${query}`,
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          productId: "111",
-          variantId: "222",
-          marketKey: "acb9f40e6001",
-        }),
-      },
-    );
-    const response = await handleSeedRequest(request, SECRET, getAdmin, NOW);
-    expect(response.status).toBe(200);
-    expect(addItemMock).toHaveBeenCalledWith(
-      expect.anything(),
-      "42",
-      "acb9f40e6001",
-      expect.objectContaining({ p: "111", v: "222", pr: null }),
-      expect.anything(),
+    expect(existsSync(join(root, "app/routes/apps.saved-items.ping.tsx"))).toBe(
+      false,
     );
   });
 });

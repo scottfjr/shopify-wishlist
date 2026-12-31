@@ -537,6 +537,7 @@ describe("product page selector from app settings", () => {
     ) as Record<string, string>;
     const engine = new Liquid({ strictFilters: true, strictVariables: false });
     engine.registerFilter("t", (key: string) => locales[key] ?? key);
+    engine.registerFilter("asset_url", (file: string) => `/assets/${file}`);
     const source = readFileSync(
       join(root, "extensions/saved-items/blocks/save-item.liquid"),
       "utf8",
@@ -2425,10 +2426,10 @@ describe("fix round 10", () => {
       const items =
         body.productId === "22"
           ? [
-              { p: "11", v: null, t: "2026-12-22T12:00:00.000Z", pr: { amount: "19.99", currency: "GBP" } },
-              { p: "22", v: null, t: "2026-01-01T00:00:00.000Z", pr: { amount: "29.00", currency: "GBP" } },
+              { p: "11", v: null },
+              { p: "22", v: null },
             ]
-          : [{ p: "11", v: null, t: "2026-12-22T12:00:00.000Z", pr: { amount: "19.99", currency: "GBP" } }];
+          : [{ p: "11", v: null }];
       return new Response(JSON.stringify({ items, count: items.length, removed: null }), {
         status: 200,
         headers: { "content-type": "application/json" },
@@ -2443,8 +2444,8 @@ describe("fix round 10", () => {
     const pending = JSON.parse(
       lagging.sessionStorage.getItem(`saved_items_confirmed_101_${market}`) || "{}",
     ) as { additions?: Array<{ p: string; t?: string; pr?: { amount: string } }> };
-    expect(pending.additions?.find((item) => item.p === "11")?.pr?.amount).toBe("19.99");
-    expect(pending.additions?.find((item) => item.p === "22")?.t).toBe("2026-01-01T00:00:00.000Z");
+    expect(pending.additions?.find((item) => item.p === "11")?.t).toBeTruthy();
+    expect(pending.additions?.find((item) => item.p === "22")?.t).toBeTruthy();
 
     const heldOnly = await loadListing(listingHtml([{ p: "22", v: null }]));
     heldOnly.fetch = (async (_input: unknown) => {

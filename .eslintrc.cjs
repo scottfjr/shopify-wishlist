@@ -107,6 +107,7 @@ module.exports = {
     },
   ],
   globals: {
-    shopify: "readonly"
+    shopify: "readonly",
+    analytics: "readonly",
   },
 };

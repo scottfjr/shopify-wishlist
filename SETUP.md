@@ -102,8 +102,9 @@ writes local credentials into `.env`.
 After the app is installed:
 
 1. Open the embedded admin home and click **Sync markets**.
-   Settings, the change log, and expiry live on the app's Settings,
-   Change log, and Expiry pages. After adding `read_customers`,
+   Settings, the change log, expiry, privacy, health, and analytics
+   live on the app's Settings, Change log, Expiry, Privacy, Health,
+   and Analytics pages. After adding `read_customers`,
    `read_products` or `read_publications`, accept the permissions
    update on the development store. Enable bulk
    queries in the Dev Dashboard: Apps → the app → Settings → Access
@@ -113,24 +114,12 @@ After the app is installed:
    Create a storefront page for saved items and add the
    **Saved items page** app block to it. Add the **Saved items cart**
    app block to the cart template.
-3. Optional ping check, while `shopify app dev` is running: open
-   `https://sfjr-wishlist-dev.myshopify.com/apps/saved-items/ping` while
-   signed in as a customer. The JSON names the Shopify-supplied customer
-   ID. This route is development-only. Open it on the storefront, not
-   the app tunnel URL: a direct route check does not prove the proxy.
-   If the storefront path 404s, the released app version probably has
-   no proxy. Follow the D-012 link, restore, deploy, and round-trip
+3. If a storefront proxy path 404s, the released app version probably
+   has no proxy. Follow the D-012 link, restore, deploy, and round-trip
    steps above. Prefix and subpath changes on an already installed
-   store may still need a reinstall.
-4. Dev-only seed, while `shopify app dev` is running: sign in as the
-   storefront customer, open
-   `https://sfjr-wishlist-dev.myshopify.com/apps/saved-items/seed`, and
-   submit the form for that signed-in customer. GET only shows the form;
-   POST writes. Guest access and a mismatched `customerId` are refused.
-   Only this app can write its `$app` customer metafields. Current
-   market keys, after the reinstall during the proxy diagnosis: UK
-   `640264ab53e5`, Canada `06187462b814`. The route is
-   development-only.
+   store may still need a reinstall. Current market keys, after the
+   reinstall during the proxy diagnosis: UK `640264ab53e5`, Canada
+   `06187462b814`.
 
 Store address: `sfjr-wishlist-dev.myshopify.com`.
 
@@ -167,10 +156,12 @@ this test's own product IDs, and a saved-items limit of at least 2. The
 load test aborts before writing if the list holds any other product. It
 removes only its own test product IDs afterwards.
 
-The scheduler expiry route is `POST /scheduler/expiry`. Set
-`SAVED_ITEMS_SCHEDULER_SECRET` in the environment and send it as
-`Authorization: Bearer <secret>` with JSON `{ "shop": "<shop>.myshopify.com" }`.
-An unset secret disables the route.
+The scheduler expiry route is `POST /scheduler/expiry`. The health
+summary is `POST /scheduler/health`. Pending erasure jobs are processed
+by `POST /scheduler/erasure`. Set `SAVED_ITEMS_SCHEDULER_SECRET` in the
+environment and send it as `Authorization: Bearer <secret>` with JSON
+`{ "shop": "<shop>.myshopify.com" }`. An unset secret disables the
+routes. The health and erasure routes reuse that same scheduler secret.
 
 The import routes are `POST /internal/import/batches` and
 `GET /internal/import/batches/<id>`. They are not on the app proxy.
@@ -190,14 +181,24 @@ Do not paste a token into the repo or chat.
 
 ## Pre-production checklist
 
-- [ ] Remove the dev-only ping proxy route
+- [x] Remove the dev-only ping proxy route
       (`app/routes/apps.saved-items.ping.tsx`) and stop registering
       `/apps/saved-items/ping`. It echoes the signed-in customer ID and
       must never ship.
-- [ ] Remove the dev-only seed proxy route
+- [x] Remove the dev-only seed proxy route
       (`app/routes/apps.saved-items.seed.tsx`) and stop registering
       `/apps/saved-items/seed`. It writes a saved-items list for a
       caller-supplied customer ID and must never ship.
+- [ ] Monitor the `saved_items:diagnostic` custom event for FR-MKT-11
+      unmatched-market cases until a server-side proxy diagnostics
+      endpoint writes host metrics (OQ-1). The in-page series is a
+      consent-gated trend, not a total.
+- [ ] Deploy `[network_access] allowed_sources = []` and confirm the
+      declaration survives a `shopify app config link` round-trip.
+      Live step with Scott.
+- [ ] Place a development-store order after a saved-items move to bag
+      and confirm the `_saved_items` line property is on the order.
+      Live step with Scott.
 - [ ] Replace local Prisma SQLite session storage with the hosting
       platform's secrets store or managed key-value store (D-001).
 - [x] Development store address recorded: `sfjr-wishlist-dev.myshopify.com`.

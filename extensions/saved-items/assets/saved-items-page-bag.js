@@ -228,7 +228,7 @@
       setPageStatus(page, "");
       postCart(
         cartRoot() + "cart/add.js",
-        { id: variantId, quantity: 1 },
+        { id: variantId, quantity: 1, properties: { _saved_items: "1" } },
         Number(page.getAttribute("data-timeout")) || 10000,
       )
         .then(function (result) {

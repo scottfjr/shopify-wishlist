@@ -51,8 +51,6 @@ describe("app proxy configuration", () => {
     expect(webhooks).toMatch(/^\s*api_version\s*=\s*"2027-01"\s*$/m);
 
     for (const route of [
-      "ping",
-      "seed",
       "save",
       "remove",
       "size",
@@ -64,6 +62,16 @@ describe("app proxy configuration", () => {
         existsSync(join(root, `app/routes/apps.saved-items.${route}.tsx`)),
       ).toBe(true);
     }
+    expect(existsSync(join(root, "app/routes/apps.saved-items.ping.tsx"))).toBe(
+      false,
+    );
+    expect(existsSync(join(root, "app/routes/apps.saved-items.seed.tsx"))).toBe(
+      false,
+    );
+    expect(toml).toMatch(/customers\/data_request/);
+    expect(toml).toMatch(/customers\/redact/);
+    expect(toml).toMatch(/shop\/redact/);
+    expect(toml).toMatch(/allowed_sources\s*=\s*\[\]/);
   });
 
   it("keeps the import routes off the storefront proxy", () => {

@@ -44,6 +44,18 @@ name = "Saved items settings"
 description = "App settings document: launch limit and system maximum"
 access.admin = "merchant_read"
 
+[shop.metafields.app.unmatched_market_count]
+type = "number_integer"
+name = "Unmatched market refusals"
+description = "Count of proxy writes refused because the market key was missing or invalid"
+access.admin = "merchant_read"
+
+[shop.metafields.app.analytics_snapshot]
+type = "json"
+name = "Saved items counts snapshot"
+description = "Counts-only saved-product totals per market from the last successful expiry run"
+access.admin = "merchant_read"
+
 [metaobjects.app.settings_change_log]
 name = "Settings change"
 description = "Append-only settings change log entry"
@@ -224,6 +236,104 @@ name = "Language source"
 type = "single_line_text_field"
 required = true
 
+[metaobjects.app.data_request]
+name = "Data request"
+description = "Append-only GDPR data request record"
+access.admin = "merchant_read"
+
+[metaobjects.app.data_request.fields.shop]
+name = "Shop"
+type = "single_line_text_field"
+required = true
+
+[metaobjects.app.data_request.fields.received_at]
+name = "Received at"
+type = "date_time"
+required = true
+
+[metaobjects.app.data_request.fields.due_at]
+name = "Due at"
+type = "date_time"
+required = true
+
+[metaobjects.app.data_request.fields.customer_id]
+name = "Customer ID"
+type = "single_line_text_field"
+
+[metaobjects.app.data_request.fields.email]
+name = "Email"
+type = "single_line_text_field"
+
+[metaobjects.app.data_request.fields.phone]
+name = "Phone"
+type = "single_line_text_field"
+
+[metaobjects.app.data_request.fields.match]
+name = "Match"
+type = "single_line_text_field"
+required = true
+
+[metaobjects.app.data_request.fields.categories]
+name = "Categories"
+type = "json"
+required = true
+
+[metaobjects.app.erasure_job]
+name = "Erasure job"
+description = "Customer erasure job recorded by a redact webhook"
+access.admin = "merchant_read"
+
+[metaobjects.app.erasure_job.fields.shop]
+name = "Shop"
+type = "single_line_text_field"
+required = true
+
+[metaobjects.app.erasure_job.fields.received_at]
+name = "Received at"
+type = "date_time"
+required = true
+
+[metaobjects.app.erasure_job.fields.customer_id]
+name = "Customer ID"
+type = "single_line_text_field"
+
+[metaobjects.app.erasure_job.fields.email]
+name = "Email"
+type = "single_line_text_field"
+
+[metaobjects.app.erasure_job.fields.status]
+name = "Status"
+type = "single_line_text_field"
+required = true
+
+[metaobjects.app.erasure_job.fields.last_error]
+name = "Last error"
+type = "single_line_text_field"
+
+[metaobjects.app.expiry_outcome]
+name = "Expiry outcome"
+description = "Durable expiry run outcome, including failures"
+access.admin = "merchant_read"
+
+[metaobjects.app.expiry_outcome.fields.occurred_at]
+name = "Occurred at"
+type = "date_time"
+required = true
+
+[metaobjects.app.expiry_outcome.fields.status]
+name = "Status"
+type = "single_line_text_field"
+required = true
+
+[metaobjects.app.expiry_outcome.fields.actor]
+name = "Actor"
+type = "single_line_text_field"
+required = true
+
+[metaobjects.app.expiry_outcome.fields.error]
+name = "Error"
+type = "single_line_text_field"
+
 [webhooks]
 api_version = "2027-01"
 
@@ -234,3 +344,20 @@ api_version = "2027-01"
   [[webhooks.subscriptions]]
   topics = [ "app/scopes_update" ]
   uri = "/webhooks/app/scopes_update"
+
+  [[webhooks.subscriptions]]
+  compliance_topics = ["customers/data_request"]
+  uri = "/webhooks/customers/data_request"
+
+  [[webhooks.subscriptions]]
+  compliance_topics = ["customers/redact"]
+  uri = "/webhooks/customers/redact"
+
+  [[webhooks.subscriptions]]
+  compliance_topics = ["shop/redact"]
+  uri = "/webhooks/shop/redact"
+
+# This app loads no external servers on the storefront. Empty list is the
+# required declaration. allowed_navigation_hosts is optional and unused.
+[network_access]
+allowed_sources = []

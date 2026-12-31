@@ -33,6 +33,7 @@ export type SettingsFormInput = {
   klaviyoEnabled?: string;
   klaviyoOutboxRetentionDays?: string;
   klaviyoListId?: string;
+  outboxPendingFaultHours?: string;
   backInStockConsentLabels?: string;
   markets: Record<string, MarketFormValue>;
   tileContainerSelector: string;
@@ -64,6 +65,7 @@ export type ValidatedSettingsWrite = {
   klaviyoEnabled: boolean;
   klaviyoOutboxRetentionDays: number;
   klaviyoListId: string;
+  outboxPendingFaultHours: number;
   backInStockConsentLabels: Record<string, string>;
   markets: Record<string, MarketOverride>;
   markers: Record<string, unknown>;
@@ -244,6 +246,12 @@ export function validateSettingsForm(input: SettingsFormInput): ValidatedSetting
     "Back-in-stock consent labels",
   );
   const klaviyoListId = (input.klaviyoListId ?? "").trim();
+  const outboxPendingFaultHours = wholeNumber(
+    input.outboxPendingFaultHours?.trim()
+      ? input.outboxPendingFaultHours
+      : "24",
+    "Outbox pending fault threshold in hours",
+  );
 
   const markets: Record<string, MarketOverride> = {};
   for (const [marketKey, market] of Object.entries(input.markets)) {
@@ -314,6 +322,7 @@ export function validateSettingsForm(input: SettingsFormInput): ValidatedSetting
     klaviyoEnabled: klaviyoEnabled === "on",
     klaviyoOutboxRetentionDays,
     klaviyoListId,
+    outboxPendingFaultHours,
     backInStockConsentLabels,
     markets,
     markers,

@@ -1896,3 +1896,83 @@ full-bag, and generic failure messages. It is not a theme-editor
 setting. The theme guide does not list the move messages, so it is
 unchanged.
 
+## D-103 — Brief #11 analytics, GDPR, monitoring and hardening
+
+Date: 31 Dec 2026
+Status: decided for Brief #11, including Scott's 31 Dec 2026 amendments
+
+Compliance webhooks are subscribed in `shopify.app.toml` and handled
+on `/webhooks/customers/data_request`, `/webhooks/customers/redact`
+and `/webhooks/shop/redact`. Framework webhook authentication rejects
+an invalid HMAC with 401. Shopify's `customers/redact` payload puts
+customer identity at the top level; `customers/data_request` nests it
+under `customer`. Both shapes are accepted.
+
+Data-request records, erasure jobs and expiry outcomes are `$app`
+metaobjects, following the change-log precedent. A data request is
+due 30 days after receipt. The handler records shop, identity, match
+and held categories, and sends nothing. An email-only request uses
+an exact-match `customers` query `email:"..."`. Exactly one matching
+customer supplies the id. Zero or several matches leave the match as
+not determinable, with the identity recorded as received. A failed
+lookup is recorded as `lookup_failed`, not as a confirmed empty
+result. If held categories cannot be read, the record stores
+`unreadable` rather than an empty list.
+
+`customers/redact` records an erasure job and returns. Work starts
+in-process on the next app activity for that shop, with
+`POST /scheduler/erasure` as the backstop, under the throttle
+reserve. `shop/redact` runs inline, because no app activity follows
+an uninstall. It erases outbox entries and their state metafields,
+`klaviyo_qseq_*` shop metafields, import batch records and their
+version metafields, data-request records and erasure job records,
+and deletes the shop session. If Admin API access is already gone,
+unreachable steps are logged no-ops and the handler still returns
+200.
+
+Customer erasure deletes every `$app` customer metafield, deletes
+that customer's outbox entries and queue-sequence metafield, replaces
+the customer id in import operations and results with `redacted`,
+and de-identifies that customer's data-request records. A completed
+erasure job is de-identified the same way. Erasure enqueues nothing
+to Klaviyo. Pending erasure jobs are listed in the admin with their
+age. Health faults when any erasure job has been pending more than
+7 days.
+
+Health reuses `SAVED_ITEMS_SCHEDULER_SECRET`. Faults are a dead
+outbox entry, an oldest pending entry older than
+`outboxPendingFaultHours` (default 24, change-logged), a failed or
+incomplete expiry run, a failed import batch, damaged settings, and
+a stale erasure job. Skipped outbox entries, unmatched-market
+refusals observed by the server, and diagnostic events are counts,
+not faults. AC-14 is met in part: the summary counts what the server
+observes. In-page ambiguity and render-time unmatched-market cases
+publish `saved_items:diagnostic`. A server-side proxy diagnostics
+endpoint is an OQ-1 handover item.
+
+Analytics event names are `saved_items:save`, `saved_items:remove`,
+`saved_items:move_to_bag`, `saved_items:move_from_bag`,
+`saved_items:page_view` and `saved_items:diagnostic`. The line item
+property key is `_saved_items`. The snapshot stores full counts; the
+admin shows the top 20 products per market; the CSV carries every
+product. The reference pixel is merchant custom-pixel code in
+`docs/analytics.md`. Mixpanel consumption of custom events is unknown
+from public documentation.
+
+`[network_access] allowed_sources = []`. `allowed_navigation_hosts`
+is optional and unused. Deploy and config-link round-trip remain
+live steps with Scott.
+
+## D-104 — D-095 limitations reconfirmed
+
+Date: 31 Dec 2026
+Status: reconfirmed for Brief #11; OQ-1 handover stands
+
+Both D-095 cases still need a create timeout plus both handle
+reconciliation reads failing. The current enqueue path still treats
+a failed handle read as published, so a later-visible event can be
+delivered after a removal, and an unresolved summary create still
+leaves no durable marker. No behaviour change is made in this brief.
+A durable queue service would change this layer. The limitations
+remain recorded for the hosting decision (OQ-1).
+

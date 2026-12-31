@@ -299,6 +299,11 @@ function currentComparable(parsed: ParsedSettings): Record<string, unknown> {
       DEFAULT_SETTINGS.klaviyoOutboxRetentionDays,
     ),
     klaviyoListId: storedOrDefault(raw, "klaviyoListId", DEFAULT_SETTINGS.klaviyoListId),
+    outboxPendingFaultHours: storedOrDefault(
+      raw,
+      "outboxPendingFaultHours",
+      DEFAULT_SETTINGS.outboxPendingFaultHours,
+    ),
     backInStockConsentLabels: storedOrDefault(raw, "backInStockConsentLabels", {}),
     markets: raw.markets,
     tileContainerSelector: storedOrDefault(
@@ -423,6 +428,11 @@ function collectChanges(
     ],
     ["klaviyoListId", current.klaviyoListId, next.klaviyoListId],
     [
+      "outboxPendingFaultHours",
+      current.outboxPendingFaultHours,
+      next.outboxPendingFaultHours,
+    ],
+    [
       "backInStockConsentLabels",
       current.backInStockConsentLabels,
       next.backInStockConsentLabels,
@@ -530,6 +540,7 @@ function nextDocument(
     klaviyoEnabled: next.klaviyoEnabled,
     klaviyoOutboxRetentionDays: next.klaviyoOutboxRetentionDays,
     klaviyoListId: next.klaviyoListId,
+    outboxPendingFaultHours: next.outboxPendingFaultHours,
     backInStockConsentLabels: next.backInStockConsentLabels,
     ...next.markers,
   };

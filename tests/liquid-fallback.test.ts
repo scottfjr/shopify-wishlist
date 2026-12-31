@@ -23,6 +23,7 @@ function createEngine(): Liquid {
   });
 
   engine.registerFilter("t", (key: string) => locales[key] ?? key);
+  engine.registerFilter("asset_url", (file: string) => `/assets/${file}`);
   return engine;
 }
 
