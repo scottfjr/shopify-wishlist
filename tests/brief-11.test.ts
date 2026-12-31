@@ -30,10 +30,13 @@ import {
 import {
   setClaimWriteAckDelayForTests,
   setDrainClaimAcquirePauseForTests,
+  setDrainClaimMarkPauseForTests,
   setDrainClaimPauseForTests,
   setErasureClaimPauseForTests,
+  setErasureDeletePauseForTests,
   setErasureOwnershipPauseForTests,
   setOutboxClaimMsForTests,
+  releaseDrainClaim,
 } from "../app/lib/klaviyo-outbox.server";
 import { computeHealthSummary } from "../app/lib/health.server";
 import {
@@ -108,6 +111,8 @@ afterEach(() => {
   setErasureClaimPauseForTests(null);
   setClaimWriteAckDelayForTests(null);
   setDrainClaimAcquirePauseForTests(null);
+  setDrainClaimMarkPauseForTests(null);
+  setErasureDeletePauseForTests(null);
   setErasureOwnershipPauseForTests(null);
   vi.restoreAllMocks();
 });
@@ -2371,6 +2376,9 @@ describe("drain re-validates immediately before send", () => {
     messageType?: "event" | "profile_summary";
     onImportList?: () => void;
     onEntryRead?: () => void;
+    rejectStateDelete?: boolean;
+    failEntryRead?: boolean;
+    onMarkRead?: () => void;
   }) {
     const outbox = [{ id: "live", handle: "live", customerId: "9" }];
     let deleting = false;
@@ -2432,6 +2440,7 @@ describe("drain re-validates immediately before send", () => {
           });
         }
         if (query.includes("ReadKlaviyoOutboxEntry")) {
+          if (options?.failEntryRead) throw new Error("entry unreadable");
           options?.onEntryRead?.();
           const handle = String(
             (graphqlOptions?.variables?.handle as { handle?: string } | undefined)
@@ -2478,7 +2487,11 @@ describe("drain re-validates immediately before send", () => {
             key: string;
           }>;
           if (fields[0]?.key.startsWith("klaviyo_del_")) deleting = false;
-          else {
+          else if (options?.rejectStateDelete) {
+            return json({
+              metafieldsDelete: { userErrors: [{ message: "state denied" }] },
+            });
+          } else {
             state = null;
             stateDigest = "s0";
           }
@@ -2490,6 +2503,7 @@ describe("drain re-validates immediately before send", () => {
             return json({ shop: { metafield: null } });
           }
           if (key.startsWith("klaviyo_del_")) {
+            options?.onMarkRead?.();
             return json({
               shop: { metafield: deleting ? { value: "1" } : null },
             });
@@ -2957,6 +2971,124 @@ describe("drain re-validates immediately before send", () => {
       await draining;
       expect(sent).toEqual([]);
       expect(fixture.currentState()).toBeNull();
+    },
+  );
+
+  it.each(["event", "profile_summary"] as const)(
+    "does not leave pending state when a %s entry is marked between claim reads",
+    async (messageType) => {
+      process.env.KLAVIYO_API_KEY = "pk_test";
+      const sent: string[] = [];
+      setKlaviyoTransportForTests(async (url) => {
+        sent.push(url);
+        return { status: 202, body: "", retryAfterMs: null };
+      });
+      let releaseMark: () => void = () => undefined;
+      setDrainClaimMarkPauseForTests(
+        new Promise<void>((resolve) => {
+          releaseMark = resolve;
+        }),
+      );
+      let releaseDelete: () => void = () => undefined;
+      setErasureDeletePauseForTests(
+        new Promise<void>((resolve) => {
+          releaseDelete = resolve;
+        }),
+      );
+      let markReads = 0;
+      const fixture = overlapAdmin({
+        messageType,
+        onMarkRead: () => {
+          markReads += 1;
+        },
+      });
+      const draining = drainKlaviyoOutbox(fixture.admin);
+      try {
+        await vi.waitFor(() => expect(markReads).toBeGreaterThanOrEqual(2));
+        const erasing = eraseCustomer(fixture.admin, "9");
+        await vi.waitFor(() => expect(fixture.currentState()).toBeNull());
+        releaseMark();
+        await draining;
+        expect(sent).toEqual([]);
+        releaseDelete();
+        await erasing;
+        expect(fixture.outbox).toHaveLength(0);
+        expect(fixture.currentState()).toBeNull();
+      } finally {
+        releaseMark();
+        releaseDelete();
+      }
+    },
+  );
+
+  it.each(["event", "profile_summary"] as const)(
+    "leaves a rejected %s cleanup claim standing for a later drain",
+    async (messageType) => {
+      process.env.KLAVIYO_API_KEY = "pk_test";
+      const sent: string[] = [];
+      setKlaviyoTransportForTests(async (url) => {
+        sent.push(url);
+        return { status: 202, body: "", retryAfterMs: null };
+      });
+      let releaseClaim: () => void = () => undefined;
+      setDrainClaimPauseForTests(
+        new Promise<void>((resolve) => {
+          releaseClaim = resolve;
+        }),
+      );
+      const options = { messageType, rejectStateDelete: true };
+      const fixture = overlapAdmin(options);
+      const draining = drainKlaviyoOutbox(fixture.admin);
+      try {
+        await vi.waitFor(() =>
+          expect(fixture.currentState()?.claimedBy).toBe("drain"),
+        );
+        fixture.outbox.length = 0;
+      } finally {
+        releaseClaim();
+      }
+      await draining;
+      expect(sent).toEqual([]);
+      expect(fixture.currentState()?.claimedBy).toBe("drain");
+      options.rejectStateDelete = false;
+      await releaseDrainClaim(fixture.admin, "live");
+      expect(fixture.currentState()).toBeNull();
+    },
+  );
+
+  it.each(["event", "profile_summary"] as const)(
+    "writes no %s state when release cannot confirm the entry exists",
+    async (messageType) => {
+      process.env.KLAVIYO_API_KEY = "pk_test";
+      const sent: string[] = [];
+      setKlaviyoTransportForTests(async (url) => {
+        sent.push(url);
+        return { status: 202, body: "", retryAfterMs: null };
+      });
+      let releaseClaim: () => void = () => undefined;
+      setDrainClaimPauseForTests(
+        new Promise<void>((resolve) => {
+          releaseClaim = resolve;
+        }),
+      );
+      const options = { messageType, failEntryRead: false };
+      const fixture = overlapAdmin(options);
+      const draining = drainKlaviyoOutbox(fixture.admin);
+      try {
+        await vi.waitFor(() =>
+          expect(fixture.currentState()?.claimedBy).toBe("drain"),
+        );
+        options.failEntryRead = true;
+      } finally {
+        releaseClaim();
+      }
+      await draining;
+      expect(sent).toEqual([]);
+      expect(fixture.currentState()?.claimedBy).toBe("drain");
+      expect(fixture.currentState()?.attempts).toBe(0);
+      options.failEntryRead = false;
+      await drainKlaviyoOutbox(fixture.admin);
+      expect(sent.length).toBeGreaterThan(0);
     },
   );
 });

@@ -518,7 +518,14 @@ async function settleRow(
       return written ? "continue" : "blocked";
     }
     if (!result.ok && result.skipped) {
-      await releaseDrainClaim(admin, claimedEntry.handle);
+      try {
+        await releaseDrainClaim(admin, claimedEntry.handle);
+      } catch (error) {
+        logError("klaviyo_claim_release_failed", {
+          error: error instanceof Error ? error.message : String(error),
+          handle: claimedEntry.handle,
+        });
+      }
       return "skipped";
     }
 

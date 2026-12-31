@@ -33,6 +33,8 @@ let erasureClaimPauseForTests: Promise<void> | null = null;
 let claimWriteAckDelayForTests: Promise<void> | null = null;
 let erasureOwnershipPauseForTests: Promise<void> | null = null;
 let drainClaimAcquirePauseForTests: Promise<void> | null = null;
+let drainClaimMarkPauseForTests: Promise<void> | null = null;
+let erasureDeletePauseForTests: Promise<void> | null = null;
 
 export function outboxClaimLifetimeMs(): number {
   return outboxClaimMs;
@@ -64,6 +66,22 @@ export function setDrainClaimAcquirePauseForTests(
   pause: Promise<void> | null,
 ): void {
   drainClaimAcquirePauseForTests = pause;
+}
+
+export function setDrainClaimMarkPauseForTests(
+  pause: Promise<void> | null,
+): void {
+  drainClaimMarkPauseForTests = pause;
+}
+
+export function setErasureDeletePauseForTests(
+  pause: Promise<void> | null,
+): void {
+  erasureDeletePauseForTests = pause;
+}
+
+export async function waitForErasureDeletePauseForTests(): Promise<void> {
+  if (erasureDeletePauseForTests) await erasureDeletePauseForTests;
 }
 
 export async function waitForErasureOwnershipPauseForTests(): Promise<void> {
@@ -884,6 +902,9 @@ export async function claimOutboxEntry(
     const marked = await readState(admin, handle);
     return { outcome: "claimed", state: marked.state };
   }
+  if (holder === "drain" && drainClaimMarkPauseForTests) {
+    await drainClaimMarkPauseForTests;
+  }
   const stored = await readState(admin, handle);
   const stillThere = await adminJson<{
     metaobjectByHandle: { id: string; handle: string } | null;
@@ -891,6 +912,9 @@ export async function claimOutboxEntry(
     handle: { type: OUTBOX_TYPE, handle },
   });
   if (!stillThere.metaobjectByHandle) return { outcome: "gone" };
+  if (await readDeletingMark(admin, handle)) {
+    if (holder !== "erasure") return { outcome: "held" };
+  }
   if (claimIsActive(stored.state) && stored.state.claimedBy !== holder) {
     return { outcome: "held" };
   }
@@ -989,28 +1013,59 @@ export async function transitionErasureClaimToDeleting(
   return true;
 }
 
+async function deleteDrainClaimState(
+  admin: AdminGraphqlClient,
+  handle: string,
+): Promise<void> {
+  const ownerId = await shopId(admin);
+  const cleared = await adminJson<{
+    metafieldsDelete: { userErrors: Array<{ message: string }> };
+  }>(admin, DELETE_STATE, {
+    metafields: [
+      {
+        ownerId,
+        namespace: OUTBOX_STATE_NAMESPACE,
+        key: stateKey(handle),
+      },
+    ],
+  });
+  if (cleared.metafieldsDelete.userErrors.length) {
+    throw new Error(
+      cleared.metafieldsDelete.userErrors.map((error) => error.message).join("; "),
+    );
+  }
+}
+
 export async function releaseDrainClaim(
   admin: AdminGraphqlClient,
   handle: string,
 ): Promise<void> {
   const stored = await readState(admin, handle);
-  const entry = await adminJson<{
-    metaobjectByHandle: { id: string; handle: string } | null;
-  }>(admin, READ_ENTRY, {
-    handle: { type: OUTBOX_TYPE, handle },
-  });
-  if (!entry.metaobjectByHandle) {
+  let entry: { metaobjectByHandle: { id: string; handle: string } | null };
+  try {
+    entry = await adminJson<{
+      metaobjectByHandle: { id: string; handle: string } | null;
+    }>(admin, READ_ENTRY, {
+      handle: { type: OUTBOX_TYPE, handle },
+    });
+  } catch (error) {
+    logError("klaviyo_claim_release_unknown", {
+      error: error instanceof Error ? error.message : String(error),
+      handle,
+    });
+    return;
+  }
+  const marked = await readDeletingMark(admin, handle).catch(() => null);
+  if (marked === null) {
+    logError("klaviyo_claim_release_unknown", {
+      error: "deletion mark unreadable",
+      handle,
+    });
+    return;
+  }
+  if (!entry.metaobjectByHandle || marked) {
     if (stored.digest && stored.state.claimedBy === "drain") {
-      const ownerId = await shopId(admin);
-      await adminJson(admin, DELETE_STATE, {
-        metafields: [
-          {
-            ownerId,
-            namespace: OUTBOX_STATE_NAMESPACE,
-            key: stateKey(handle),
-          },
-        ],
-      });
+      await deleteDrainClaimState(admin, handle);
     }
     return;
   }
@@ -1225,6 +1280,7 @@ export async function deleteOutboxEntryConfirmed(
       cleared.metafieldsDelete.userErrors.map((error) => error.message).join("; "),
     );
   }
+  await waitForErasureDeletePauseForTests();
   const deleted = await adminJson<{
     metaobjectDelete: {
       deletedId: string | null;
