@@ -1632,9 +1632,14 @@ still in flight. The remaining-time check uses the `claimedAt` that
 the successful compare-and-swap persisted, read back after the write,
 never a timestamp reconstructed after the acknowledgement. Immediately
 before deleting, the erasure confirms the persisted claim is still its
-own and unexpired. A skipped drain releases its claim only when the
-state metafield still exists and still carries that drain claim, so
-release cannot recreate state for a deleted entry. Customer erasure
+own and unexpired, then transitions that same read to `deleting` by
+compare-and-swap against the digest from the ownership read. A stale
+digest means the state changed and the erasure does not proceed.
+Claiming writes state only when a fresh metaobject read still finds
+the entry. A skipped drain that finds the entry gone deletes the
+state its claim created, rather than resetting that state to pending.
+A skipped drain otherwise releases its claim only when the state
+metafield still exists and still carries that drain claim. Customer erasure
 skips entries a drain holds and leaves the job pending. The job is
 marked complete only when a final check, run after every other
 erasure step, finds no outbox entries for that customer, including

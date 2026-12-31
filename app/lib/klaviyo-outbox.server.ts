@@ -31,6 +31,8 @@ let outboxClaimMs = OUTBOX_CLAIM_MS;
 let drainClaimPauseForTests: Promise<void> | null = null;
 let erasureClaimPauseForTests: Promise<void> | null = null;
 let claimWriteAckDelayForTests: Promise<void> | null = null;
+let erasureOwnershipPauseForTests: Promise<void> | null = null;
+let drainClaimAcquirePauseForTests: Promise<void> | null = null;
 
 export function outboxClaimLifetimeMs(): number {
   return outboxClaimMs;
@@ -50,6 +52,22 @@ export function setErasureClaimPauseForTests(pause: Promise<void> | null): void 
 
 export function setClaimWriteAckDelayForTests(delay: Promise<void> | null): void {
   claimWriteAckDelayForTests = delay;
+}
+
+export function setErasureOwnershipPauseForTests(
+  pause: Promise<void> | null,
+): void {
+  erasureOwnershipPauseForTests = pause;
+}
+
+export function setDrainClaimAcquirePauseForTests(
+  pause: Promise<void> | null,
+): void {
+  drainClaimAcquirePauseForTests = pause;
+}
+
+export async function waitForErasureOwnershipPauseForTests(): Promise<void> {
+  if (erasureOwnershipPauseForTests) await erasureOwnershipPauseForTests;
 }
 
 export async function waitForDrainClaimPauseForTests(): Promise<void> {
@@ -858,12 +876,21 @@ export async function claimOutboxEntry(
     handle: { type: OUTBOX_TYPE, handle },
   });
   if (!data.metaobjectByHandle) return { outcome: "gone" };
+  if (holder === "drain" && drainClaimAcquirePauseForTests) {
+    await drainClaimAcquirePauseForTests;
+  }
   if (await readDeletingMark(admin, handle)) {
     if (holder !== "erasure") return { outcome: "held" };
     const marked = await readState(admin, handle);
     return { outcome: "claimed", state: marked.state };
   }
   const stored = await readState(admin, handle);
+  const stillThere = await adminJson<{
+    metaobjectByHandle: { id: string; handle: string } | null;
+  }>(admin, READ_ENTRY, {
+    handle: { type: OUTBOX_TYPE, handle },
+  });
+  if (!stillThere.metaobjectByHandle) return { outcome: "gone" };
   if (claimIsActive(stored.state) && stored.state.claimedBy !== holder) {
     return { outcome: "held" };
   }
@@ -900,19 +927,66 @@ export async function claimOutboxEntry(
   return { outcome: "held" };
 }
 
-export async function erasureHoldsClaim(
+export type ErasureOwnership =
+  | { held: true; digest: string | null; state: OutboxState; marked: boolean }
+  | { held: false };
+
+export async function readErasureOwnership(
   admin: AdminGraphqlClient,
   handle: string,
-): Promise<boolean> {
+): Promise<ErasureOwnership> {
   const data = await adminJson<{
     metaobjectByHandle: { id: string; handle: string } | null;
   }>(admin, READ_ENTRY, {
     handle: { type: OUTBOX_TYPE, handle },
   });
-  if (!data.metaobjectByHandle) return false;
-  if (await readDeletingMark(admin, handle)) return true;
+  if (!data.metaobjectByHandle) return { held: false };
+  if (await readDeletingMark(admin, handle)) {
+    const marked = await readState(admin, handle);
+    return {
+      held: true,
+      digest: marked.digest,
+      state: marked.state,
+      marked: true,
+    };
+  }
   const stored = await readState(admin, handle);
-  return stored.state.claimedBy === "erasure" && claimIsActive(stored.state);
+  if (stored.state.status === "deleting" && stored.state.claimedBy === "erasure") {
+    return {
+      held: true,
+      digest: stored.digest,
+      state: stored.state,
+      marked: false,
+    };
+  }
+  if (stored.state.claimedBy === "erasure" && claimIsActive(stored.state)) {
+    return {
+      held: true,
+      digest: stored.digest,
+      state: stored.state,
+      marked: false,
+    };
+  }
+  return { held: false };
+}
+
+export async function transitionErasureClaimToDeleting(
+  admin: AdminGraphqlClient,
+  handle: string,
+  ownership: Extract<ErasureOwnership, { held: true }>,
+): Promise<boolean> {
+  if (ownership.marked || ownership.state.status === "deleting") return true;
+  const ownerId = await shopId(admin);
+  const written = await writeState(
+    admin,
+    ownerId,
+    handle,
+    { ...ownership.state, status: "deleting" },
+    ownership.digest,
+  );
+  if (written !== "written") return false;
+  await writeDeletingMark(admin, ownerId, handle);
+  return true;
 }
 
 export async function releaseDrainClaim(
@@ -920,6 +994,26 @@ export async function releaseDrainClaim(
   handle: string,
 ): Promise<void> {
   const stored = await readState(admin, handle);
+  const entry = await adminJson<{
+    metaobjectByHandle: { id: string; handle: string } | null;
+  }>(admin, READ_ENTRY, {
+    handle: { type: OUTBOX_TYPE, handle },
+  });
+  if (!entry.metaobjectByHandle) {
+    if (stored.digest && stored.state.claimedBy === "drain") {
+      const ownerId = await shopId(admin);
+      await adminJson(admin, DELETE_STATE, {
+        metafields: [
+          {
+            ownerId,
+            namespace: OUTBOX_STATE_NAMESPACE,
+            key: stateKey(handle),
+          },
+        ],
+      });
+    }
+    return;
+  }
   if (!stored.digest) return;
   if (stored.state.claimedBy !== "drain") return;
   const ownerId = await shopId(admin);

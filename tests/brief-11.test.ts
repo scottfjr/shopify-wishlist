@@ -29,8 +29,10 @@ import {
 } from "../app/lib/klaviyo-drain.server";
 import {
   setClaimWriteAckDelayForTests,
+  setDrainClaimAcquirePauseForTests,
   setDrainClaimPauseForTests,
   setErasureClaimPauseForTests,
+  setErasureOwnershipPauseForTests,
   setOutboxClaimMsForTests,
 } from "../app/lib/klaviyo-outbox.server";
 import { computeHealthSummary } from "../app/lib/health.server";
@@ -105,6 +107,8 @@ afterEach(() => {
   setDrainClaimPauseForTests(null);
   setErasureClaimPauseForTests(null);
   setClaimWriteAckDelayForTests(null);
+  setDrainClaimAcquirePauseForTests(null);
+  setErasureOwnershipPauseForTests(null);
   vi.restoreAllMocks();
 });
 
@@ -2366,9 +2370,12 @@ describe("drain re-validates immediately before send", () => {
     onContact?: () => void;
     messageType?: "event" | "profile_summary";
     onImportList?: () => void;
+    onEntryRead?: () => void;
   }) {
     const outbox = [{ id: "live", handle: "live", customerId: "9" }];
     let deleting = false;
+    let stateDigest = "s0";
+    let digestSeq = 0;
     let state: Record<string, unknown> | null = options?.missingState
       ? null
       : {
@@ -2425,6 +2432,7 @@ describe("drain re-validates immediately before send", () => {
           });
         }
         if (query.includes("ReadKlaviyoOutboxEntry")) {
+          options?.onEntryRead?.();
           const handle = String(
             (graphqlOptions?.variables?.handle as { handle?: string } | undefined)
               ?.handle ?? "",
@@ -2438,9 +2446,31 @@ describe("drain re-validates immediately before send", () => {
           const fields = (graphqlOptions?.variables?.metafields ?? []) as Array<{
             key: string;
             value: string;
+            compareDigest?: string | null;
           }>;
           if (fields[0]?.key.startsWith("klaviyo_del_")) deleting = true;
-          else state = JSON.parse(fields[0]!.value) as Record<string, unknown>;
+          else {
+            const incoming = fields[0]?.compareDigest ?? null;
+            if (state && incoming !== stateDigest) {
+              return json({
+                metafieldsSet: {
+                  metafields: [],
+                  userErrors: [{ code: "STALE_OBJECT", message: "stale" }],
+                },
+              });
+            }
+            if (!state && incoming) {
+              return json({
+                metafieldsSet: {
+                  metafields: [],
+                  userErrors: [{ code: "STALE_OBJECT", message: "stale" }],
+                },
+              });
+            }
+            state = JSON.parse(fields[0]!.value) as Record<string, unknown>;
+            digestSeq += 1;
+            stateDigest = `s${digestSeq}`;
+          }
           return json({ metafieldsSet: { metafields: [], userErrors: [] } });
         }
         if (query.includes("DeleteKlaviyoOutboxState")) {
@@ -2448,7 +2478,10 @@ describe("drain re-validates immediately before send", () => {
             key: string;
           }>;
           if (fields[0]?.key.startsWith("klaviyo_del_")) deleting = false;
-          else state = null;
+          else {
+            state = null;
+            stateDigest = "s0";
+          }
           return json({ metafieldsDelete: { userErrors: [] } });
         }
         if (query.includes("KlaviyoOutboxState")) {
@@ -2464,7 +2497,7 @@ describe("drain re-validates immediately before send", () => {
           return json({
             shop: {
               metafield: state
-                ? { value: JSON.stringify(state), compareDigest: "s" }
+                ? { value: JSON.stringify(state), compareDigest: stateDigest }
                 : null,
             },
           });
@@ -2849,6 +2882,77 @@ describe("drain re-validates immediately before send", () => {
         expect(fixture.currentState()).toBeNull();
       } finally {
         releaseClaim();
+      }
+      await draining;
+      expect(sent).toEqual([]);
+      expect(fixture.currentState()).toBeNull();
+    },
+  );
+
+  it.each(["event", "profile_summary"] as const)(
+    "does not delete a %s entry after the ownership digest goes stale",
+    async (messageType) => {
+      process.env.KLAVIYO_API_KEY = "pk_test";
+      setOutboxClaimMsForTests(80);
+      setKlaviyoRequestTimeoutForTests(10);
+      const sent: string[] = [];
+      setKlaviyoTransportForTests(async (url) => {
+        sent.push(url);
+        return { status: 202, body: "", retryAfterMs: null };
+      });
+      let releaseOwnership: () => void = () => undefined;
+      setErasureOwnershipPauseForTests(
+        new Promise<void>((resolve) => {
+          releaseOwnership = resolve;
+        }),
+      );
+      const fixture = overlapAdmin({ messageType });
+      const erasing = eraseCustomer(fixture.admin, "9");
+      try {
+        await vi.waitFor(() =>
+          expect(fixture.currentState()?.claimedBy).toBe("erasure"),
+        );
+        await new Promise((resolve) => setTimeout(resolve, 90));
+        await drainKlaviyoOutbox(fixture.admin);
+        expect(sent.length).toBeGreaterThan(0);
+      } finally {
+        releaseOwnership();
+      }
+      await expect(erasing).rejects.toThrow("outbox delete was not confirmed");
+      expect(fixture.outbox).toHaveLength(1);
+    },
+  );
+
+  it.each(["event", "profile_summary"] as const)(
+    "does not leave claimed state when a %s entry vanishes during claim",
+    async (messageType) => {
+      process.env.KLAVIYO_API_KEY = "pk_test";
+      const sent: string[] = [];
+      setKlaviyoTransportForTests(async (url) => {
+        sent.push(url);
+        return { status: 202, body: "", retryAfterMs: null };
+      });
+      let releaseAcquire: () => void = () => undefined;
+      setDrainClaimAcquirePauseForTests(
+        new Promise<void>((resolve) => {
+          releaseAcquire = resolve;
+        }),
+      );
+      let entryRead = false;
+      const fixture = overlapAdmin({
+        messageType,
+        onEntryRead: () => {
+          entryRead = true;
+        },
+      });
+      const draining = drainKlaviyoOutbox(fixture.admin);
+      try {
+        await vi.waitFor(() => expect(entryRead).toBe(true));
+        await eraseCustomer(fixture.admin, "9");
+        expect(fixture.outbox).toHaveLength(0);
+        expect(fixture.currentState()).toBeNull();
+      } finally {
+        releaseAcquire();
       }
       await draining;
       expect(sent).toEqual([]);

@@ -8,7 +8,9 @@ import {
 import {
   claimOutboxEntry,
   deleteOutboxEntryConfirmed,
-  erasureHoldsClaim,
+  readErasureOwnership,
+  transitionErasureClaimToDeleting,
+  waitForErasureOwnershipPauseForTests,
   waitForErasureClaimPauseForTests,
   listOutboxIdentities,
   listOutboxEntries,
@@ -249,7 +251,13 @@ async function deleteCustomerOutbox(
       continue;
     }
     await waitForErasureClaimPauseForTests();
-    if (!(await erasureHoldsClaim(admin, entry.handle))) {
+    const ownership = await readErasureOwnership(admin, entry.handle);
+    if (!ownership.held) {
+      held = true;
+      continue;
+    }
+    await waitForErasureOwnershipPauseForTests();
+    if (!(await transitionErasureClaimToDeleting(admin, entry.handle, ownership))) {
       held = true;
       continue;
     }
