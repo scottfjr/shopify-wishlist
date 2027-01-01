@@ -67,7 +67,7 @@ function drainAdmin(options?: {
   let claimScanFailed = false;
   const admin: AdminGraphqlClient = {
     async graphql(query, request) {
-      const existing = existingDefinitionResponse(query);
+      const existing = existingDefinitionResponse(query, request?.variables);
       if (existing) return existing;
       if (query.includes("KlaviyoOutboxDefinition")) {
         return Response.json({
@@ -239,6 +239,16 @@ function drainAdmin(options?: {
         if (index >= 0) rows.splice(index, 1);
         return Response.json({
           data: { metaobjectDelete: { deletedId: id, userErrors: [] } },
+        });
+      }
+      if (query.includes("ListPrivacyEntries")) {
+        return Response.json({
+          data: {
+            metaobjects: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [],
+            },
+          },
         });
       }
       return Response.json({ data: {} });

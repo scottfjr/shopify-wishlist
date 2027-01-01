@@ -45,6 +45,7 @@ import {
 } from "../app/lib/privacy.server";
 import { authorizeScheduler } from "../app/lib/scheduler-auth.server";
 import type { SavedItem } from "../app/lib/saved-items.server";
+import { existingDefinitionResponse } from "./definition-mocks";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const require = createRequire(import.meta.url);
@@ -176,6 +177,8 @@ function privacyAdmin(options: {
 }): AdminGraphqlClient {
   return {
     async graphql(query, graphqlOptions) {
+      const brief17 = existingDefinitionResponse(query, graphqlOptions?.variables);
+      if (brief17) return brief17;
       if (query.includes("PrivacyDefinition")) {
         return json({
           metaobjectDefinitionByType: { id: "gid://shopify/MetaobjectDefinition/1" },
@@ -330,6 +333,8 @@ describe("erasure", () => {
     const deleted: string[] = [];
     const admin: AdminGraphqlClient = {
       async graphql(query, options) {
+      const brief17 = existingDefinitionResponse(query, options?.variables);
+      if (brief17) return brief17;
         if (query.includes("DeleteCustomerAppMetafields")) {
           const fields = (options?.variables?.metafields ?? []) as Array<{
             key: string;
@@ -424,6 +429,8 @@ describe("erasure", () => {
     const updates: string[] = [];
     const admin: AdminGraphqlClient = {
       async graphql(query, options) {
+      const brief17 = existingDefinitionResponse(query, options?.variables);
+      if (brief17) return brief17;
         if (query.includes("PrivacyDefinition")) {
           return json({ metaobjectDefinitionByType: { id: "def" } });
         }
@@ -483,6 +490,8 @@ function healthAdmin(options: {
     : "2026-12-01T00:00:00.000Z";
   return {
     async graphql(query, graphqlOptions) {
+      const brief17 = existingDefinitionResponse(query, graphqlOptions?.variables);
+      if (brief17) return brief17;
       if (query.includes("KlaviyoOutboxDefinition")) {
         return json({ metaobjectDefinitionByType: { id: "def" } });
       }
@@ -956,6 +965,8 @@ describe("snapshot sharding", () => {
     const stored = new Map<string, string>();
     const admin: AdminGraphqlClient = {
       async graphql(query, options) {
+      const brief17 = existingDefinitionResponse(query, options?.variables);
+      if (brief17) return brief17;
         if (query.includes("query AnalyticsSnapshotShard")) {
           const key = String(options?.variables?.key);
           return json({ shop: { metafield: { value: stored.get(key) ?? null } } });
@@ -1027,6 +1038,8 @@ describe("snapshot sharding", () => {
     let holdReads = false;
     const admin: AdminGraphqlClient = {
       async graphql(query, options) {
+      const brief17 = existingDefinitionResponse(query, options?.variables);
+      if (brief17) return brief17;
         if (query.includes("query AnalyticsSnapshotShard")) {
           const key = String(options?.variables?.key);
           if (holdReads) {
@@ -1187,6 +1200,8 @@ describe("populated erasure", () => {
 
     const admin: AdminGraphqlClient = {
       async graphql(query, options) {
+      const brief17 = existingDefinitionResponse(query, options?.variables);
+      if (brief17) return brief17;
         if (query.includes("DeleteCustomerAppMetafields")) {
           const fields = (options?.variables?.metafields ?? []) as Array<{
             ownerId: string;
@@ -1464,6 +1479,8 @@ describe("populated erasure", () => {
   it("fails the outbox step when queue-sequence deletion is rejected", async () => {
     const admin: AdminGraphqlClient = {
       async graphql(query) {
+      const brief17 = existingDefinitionResponse(query, undefined);
+      if (brief17) return brief17;
         if (query.includes("CustomerAppMetafields")) {
           return json({
             customer: {
@@ -1513,6 +1530,8 @@ describe("populated erasure", () => {
     };
     const admin: AdminGraphqlClient = {
       async graphql(query, options) {
+      const brief17 = existingDefinitionResponse(query, options?.variables);
+      if (brief17) return brief17;
         if (query.includes("CustomerAppMetafields")) {
           return json({
             customer: {
@@ -1698,6 +1717,8 @@ describe("populated erasure", () => {
     ];
     const admin: AdminGraphqlClient = {
       async graphql(query, options) {
+      const brief17 = existingDefinitionResponse(query, options?.variables);
+      if (brief17) return brief17;
         if (query.includes("CustomerAppMetafields")) {
           return json({
             customer: {
@@ -1802,6 +1823,8 @@ describe("populated erasure", () => {
     };
     const admin: AdminGraphqlClient = {
       async graphql(query) {
+      const brief17 = existingDefinitionResponse(query, undefined);
+      if (brief17) return brief17;
         calls += 1;
         const data = (() => {
           if (query.includes("CustomerAppMetafields")) {
@@ -2109,6 +2132,8 @@ describe("partial outbox deletion stays undeliverable", () => {
     };
     const admin: AdminGraphqlClient = {
       async graphql(query, graphqlOptions) {
+      const brief17 = existingDefinitionResponse(query, graphqlOptions?.variables);
+      if (brief17) return brief17;
         if (query.includes("KlaviyoQueueBackoff") || query.includes("ShopSavedItemsSettings")) {
           return json({
             shop: {
@@ -2430,6 +2455,8 @@ describe("drain re-validates immediately before send", () => {
         };
     const admin: AdminGraphqlClient = {
       async graphql(query, graphqlOptions) {
+      const brief17 = existingDefinitionResponse(query, graphqlOptions?.variables);
+      if (brief17) return brief17;
         if (
           query.includes("KlaviyoQueueBackoff") ||
           query.includes("ShopSavedItemsSettings") ||

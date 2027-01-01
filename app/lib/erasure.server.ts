@@ -29,6 +29,11 @@ import {
   type ErasureJobRecord,
 } from "./privacy-records.server";
 import { lookupCustomerIdByEmail } from "./customer-lookup.server";
+import {
+  deleteAllErasureTombstones,
+  sweepExpiredErasureTombstones,
+  writeErasureTombstone,
+} from "./erasure-tombstone.server";
 import { customerGid } from "./saved-items.server";
 import {
   deleteImportBatch,
@@ -433,6 +438,7 @@ export async function processErasureJobs(
   const reserved = reservedAdmin(admin);
   let processed = 0;
   try {
+    await sweepExpiredErasureTombstones(reserved);
     const jobs = await listErasureJobs(reserved);
     for (const job of jobs) {
       if (job.status !== "pending") continue;
@@ -443,6 +449,9 @@ export async function processErasureJobs(
           continue;
         }
         if (resolved.status === "ready") {
+          // Confirm the tombstone before any erasure work so a later-visible
+          // outbox row cannot be sent if this job stays pending.
+          await writeErasureTombstone(reserved, resolved.customerId);
           await eraseCustomer(reserved, resolved.customerId, job.email);
         }
         await updateErasureJob(
@@ -560,6 +569,7 @@ export async function eraseShopStores(
     ["import_batches", () => eraseShopImportBatches(reserved)],
     ["data_requests", () => deleteMetaobjectsOfType(reserved, DATA_REQUEST_TYPE)],
     ["erasure_jobs", () => deleteMetaobjectsOfType(reserved, ERASURE_JOB_TYPE)],
+    ["erasure_tombstones", () => deleteAllErasureTombstones(reserved)],
   ];
   for (const [name, step] of steps) {
     try {

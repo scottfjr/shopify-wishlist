@@ -10,7 +10,14 @@ import {
 import {
   readUnmatchedMarketCount,
   readUnqueuedKlaviyoCount,
+  readUnresolvedCreates,
 } from "./health-counters.server";
+import {
+  ERASURE_TOMBSTONE_SECRET_FAULT,
+  ensureErasureTombstoneDefinition,
+  erasureTombstoneSecretConfigured,
+  sweepExpiredErasureTombstones,
+} from "./erasure-tombstone.server";
 import {
   parseSettingsDocument,
   settingsDamageCount,
@@ -41,6 +48,11 @@ export type HealthSummary = {
   failedExpiryRuns: number | null;
   failedImportBatches: number | null;
   pendingErasureJobs: Array<{ handle: string; ageMs: number }> | null;
+  unresolvedCreates: {
+    count: number | null;
+    lastOccurredAt: string | null;
+    minimum: true;
+  };
   faults: string[];
   healthy: boolean;
 };
@@ -169,6 +181,23 @@ export async function computeHealthSummary(
   if (unmatchedMarket == null) faults.push("unknown_unmatched_market");
 
   const unqueuedKlaviyoEvents = await readUnqueuedKlaviyoCount(admin);
+  const unresolved = await readUnresolvedCreates(admin, nowMs);
+  const unresolvedCreates = {
+    count: unresolved?.count ?? null,
+    lastOccurredAt: unresolved?.lastOccurredAt ?? null,
+    minimum: true as const,
+  };
+
+  if (!erasureTombstoneSecretConfigured()) {
+    faults.push(ERASURE_TOMBSTONE_SECRET_FAULT);
+  }
+  await sweepExpiredErasureTombstones(admin);
+  await probeDefinition(
+    () => ensureErasureTombstoneDefinition(admin),
+    faults,
+    "unknown_erasure_tombstone",
+    "health_erasure_tombstone_unreadable",
+  );
 
   await probeDefinition(
     () => ensureMarketKeyDefinition(admin),
@@ -261,6 +290,7 @@ export async function computeHealthSummary(
     failedExpiryRuns,
     failedImportBatches,
     pendingErasureJobs,
+    unresolvedCreates,
     faults: uniqueFaults,
     healthy: uniqueFaults.length === 0,
   };

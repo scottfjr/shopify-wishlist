@@ -227,7 +227,7 @@ describe("outbox enqueue and drain", () => {
     };
     const admin: AdminGraphqlClient = {
       async graphql(query, options) {
-        const existing = existingDefinitionResponse(query);
+        const existing = existingDefinitionResponse(query, options?.variables);
         if (existing) return existing;
         if (query.includes("KlaviyoOutboxDefinition")) {
           return Response.json({
@@ -344,6 +344,16 @@ describe("outbox enqueue and drain", () => {
                     },
                   },
                 ],
+              },
+            },
+          });
+        }
+        if (query.includes("ListPrivacyEntries")) {
+          return Response.json({
+            data: {
+              metaobjects: {
+                pageInfo: { hasNextPage: false, endCursor: null },
+                nodes: [],
               },
             },
           });
@@ -467,8 +477,18 @@ function memoryOutboxAdmin(options?: {
   let listCalls = 0;
   return {
     async graphql(query, request) {
-      const existing = existingDefinitionResponse(query);
+      const existing = existingDefinitionResponse(query, request?.variables);
       if (existing) return existing;
+      if (query.includes("ListPrivacyEntries")) {
+        return Response.json({
+          data: {
+            metaobjects: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [],
+            },
+          },
+        });
+      }
       if (query.includes("KlaviyoOutboxDefinition")) {
         if (options?.holdDefinition) {
           await Promise.race([

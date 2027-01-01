@@ -67,6 +67,15 @@ export function HealthSummaryView({
               ? "unreadable"
               : summary.pendingErasureJobs.length}
           </s-paragraph>
+          <s-paragraph>
+            Unresolved creates in the last 24 hours (minimum):{" "}
+            {summary.unresolvedCreates.count == null
+              ? "unknown"
+              : summary.unresolvedCreates.count}
+            {summary.unresolvedCreates.lastOccurredAt
+              ? ` · last ${summary.unresolvedCreates.lastOccurredAt}`
+              : ""}
+          </s-paragraph>
         </s-stack>
       )}
     </s-section>

@@ -1,7 +1,116 @@
 // Existing tests assume the store already has the definitions earlier
 // briefs created. Reply as present so those tests keep covering their
 // original paths. Round 5 tests omit this helper and start with none.
-export function existingDefinitionResponse(query: string): Response | null {
+const writtenTombstones = new Map<string, string>();
+
+export function resetErasureTombstoneMocksForTests(): void {
+  writtenTombstones.clear();
+}
+
+export function hardeningQueryResponse(
+  query: string,
+  variables?: Record<string, unknown>,
+): Response | null {
+  if (query.includes("EnsureErasureTombstoneDefinition")) {
+    return Response.json({
+      data: {
+        metaobjectDefinitionCreate: {
+          metaobjectDefinition: { id: "gid://shopify/MetaobjectDefinition/tombstone" },
+          userErrors: [],
+        },
+      },
+    });
+  }
+  if (query.includes("ErasureTombstoneDefinition")) {
+    return Response.json({
+      data: {
+        metaobjectDefinitionByType: {
+          id: "gid://shopify/MetaobjectDefinition/tombstone",
+        },
+      },
+    });
+  }
+  if (query.includes("ErasureTombstoneShop")) {
+    return Response.json({
+      data: { shop: { myshopifyDomain: "shop.myshopify.com" } },
+    });
+  }
+  if (query.includes("ReadErasureTombstone")) {
+    const handle = String(
+      (variables?.handle as { handle?: string } | undefined)?.handle ?? "",
+    );
+    const hash = writtenTombstones.get(handle);
+    return Response.json({
+      data: {
+        metaobjectByHandle: hash
+          ? {
+              id: `gid://shopify/Metaobject/${handle}`,
+              handle,
+              fields: [{ key: "customer_hash", value: hash }],
+            }
+          : null,
+      },
+    });
+  }
+  if (query.includes("ListErasureTombstones")) {
+    return Response.json({
+      data: {
+        metaobjects: {
+          pageInfo: { hasNextPage: false, endCursor: null },
+          nodes: [],
+        },
+      },
+    });
+  }
+  if (query.includes("CreateErasureTombstone")) {
+    const metaobject = variables?.metaobject as
+      | { handle?: string; fields?: Array<{ key: string; value: string }> }
+      | undefined;
+    const handle = String(metaobject?.handle ?? "");
+    const hash =
+      metaobject?.fields?.find((field) => field.key === "customer_hash")?.value ??
+      handle;
+    if (handle) writtenTombstones.set(handle, hash);
+    return Response.json({
+      data: {
+        metaobjectCreate: {
+          metaobject: { id: `gid://shopify/Metaobject/${handle}`, handle },
+          userErrors: [],
+        },
+      },
+    });
+  }
+  if (query.includes("DeleteErasureTombstone")) {
+    return Response.json({
+      data: {
+        metaobjectDelete: { deletedId: "tombstone", userErrors: [] },
+      },
+    });
+  }
+  if (query.includes("SetUnresolvedCreateTimes")) {
+    return Response.json({
+      data: { metafieldsSet: { userErrors: [] } },
+    });
+  }
+  if (query.includes("UnresolvedCreateTimes")) {
+    return Response.json({
+      data: {
+        shop: {
+          id: "gid://shopify/Shop/1",
+          metafield: null,
+        },
+      },
+    });
+  }
+  return null;
+}
+
+export function existingDefinitionResponse(
+  query: string,
+  variables?: Record<string, unknown>,
+): Response | null {
+  const hardening = hardeningQueryResponse(query, variables);
+  if (hardening) return hardening;
   if (query.includes("SettingsChangeLogDefinition")) {
     return Response.json({
       data: {

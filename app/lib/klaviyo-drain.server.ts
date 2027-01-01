@@ -19,6 +19,7 @@ import {
   claimCanFinishSend,
   claimOutboxEntry,
   collectOrphanedClaimStates,
+  deleteOutboxEntryConfirmed,
   deleteSentOutboxEntry,
   releaseDrainClaim,
   listOutboxEntries,
@@ -38,8 +39,14 @@ import {
   writeQueueBackoffUntil,
 } from "./klaviyo-status.server";
 import { isDefinitionBlockedError } from "./definition-create.server";
+import {
+  checkErasureTombstone,
+  noteTombstoneHits,
+  sweepExpiredErasureTombstones,
+} from "./erasure-tombstone.server";
 import { logError } from "./log.server";
 import { getList, type SavedItem } from "./saved-items.server";
+import { listErasureJobs } from "./privacy-records.server";
 import {
   parseSettingsDocument,
   resolveMarketSettings,
@@ -485,6 +492,34 @@ async function settleRow(
       return written ? "continue" : "blocked";
     }
 
+    try {
+      const jobs = await listErasureJobs(admin);
+      const pending = jobs.some(
+        (job) =>
+          job.status === "pending" &&
+          job.customerId != null &&
+          canonicalCustomerId(job.customerId) ===
+            canonicalCustomerId(entry.customerId ?? ""),
+      );
+      if (pending) return "blocked";
+    } catch (error) {
+      logError("klaviyo_erasure_job_unreadable", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return "blocked";
+    }
+
+    const tombstone = await checkErasureTombstone(admin, entry.customerId);
+    if (tombstone === "unreadable") {
+      // Unreadable is a barrier, never absence. Leave the entry pending.
+      return "blocked";
+    }
+    if (tombstone === "hit") {
+      await deleteOutboxEntryConfirmed(admin, entry);
+      noteTombstoneHits(1);
+      return "continue";
+    }
+
     const claimed = await claimOutboxEntry(admin, entry.handle, "drain");
     if (claimed.outcome !== "claimed") return "skipped";
     const claimedEntry = {
@@ -563,6 +598,7 @@ async function drainPass(admin: AdminGraphqlClient): Promise<PassResult> {
       error: error instanceof Error ? error.message : String(error),
     });
   }
+  await sweepExpiredErasureTombstones(admin);
   let entries = await listOutboxEntries(admin);
   await sweepSent(admin, entries, retention);
   let scanned = await listConsistentOutbox(admin);
