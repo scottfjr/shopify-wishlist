@@ -2251,3 +2251,70 @@ launch gate is retired: its only purpose was to hide the block until
 a flow filter was live, and there is no filter. Reconciliation
 re-creates every wanted variant, including one already in the app's
 record, at most once per wanted variant per run.
+
+## D-111 — Theme Check on-disk bytes govern app-block JavaScript size
+
+Date: 1 Jan 2027
+Status: decided for Brief #17
+
+Theme Check reported `saved-items.js` at 10,123 B against the 10,000 B
+ceiling carried since Briefs #7 and #14. The repo guard measured
+9,777 B. The two figures differed because of line endings, not because
+one of them counted compressed bytes.
+
+Evidence on this branch:
+
+- The committed file is LF, 9,777 bytes, 346 newline characters, and
+  no CR bytes.
+- The same bytes rewritten as CRLF are 10,123 bytes, which is the
+  Theme Check figure.
+- Gzip of the committed file is 2,590 B, so 10,123 is not a compressed
+  size.
+- Shopify Theme Check `AssetSizeAppBlockJavaScript` reports the
+  on-disk byte length of the file named by a block schema
+  `javascript` field. A temporary pad of the committed file to
+  10,007 B made Theme Check report `(10007 B)`.
+
+The governing figure is the one Shopify's own check enforces: Theme
+Check's on-disk byte length. The committed LF file is under 10,000 B,
+so `saved-items.js` is unchanged and Brief #16's byte-identical hash
+still holds. The repo guard now measures that same on-disk length and
+fails if a saved-items JavaScript asset contains CR, so a CRLF
+checkout cannot silently recreate the discrepancy.
+`.gitattributes` keeps `extensions/saved-items/assets/*.js` on LF.
+
+## D-112 — Retained erasure tombstone checked by the drain
+
+Date: 1 Jan 2027
+Status: decided for Brief #17; records requirements decision 32
+(requirements v0.26) and closes decision 31's open point
+
+An outbox create that commits but stays invisible through both of
+erasure's same-run listings can let erasure complete. When the record
+later surfaces, the drain would send it, including a profile summary.
+The drain did not check erasure state.
+
+Scott's ruling: keep a retained erasure tombstone that the drain
+checks. The tombstone is the app metaobject `$app:erasure_tombstone`.
+It holds only a keyed hash of the canonical customer ID. The HMAC key
+is derived per shop from `SAVED_ITEMS_ERASURE_TOMBSTONE_SECRET` and
+the shop domain. That secret is environment configuration. It is never
+stored in Shopify, the repo, settings or logs.
+
+The erasure path writes and confirms the tombstone before the erasure
+is marked complete. If that write fails, including a blocked
+definition, the erasure stays pending and nothing is sent for that
+customer. The existing erasure-pending fault still raises if the job
+remains pending over 7 days.
+
+The drain checks the tombstone before sending a queued event or a
+profile summary. A hit deletes the entry unsent and logs a counts-only
+note. An unreadable check, including a missing secret, sends nothing
+and retries later (D-096). A missing or unreadable secret also raises
+`erasure_tombstone_secret_unreadable` in the health summary.
+
+Tombstones are kept for 30 days after they are written and swept on
+app activity. Shop deletion removes them. The secret must not be
+rotated within 30 days of an erasure unless
+`SAVED_ITEMS_ERASURE_TOMBSTONE_SECRET_PREVIOUS` still holds the old
+key until those tombstones expire.
