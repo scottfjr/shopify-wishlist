@@ -203,9 +203,8 @@ export function savedProductsCsv(input: {
 export function klaviyoConfiguredState(input: {
   apiKeyPresent: boolean;
   enabled: boolean;
-  listIdPresent: boolean;
 }): "configured" | "not configured" {
-  return input.apiKeyPresent && input.enabled && input.listIdPresent
+  return input.apiKeyPresent && input.enabled
     ? "configured"
     : "not configured";
 }

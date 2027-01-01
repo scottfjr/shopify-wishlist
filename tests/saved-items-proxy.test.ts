@@ -266,8 +266,8 @@ describe("AC-8 proxy writes act only for the signed customer", () => {
     });
     let reads = 0;
     const countingAdmin = async () => ({
-      graphql: async () => {
-        reads += 1;
+      graphql: async (query: string) => {
+        if (query.includes("ShopSavedItemsSettings")) reads += 1;
         return Response.json({
           data: {
             shop: {

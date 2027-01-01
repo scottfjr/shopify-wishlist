@@ -21,6 +21,7 @@ import {
 import { readStoredSettingsWithCost } from "./settings.server";
 import { enqueueExpiryRemovals } from "./klaviyo-enqueue.server";
 import { scheduleKlaviyoDrain } from "./klaviyo-drain.server";
+import { reconcileCustomersSafe } from "./back-in-stock-reconcile.server";
 import {
   snapshotFromLists,
   writeAnalyticsSnapshot,
@@ -714,6 +715,10 @@ export async function runExpiry(input: {
       });
     }
     scheduleKlaviyoDrain(input.admin);
+    await reconcileCustomersSafe(
+      input.admin,
+      planned.map((list) => list.customerGid),
+    );
     return report;
   } catch (error) {
     // Only the start gate's own blocked definitions mean the run never began.

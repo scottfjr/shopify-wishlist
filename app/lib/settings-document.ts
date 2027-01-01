@@ -15,8 +15,8 @@ export const DEFAULT_SETTINGS = {
   sendImportEvents: false,
   klaviyoEnabled: true,
   klaviyoOutboxRetentionDays: 7,
-  klaviyoListId: "",
   outboxPendingFaultHours: 24,
+  accountBlockLive: false,
 };
 
 export const MARKER_DEFAULTS = {
@@ -85,7 +85,6 @@ export type MarketOverride = {
   retentionDays?: number;
   expiryEnabled?: boolean;
   klaviyoEnabled?: boolean;
-  backInStockConsentLabels?: Record<string, string>;
 };
 
 export type ProductIdSource = {
@@ -109,9 +108,9 @@ export type SettingsDamage = {
   sendImportEvents: boolean;
   klaviyoEnabled: boolean;
   klaviyoOutboxRetentionDays: boolean;
-  klaviyoListId: boolean;
   outboxPendingFaultHours: boolean;
-  backInStockConsentLabels: boolean;
+  accountBlockLive: boolean;
+  accountBlockWording: boolean;
   markers: boolean;
   footprint: boolean;
   markets: Record<
@@ -122,7 +121,6 @@ export type SettingsDamage = {
       retentionDays: boolean;
       expiryEnabled: boolean;
       klaviyoEnabled: boolean;
-      backInStockConsentLabels: boolean;
     }
   >;
 };
@@ -139,9 +137,9 @@ export type ParsedSettings = {
   sendImportEvents: boolean | null;
   klaviyoEnabled: boolean | null;
   klaviyoOutboxRetentionDays: number | null;
-  klaviyoListId: string | null;
   outboxPendingFaultHours: number | null;
-  backInStockConsentLabels: Record<string, string>;
+  accountBlockLive: boolean;
+  accountBlockWording: Record<string, AccountBlockWording>;
   markets: Record<string, MarketOverride>;
 };
 
@@ -155,6 +153,32 @@ export type ResolvedMarketSettings = {
   limitDamaged: boolean;
   klaviyoEnabled: boolean;
   klaviyoDamaged: boolean;
+};
+
+export const ACCOUNT_BLOCK_WORDING_KEYS = [
+  "heading",
+  "explanation",
+  "on",
+  "off",
+  "pending",
+  "noConsent",
+  "noConsentHint",
+  "turnOn",
+  "turnOff",
+  "damaged",
+] as const;
+
+export type AccountBlockWording = {
+  heading: string;
+  explanation: string;
+  on: string;
+  off: string;
+  pending: string;
+  noConsent: string;
+  noConsentHint: string;
+  turnOn: string;
+  turnOff: string;
+  damaged: string;
 };
 
 export class SettingsValidationError extends Error {
@@ -175,9 +199,9 @@ function emptyDamage(): SettingsDamage {
     sendImportEvents: false,
     klaviyoEnabled: false,
     klaviyoOutboxRetentionDays: false,
-    klaviyoListId: false,
     outboxPendingFaultHours: false,
-    backInStockConsentLabels: false,
+    accountBlockLive: false,
+    accountBlockWording: false,
     markers: false,
     footprint: false,
     markets: {},
@@ -192,7 +216,6 @@ function marketDamage(damage: SettingsDamage, marketKey: string) {
       retentionDays: false,
       expiryEnabled: false,
       klaviyoEnabled: false,
-      backInStockConsentLabels: false,
     };
   }
   return damage.markets[marketKey]!;
@@ -200,52 +223,70 @@ function marketDamage(damage: SettingsDamage, marketKey: string) {
 
 export const LANGUAGE_TAG = /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/;
 
-export function parseConsentLabels(
+function parseWordingEntry(value: unknown): AccountBlockWording | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  const copy = {} as AccountBlockWording;
+  for (const key of ACCOUNT_BLOCK_WORDING_KEYS) {
+    if (typeof record[key] !== "string" || !record[key].trim()) return null;
+    copy[key] = record[key].trim();
+  }
+  return copy;
+}
+
+export function parseAccountBlockWording(
   value: unknown,
   onDamage: () => void,
-): Record<string, string> | null {
+): Record<string, AccountBlockWording> | null {
   if (value === undefined) return {};
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     onDamage();
     return null;
   }
-  const labels: Record<string, string> = {};
-  for (const [language, label] of Object.entries(value as Record<string, unknown>)) {
-    if (!LANGUAGE_TAG.test(language) || typeof label !== "string" || !label.trim()) {
+  const wording: Record<string, AccountBlockWording> = {};
+  for (const [language, entry] of Object.entries(value as Record<string, unknown>)) {
+    if (!LANGUAGE_TAG.test(language)) {
       onDamage();
       return null;
     }
-    labels[language] = label.trim();
+    const parsed = parseWordingEntry(entry);
+    if (!parsed) {
+      onDamage();
+      return null;
+    }
+    wording[language] = parsed;
   }
-  return labels;
+  return wording;
 }
 
-export function consentLabelFor(
-  parsed: ParsedSettings,
-  marketKey: string,
+function wordingForLanguage(
+  wording: Record<string, AccountBlockWording>,
   language: string | null,
-): string | null {
+): AccountBlockWording | null {
   if (!language) return null;
-  const market = parsed.markets[marketKey];
-  const marketFlags = parsed.damage.markets[marketKey];
-  if (marketFlags?.backInStockConsentLabels) return null;
-  const marketLabels = market?.backInStockConsentLabels;
-  if (marketLabels) {
-    const exact = marketLabels[language] ?? marketLabels[language.toLowerCase()];
-    if (exact) return exact;
-    const match = Object.entries(marketLabels).find(
-      ([key]) => key.toLowerCase() === language.toLowerCase(),
-    );
-    if (match) return match[1];
-  }
-  if (parsed.damage.backInStockConsentLabels) return null;
-  const global = parsed.backInStockConsentLabels;
-  const exact = global[language] ?? global[language.toLowerCase()];
+  const exact = wording[language] ?? wording[language.toLowerCase()];
   if (exact) return exact;
-  const match = Object.entries(global).find(
+  const match = Object.entries(wording).find(
     ([key]) => key.toLowerCase() === language.toLowerCase(),
   );
   return match ? match[1] : null;
+}
+
+export function accountBlockWordingFor(
+  parsed: ParsedSettings,
+  shopperLanguage: string | null,
+  defaultLanguage: string | null,
+): { language: string; copy: AccountBlockWording } | null {
+  if (parsed.damage.accountBlockWording) return null;
+  const shopper = wordingForLanguage(parsed.accountBlockWording, shopperLanguage);
+  if (shopper && shopperLanguage) {
+    return { language: shopperLanguage, copy: shopper };
+  }
+  const fallback = wordingForLanguage(parsed.accountBlockWording, defaultLanguage);
+  if (fallback && defaultLanguage) {
+    return { language: defaultLanguage, copy: fallback };
+  }
+  return null;
 }
 
 export function isPositiveWholeNumber(value: unknown): value is number {
@@ -358,9 +399,9 @@ export function parseSettingsDocument(rawValue: string | null): ParsedSettings {
       sendImportEvents: DEFAULT_SETTINGS.sendImportEvents,
       klaviyoEnabled: DEFAULT_SETTINGS.klaviyoEnabled,
       klaviyoOutboxRetentionDays: DEFAULT_SETTINGS.klaviyoOutboxRetentionDays,
-      klaviyoListId: DEFAULT_SETTINGS.klaviyoListId,
       outboxPendingFaultHours: DEFAULT_SETTINGS.outboxPendingFaultHours,
-      backInStockConsentLabels: {},
+      accountBlockLive: DEFAULT_SETTINGS.accountBlockLive,
+      accountBlockWording: {},
       markets: {},
     };
   }
@@ -446,16 +487,6 @@ export function parseSettingsDocument(rawValue: string | null): ParsedSettings {
       logError("settings_damaged", { setting: "klaviyoOutboxRetentionDays" });
     },
   );
-  let klaviyoListId: string | null = DEFAULT_SETTINGS.klaviyoListId;
-  if ("klaviyoListId" in raw && raw.klaviyoListId !== undefined) {
-    if (typeof raw.klaviyoListId !== "string") {
-      damage.klaviyoListId = true;
-      klaviyoListId = null;
-      logError("settings_damaged", { setting: "klaviyoListId" });
-    } else {
-      klaviyoListId = raw.klaviyoListId.trim();
-    }
-  }
   const outboxPendingFaultHours = parseRetention(
     raw.outboxPendingFaultHours,
     DEFAULT_SETTINGS.outboxPendingFaultHours,
@@ -464,10 +495,18 @@ export function parseSettingsDocument(rawValue: string | null): ParsedSettings {
       logError("settings_damaged", { setting: "outboxPendingFaultHours" });
     },
   );
-  const backInStockConsentLabels =
-    parseConsentLabels(raw.backInStockConsentLabels, () => {
-      damage.backInStockConsentLabels = true;
-      logError("settings_damaged", { setting: "backInStockConsentLabels" });
+  const accountBlockLive = parseBoolean(
+    raw.accountBlockLive,
+    DEFAULT_SETTINGS.accountBlockLive,
+    () => {
+      damage.accountBlockLive = true;
+      logError("settings_damaged", { setting: "accountBlockLive" });
+    },
+  );
+  const accountBlockWording =
+    parseAccountBlockWording(raw.accountBlockWording, () => {
+      damage.accountBlockWording = true;
+      logError("settings_damaged", { setting: "accountBlockWording" });
     }) ?? {};
 
   const markets: Record<string, MarketOverride> = {};
@@ -491,7 +530,6 @@ export function parseSettingsDocument(rawValue: string | null): ParsedSettings {
           flags.retentionDays = true;
           flags.expiryEnabled = true;
           flags.klaviyoEnabled = true;
-          flags.backInStockConsentLabels = true;
           logError("settings_damaged", { setting: "markets", marketKey });
           continue;
         }
@@ -540,16 +578,6 @@ export function parseSettingsDocument(rawValue: string | null): ParsedSettings {
             logError("settings_damaged", { setting: "klaviyoEnabled", marketKey });
           }
         }
-        if ("backInStockConsentLabels" in record) {
-          const labels = parseConsentLabels(record.backInStockConsentLabels, () => {
-            marketDamage(damage, marketKey).backInStockConsentLabels = true;
-            logError("settings_damaged", {
-              setting: "backInStockConsentLabels",
-              marketKey,
-            });
-          });
-          if (labels) override.backInStockConsentLabels = labels;
-        }
         markets[marketKey] = override;
       }
     }
@@ -578,9 +606,11 @@ export function parseSettingsDocument(rawValue: string | null): ParsedSettings {
     sendImportEvents,
     klaviyoEnabled,
     klaviyoOutboxRetentionDays,
-    klaviyoListId,
     outboxPendingFaultHours,
-    backInStockConsentLabels,
+    accountBlockLive:
+      accountBlockLive ??
+      (damage.accountBlockLive ? DEFAULT_SETTINGS.accountBlockLive : false),
+    accountBlockWording,
     markets,
   };
 }
@@ -594,9 +624,9 @@ function damagedDocument(damage: SettingsDamage): ParsedSettings {
   damage.sendImportEvents = true;
   damage.klaviyoEnabled = true;
   damage.klaviyoOutboxRetentionDays = true;
-  damage.klaviyoListId = true;
   damage.outboxPendingFaultHours = true;
-  damage.backInStockConsentLabels = true;
+  damage.accountBlockLive = true;
+  damage.accountBlockWording = true;
   damage.markers = true;
   damage.footprint = true;
   return {
@@ -611,9 +641,9 @@ function damagedDocument(damage: SettingsDamage): ParsedSettings {
     sendImportEvents: null,
     klaviyoEnabled: null,
     klaviyoOutboxRetentionDays: null,
-    klaviyoListId: null,
     outboxPendingFaultHours: null,
-    backInStockConsentLabels: {},
+    accountBlockLive: false,
+    accountBlockWording: {},
     markets: {},
   };
 }
@@ -630,9 +660,9 @@ export function settingsDamageCount(damage: SettingsDamage): number {
     "sendImportEvents",
     "klaviyoEnabled",
     "klaviyoOutboxRetentionDays",
-    "klaviyoListId",
     "outboxPendingFaultHours",
-    "backInStockConsentLabels",
+    "accountBlockLive",
+    "accountBlockWording",
     "markers",
     "footprint",
   ];
@@ -645,18 +675,12 @@ export function settingsDamageCount(damage: SettingsDamage): number {
     if (entry.retentionDays) count += 1;
     if (entry.expiryEnabled) count += 1;
     if (entry.klaviyoEnabled) count += 1;
-    if (entry.backInStockConsentLabels) count += 1;
   }
   return count;
 }
 
 export function settingsAreDamaged(damage: SettingsDamage): boolean {
   return settingsDamageCount(damage) > 0;
-}
-
-export function resolvedKlaviyoListId(parsed: ParsedSettings): string {
-  if (parsed.damage.klaviyoListId || parsed.klaviyoListId == null) return "";
-  return parsed.klaviyoListId;
 }
 
 export function resolveMarketSettings(

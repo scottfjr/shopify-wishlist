@@ -21,8 +21,8 @@ describe("settings document defaults and damage", () => {
     expect(parsed.sendImportEvents).toBe(false);
     expect(parsed.klaviyoEnabled).toBe(true);
     expect(parsed.klaviyoOutboxRetentionDays).toBe(7);
-    expect(parsed.klaviyoListId).toBe("");
     expect(parsed.outboxPendingFaultHours).toBe(24);
+    expect(parsed.accountBlockLive).toBe(false);
     expect(resolveMarketSettings(parsed, "uk").enabled).toBe(true);
     expect(resolveMarketSettings(parsed, "uk").klaviyoEnabled).toBe(true);
     expect(settingsAreDamaged(parsed.damage)).toBe(false);
@@ -63,11 +63,9 @@ describe("settings document defaults and damage", () => {
     expect(settingsAreDamaged(parsed.damage)).toBe(true);
   });
 
-  it("treats a present non-text list id as damage", () => {
+  it("ignores a retired list id instead of treating it as damage", () => {
     const parsed = parseSettingsDocument(JSON.stringify({ klaviyoListId: 12 }));
-    expect(parsed.damage.klaviyoListId).toBe(true);
-    expect(parsed.klaviyoListId).toBeNull();
-    expect(settingsAreDamaged(parsed.damage)).toBe(true);
+    expect(settingsAreDamaged(parsed.damage)).toBe(false);
   });
 });
 
@@ -128,15 +126,25 @@ describe("settings form validation", () => {
     );
   });
 
-  it("refuses a consent label map whose language tag the reader would reject", () => {
+  it("refuses account-block wording whose language tag the reader would reject", () => {
     expect(() =>
       validateSettingsForm(
         form({
           sendImportEvents: "off",
           klaviyoEnabled: "on",
-          backInStockConsentLabels: JSON.stringify({
-            en: "Email me about this item",
-            en_US: "Email me about this item",
+          accountBlockWording: JSON.stringify({
+            en_US: {
+              heading: "Alerts",
+              explanation: "Get an email when a saved size returns.",
+              on: "On",
+              off: "Off",
+              pending: "Pending",
+              noConsent: "Off because marketing emails are off",
+              noConsentHint: "Turn on marketing emails in your account.",
+              turnOn: "Turn on",
+              turnOff: "Turn off",
+              damaged: "This setting could not be read.",
+            },
           }),
         }),
       ),

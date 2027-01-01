@@ -299,13 +299,17 @@ function currentComparable(parsed: ParsedSettings): Record<string, unknown> {
       "klaviyoOutboxRetentionDays",
       DEFAULT_SETTINGS.klaviyoOutboxRetentionDays,
     ),
-    klaviyoListId: storedOrDefault(raw, "klaviyoListId", DEFAULT_SETTINGS.klaviyoListId),
     outboxPendingFaultHours: storedOrDefault(
       raw,
       "outboxPendingFaultHours",
       DEFAULT_SETTINGS.outboxPendingFaultHours,
     ),
-    backInStockConsentLabels: storedOrDefault(raw, "backInStockConsentLabels", {}),
+    accountBlockLive: storedOrDefault(
+      raw,
+      "accountBlockLive",
+      DEFAULT_SETTINGS.accountBlockLive,
+    ),
+    accountBlockWording: storedOrDefault(raw, "accountBlockWording", {}),
     markets: raw.markets,
     tileContainerSelector: storedOrDefault(
       raw,
@@ -427,18 +431,38 @@ function collectChanges(
       current.klaviyoOutboxRetentionDays,
       next.klaviyoOutboxRetentionDays,
     ],
-    ["klaviyoListId", current.klaviyoListId, next.klaviyoListId],
     [
       "outboxPendingFaultHours",
       current.outboxPendingFaultHours,
       next.outboxPendingFaultHours,
     ],
+    ["accountBlockLive", current.accountBlockLive, next.accountBlockLive],
     [
-      "backInStockConsentLabels",
-      current.backInStockConsentLabels,
-      next.backInStockConsentLabels,
+      "accountBlockWording",
+      current.accountBlockWording,
+      next.accountBlockWording,
     ],
   ];
+  if ("klaviyoListId" in parsed.raw) {
+    changes.push({
+      setting: "klaviyoListId",
+      market: null,
+      oldValue: parsed.raw.klaviyoListId,
+      newValue: null,
+      oldPresent: true,
+      newPresent: false,
+    });
+  }
+  if ("backInStockConsentLabels" in parsed.raw) {
+    changes.push({
+      setting: "backInStockConsentLabels",
+      market: null,
+      oldValue: parsed.raw.backInStockConsentLabels,
+      newValue: null,
+      oldPresent: true,
+      newPresent: false,
+    });
+  }
   for (const [setting, oldValue, newValue] of globals) {
     if (!sameValue(oldValue, newValue)) {
       changes.push({ setting, market: null, oldValue, newValue });
@@ -497,7 +521,6 @@ function collectChanges(
       "retentionDays",
       "expiryEnabled",
       "klaviyoEnabled",
-      "backInStockConsentLabels",
     ] as const) {
       const oldPresent = field in rawEntry;
       const newPresent = field in after;
@@ -513,6 +536,16 @@ function collectChanges(
           newPresent,
         });
       }
+    }
+    if ("backInStockConsentLabels" in rawEntry) {
+      changes.push({
+        setting: "backInStockConsentLabels",
+        market: marketKey,
+        oldValue: rawEntry.backInStockConsentLabels,
+        newValue: null,
+        oldPresent: true,
+        newPresent: false,
+      });
     }
   }
 
@@ -540,11 +573,13 @@ function nextDocument(
     sendImportEvents: next.sendImportEvents,
     klaviyoEnabled: next.klaviyoEnabled,
     klaviyoOutboxRetentionDays: next.klaviyoOutboxRetentionDays,
-    klaviyoListId: next.klaviyoListId,
     outboxPendingFaultHours: next.outboxPendingFaultHours,
-    backInStockConsentLabels: next.backInStockConsentLabels,
+    accountBlockLive: next.accountBlockLive,
+    accountBlockWording: next.accountBlockWording,
     ...next.markers,
   };
+  delete stored.klaviyoListId;
+  delete stored.backInStockConsentLabels;
   if (Object.keys(next.markets).length) stored.markets = next.markets;
   else delete stored.markets;
   return stored;

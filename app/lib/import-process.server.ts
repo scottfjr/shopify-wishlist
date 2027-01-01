@@ -48,6 +48,7 @@ import {
 import { readSettingsDocument } from "./settings.server";
 import { enqueueImportChanges } from "./klaviyo-enqueue.server";
 import { scheduleKlaviyoDrain } from "./klaviyo-drain.server";
+import { reconcileBackInStockSafe } from "./back-in-stock-reconcile.server";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -317,6 +318,11 @@ async function processGroup(
           computed.results,
         );
         scheduleKlaviyoDrain(admin);
+        await reconcileBackInStockSafe(
+          admin,
+          first.customerId,
+          first.marketKey,
+        );
         return {
           results: [...early, ...computed.results],
           checkpointed: false,

@@ -10,31 +10,12 @@ afterEach(() => {
   delete process.env.KLAVIYO_API_KEY;
 });
 
-function faultAdmin(settings: Record<string, unknown> = {}): AdminGraphqlClient {
+function faultAdmin(): AdminGraphqlClient {
   let fault: string | null = null;
   return {
     async graphql(query, request) {
       const existing = existingDefinitionResponse(query);
       if (existing) return existing;
-      if (query.includes("KlaviyoFaultShop") || query.includes("ShopSavedItemsSettings")) {
-        return Response.json({
-          data: {
-            shop: {
-              id: "gid://shopify/Shop/1",
-              metafield: query.includes("ShopSavedItemsSettings")
-                ? {
-                    value: JSON.stringify({
-                      savedItemsLimit: 250,
-                      unavailableItems: "show",
-                      ...settings,
-                    }),
-                    compareDigest: "digest-1",
-                  }
-                : null,
-            },
-          },
-        });
-      }
       if (query.includes("SetKlaviyoConfigurationFault")) {
         const metafields = (request?.variables?.metafields ?? []) as Array<{
           value: string;
@@ -42,6 +23,11 @@ function faultAdmin(settings: Record<string, unknown> = {}): AdminGraphqlClient 
         fault = metafields[0]?.value ?? null;
         return Response.json({
           data: { metafieldsSet: { userErrors: [] } },
+        });
+      }
+      if (query.includes("KlaviyoFaultShop")) {
+        return Response.json({
+          data: { shop: { id: "gid://shopify/Shop/1" } },
         });
       }
       if (query.includes("KlaviyoConfigurationFault")) {
@@ -55,23 +41,16 @@ function faultAdmin(settings: Record<string, unknown> = {}): AdminGraphqlClient 
 }
 
 describe("settings Klaviyo state", () => {
-  it("shows the event fault beside missing back-in-stock configuration", async () => {
+  it("shows a configuration fault when the key is present", async () => {
     process.env.KLAVIYO_API_KEY = "pk_test";
     const admin = faultAdmin();
     await writeConfigurationFault(admin, "level 2 access missing");
-    await expect(klaviyoScreenState(admin)).resolves.toBe(
-      "configuration fault; back-in-stock not configured",
-    );
+    await expect(klaviyoScreenState(admin)).resolves.toBe("configuration fault");
   });
 
-  it("shows no key, key without list id, and configured from settings", async () => {
+  it("shows no key and configured from the private key alone", async () => {
     await expect(klaviyoScreenState(faultAdmin())).resolves.toBe("not configured");
     process.env.KLAVIYO_API_KEY = "pk_test";
-    await expect(klaviyoScreenState(faultAdmin())).resolves.toBe(
-      "back-in-stock not configured",
-    );
-    await expect(
-      klaviyoScreenState(faultAdmin({ klaviyoListId: "LIST1" })),
-    ).resolves.toBe("configured");
+    await expect(klaviyoScreenState(faultAdmin())).resolves.toBe("configured");
   });
 });

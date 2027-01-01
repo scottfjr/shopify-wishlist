@@ -1,0 +1,8 @@
+{
+  "name": "back-in-stock-account",
+  "private": true,
+  "dependencies": {
+    "@shopify/ui-extensions": "2026.10.3",
+    "preact": "^10.27.2"
+  }
+}

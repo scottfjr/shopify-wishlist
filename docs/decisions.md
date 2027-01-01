@@ -2174,3 +2174,68 @@ Standing deploy rules:
 - After any deploy or configuration sync, audit every declared
   metaobject and metafield definition with a read-only probe before
   resuming live checks.
+
+## D-110 — Back-in-stock rework to a general customer opt-in
+
+Date: 1 Jan 2027
+Status: decided for Brief #14
+
+Scott's requirements decision 24 replaces the per-item back-in-stock
+form with a general opt-in. The seven design decisions from the
+1 Jan 2027 design pass are requirements of that brief:
+
+1. There is one overall marketing consent. Back-in-stock alerts are a
+   sub-setting under that consent, never a separate consent and never
+   a separate list. Turning alerts off changes only the sub-setting
+   and never unsubscribes the customer from general marketing.
+2. The app stores the sub-setting per market on the customer record,
+   with the subscriptions it created. Consent is read from Shopify at
+   the moment of action and is never mirrored. Wanted subscriptions
+   are created by reconciliation. Removal uses a Klaviyo profile
+   block-list, because Klaviyo's API cannot read or delete live
+   back-in-stock subscriptions.
+3. Reconciliation runs on the customer's own activity, the sign-in
+   merge, and for each customer whose list an expiry run or import
+   changes. There is no scheduler and no sweep.
+4. The sub-setting starts off. Its only control is the customer
+   account profile. There is no save-time prompt and no saved-items
+   page toggle.
+5. An alert is for the saved size only. An entry with no variant
+   carries no subscription.
+6. The control is a customer account UI extension block on the
+   profile page.
+7. The app asks Klaviyo to subscribe. Klaviyo detects restocks and
+   sends the email. Reconciliation re-creates a consumed subscription
+   when the saved size sells out again.
+
+§7a found that Klaviyo's back-in-stock API is create-only. Scott
+chose the profile-property block-list over accepting that a queued
+alert may still fire. The known edge case is accepted: if a customer
+signed up on the product page for a size the app also subscribed,
+turning alerts off blocks that variant, and the flow cannot tell the
+two subscriptions apart.
+
+FR-KLV-11 is retired. FR-KLV-07 now covers signed-in customers only.
+Guest back-in-stock is dropped. The Klaviyo list ID setting is
+retired with the per-item form: the create call needs no list ID, and
+nothing else used the field.
+
+§7 outcomes recorded for this build:
+
+- (a) read and delete do not exist; Scott chose the block-list.
+- (b) the create call needs no list ID.
+- (c) the account block uses a session token and
+  `authenticate.public.customerAccount`.
+- (d) consent reads and the new metafield writes fit the current ten
+  Shopify scopes.
+- (e) re-creating an existing subscription is harmless.
+- (f) no extra Klaviyo key scope can enable read or delete.
+- (g) not run. The test Klaviyo account was unreachable from the
+  builder environment (no API key, no UI session). The block-list profile property was not built. Reconciliation computes which
+  recorded variants are no longer wanted and leaves a seam for the
+  later write. Erasure does not claim that emails were blocked.
+
+The launch gate is a change-logged settings boolean, default off.
+The account block stays hidden until CRM confirms the flow filter is
+live. That confirmation is a launch dependency, not a build
+dependency.
