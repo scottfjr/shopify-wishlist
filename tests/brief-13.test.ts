@@ -1829,14 +1829,78 @@ describe("storefront paths under blocked definitions", () => {
 });
 
 describe("Download CSV and decisions", () => {
-  it("opens the CSV download outside the embedded frame", () => {
+  it("fetches the CSV with an App Bridge token and saves the file", async () => {
+    const { downloadAuthenticatedCsv, SAVED_ITEMS_COUNTS_FILENAME } =
+      await import("../app/lib/download-csv");
     const savedProducts = readFileSync(
       join(root, "app/routes/app.saved-products.tsx"),
       "utf8",
     );
-    expect(savedProducts).toContain('target="_blank"');
+    expect(savedProducts).not.toContain('target="_blank"');
+    expect(savedProducts).toContain("shopify.idToken()");
+    expect(savedProducts).toContain("downloadAuthenticatedCsv");
     expect(savedProducts).toContain("SAVED_PRODUCTS_CSV_PATH");
     expect(savedProducts).toContain("market=${encodeURIComponent(marketKey)}");
+    expect(savedProducts).toContain('tone="critical"');
+
+    const token = "session-token-not-in-the-url";
+    const href = "/app/saved-products/csv?market=uk";
+    const fetches: Array<{ url: string; init?: RequestInit }> = [];
+    const clicks: string[] = [];
+    const removed: string[] = [];
+    const revoked: string[] = [];
+    const anchor = {
+      href: "",
+      download: "",
+      click() {
+        clicks.push(this.download);
+      },
+      remove() {
+        removed.push(this.download);
+      },
+    };
+    const documentImpl = {
+      body: { append() {} },
+      createElement() {
+        return anchor;
+      },
+    } as unknown as Document;
+    vi.stubGlobal("URL", {
+      createObjectURL: () => "blob:saved-items",
+      revokeObjectURL: (url: string) => {
+        revoked.push(url);
+      },
+    });
+    try {
+      await downloadAuthenticatedCsv({
+        href,
+        token,
+        documentImpl,
+        fetchImpl: async (url, init) => {
+          fetches.push({ url: String(url), init });
+          return new Response("product,count\nHat,1\n", { status: 200 });
+        },
+      });
+      expect(fetches).toHaveLength(1);
+      expect(fetches[0]?.url).toBe(href);
+      expect(fetches[0]?.url).not.toContain(token);
+      expect(new Headers(fetches[0]?.init?.headers).get("Authorization")).toBe(
+        `Bearer ${token}`,
+      );
+      expect(clicks).toEqual([SAVED_ITEMS_COUNTS_FILENAME]);
+      expect(removed).toEqual([SAVED_ITEMS_COUNTS_FILENAME]);
+      expect(revoked).toEqual(["blob:saved-items"]);
+
+      await expect(
+        downloadAuthenticatedCsv({
+          href,
+          token,
+          fetchImpl: async () => new Response("no", { status: 404 }),
+        }),
+      ).rejects.toThrow("The CSV download failed.");
+    } finally {
+      vi.unstubAllGlobals();
+    }
     const overview = readFileSync(
       join(root, "app/components/admin/HealthSummary.tsx"),
       "utf8",

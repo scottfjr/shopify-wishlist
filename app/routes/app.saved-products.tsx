@@ -1,7 +1,10 @@
 import type { HeadersFunction, LoaderFunctionArgs } from "react-router";
+import { useState } from "react";
 import { useLoaderData } from "react-router";
+import { useAppBridge } from "@shopify/app-bridge-react";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import { authenticate } from "../shopify.server";
+import { downloadAuthenticatedCsv } from "../lib/download-csv";
 import { readStoredSettings } from "../lib/settings.server";
 import { listMarketKeys } from "../lib/market-keys.server";
 import { readAnalyticsSnapshot } from "../lib/analytics-snapshot.server";
@@ -55,9 +58,27 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
 
 export default function SavedProductsPage() {
   const { markets, marketKey, view, error } = useLoaderData<typeof loader>();
+  const shopify = useAppBridge();
+  const [downloadError, setDownloadError] = useState<string | null>(null);
   const csvHref = marketKey
     ? `${SAVED_PRODUCTS_CSV_PATH}?market=${encodeURIComponent(marketKey)}`
     : SAVED_PRODUCTS_CSV_PATH;
+
+  async function downloadCsv() {
+    setDownloadError(null);
+    try {
+      const token = await shopify.idToken();
+      await downloadAuthenticatedCsv({ href: csvHref, token });
+    } catch (downloadFailure) {
+      setDownloadError(
+        downloadFailure instanceof Error
+          ? downloadFailure.message
+          : "The CSV download failed.",
+      );
+    }
+  }
+
+  const visibleError = downloadError ?? error;
 
   return (
     <s-page heading={PAGE_HEADINGS.savedProducts}>
@@ -65,13 +86,14 @@ export default function SavedProductsPage() {
         <s-button
           slot="primary-action"
           variant="primary"
-          href={csvHref}
-          target="_blank"
+          onClick={() => {
+            void downloadCsv();
+          }}
         >
           Download CSV
         </s-button>
       )}
-      {error && <s-banner tone="critical">{error}</s-banner>}
+      {visibleError && <s-banner tone="critical">{visibleError}</s-banner>}
       <s-section heading="Market">
         <MarketSelector markets={markets} selected={marketKey} />
       </s-section>
