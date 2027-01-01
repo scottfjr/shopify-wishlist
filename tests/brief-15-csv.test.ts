@@ -65,8 +65,10 @@ function readyLoaderData() {
 describe("brief 15 saved-products CSV download", () => {
   let root: Root | null = null;
   let host: HTMLDivElement | null = null;
-  const downloads: string[] = [];
+  const downloads: Array<{ href: string; download: string }> = [];
   const fetches: Array<{ url: string; init?: RequestInit }> = [];
+  const objectUrls: Array<{ blob: unknown; url: string }> = [];
+  const csvBody = "product,count\nHat,1\n";
 
   beforeEach(() => {
     (
@@ -77,17 +79,22 @@ describe("brief 15 saved-products CSV download", () => {
     appBridge.idToken.mockImplementation(async () => TOKEN);
     downloads.length = 0;
     fetches.length = 0;
+    objectUrls.length = 0;
     host = document.createElement("div");
     document.body.append(host);
     root = createRoot(host);
     vi.stubGlobal("URL", {
-      createObjectURL: () => "blob:saved-items",
+      createObjectURL: (blob: unknown) => {
+        const url = "blob:saved-items";
+        objectUrls.push({ blob, url });
+        return url;
+      },
       revokeObjectURL: () => undefined,
     });
     vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
       this: HTMLAnchorElement,
     ) {
-      downloads.push(this.download);
+      downloads.push({ href: this.href, download: this.download });
     });
   });
 
@@ -122,7 +129,7 @@ describe("brief 15 saved-products CSV download", () => {
   it("fetches the CSV with a click-time token and saves saved-items-counts.csv", async () => {
     vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
       fetches.push({ url: String(url), init });
-      return new Response("product,count\nHat,1\n", { status: 200 });
+      return new Response(csvBody, { status: 200 });
     });
     await renderPage();
     expect(appBridge.idToken).not.toHaveBeenCalled();
@@ -138,7 +145,13 @@ describe("brief 15 saved-products CSV download", () => {
     expect(new Headers(fetches[0]?.init?.headers).get("Authorization")).toBe(
       `Bearer ${TOKEN}`,
     );
-    expect(downloads).toEqual(["saved-items-counts.csv"]);
+    expect(downloads).toEqual([
+      { href: "blob:saved-items", download: "saved-items-counts.csv" },
+    ]);
+    expect(objectUrls).toHaveLength(1);
+    expect(objectUrls[0]?.blob).toBeInstanceOf(Blob);
+    expect(await (objectUrls[0]!.blob as Blob).text()).toBe(csvBody);
+    expect(downloads[0]?.href).toBe(objectUrls[0]?.url);
   });
 
   it("shows the download error and saves nothing when the CSV fetch fails", async () => {
@@ -154,6 +167,7 @@ describe("brief 15 saved-products CSV download", () => {
 
     expect(document.body.textContent).toContain("The CSV download failed.");
     expect(downloads).toEqual([]);
+    expect(objectUrls).toEqual([]);
     expect(fetches).toHaveLength(1);
   });
 });

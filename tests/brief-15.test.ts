@@ -254,7 +254,7 @@ function orphanScanLogs(spy: ReturnType<typeof vi.spyOn>) {
 }
 
 describe("brief 15 orphan claim scan", () => {
-  it("logs no orphan-scan failure on a normal drain against the standard mocks", async () => {
+  it("logs no orphan-scan failure on a normal drain against the brief 15 drain fixture", async () => {
     process.env.KLAVIYO_API_KEY = "pk_test";
     const spy = vi.spyOn(log, "logError");
     const sent: string[] = [];
@@ -267,11 +267,20 @@ describe("brief 15 orphan claim scan", () => {
       }
       return { status: 202, body: "", retryAfterMs: null };
     });
+    const queries: string[] = [];
     const { admin } = drainAdmin({
       rows: [pendingRow("evt-live", "42")],
       states: { "evt-live": { ...pendingState } },
     });
+    const graphql = admin.graphql.bind(admin);
+    admin.graphql = async (query, request) => {
+      queries.push(query);
+      return graphql(query, request);
+    };
     await drainKlaviyoOutbox(admin);
+    expect(queries.some((query) => query.includes("OutboxClaimMetafields"))).toBe(
+      true,
+    );
     expect(orphanScanLogs(spy)).toEqual([]);
     expect(sent).toEqual(["evt-live"]);
   });

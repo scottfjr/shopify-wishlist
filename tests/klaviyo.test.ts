@@ -2438,16 +2438,31 @@ describe("brief 15 orphan scan noise", () => {
   it("logs no klaviyo_orphan_claim_scan_failed on a normal drain against the standard mocks", async () => {
     process.env.KLAVIYO_API_KEY = "pk_test";
     const spy = vi.spyOn(log, "logError");
-    setKlaviyoTransportForTests(async () => ({
-      status: 202,
-      body: "",
-      retryAfterMs: null,
-    }));
+    const sent: string[] = [];
+    setKlaviyoTransportForTests(async (url, init) => {
+      if (url.includes("/api/events")) {
+        const body = JSON.parse(init.body) as {
+          data: { attributes: { unique_id: string } };
+        };
+        sent.push(body.data.attributes.unique_id);
+      }
+      return { status: 202, body: "", retryAfterMs: null };
+    });
+    const queries: string[] = [];
     const admin = memoryOutboxAdmin({
       rows: [pendingRow("evt-live", "42", "Saved Item")],
       states: { "evt-live": { ...pendingState } },
     });
+    const graphql = admin.graphql.bind(admin);
+    admin.graphql = async (query, request) => {
+      queries.push(query);
+      return graphql(query, request);
+    };
     await drainKlaviyoOutbox(admin);
+    expect(queries.some((query) => query.includes("OutboxClaimMetafields"))).toBe(
+      true,
+    );
+    expect(sent).toEqual(["evt-live"]);
     expect(
       spy.mock.calls.filter(
         (call) => call[0] === "klaviyo_orphan_claim_scan_failed",
