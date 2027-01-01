@@ -18,6 +18,8 @@ import {
   canonicalCustomerId,
   enqueueOutboxEntry,
 } from "./klaviyo-outbox.server";
+import { isDefinitionBlockedError } from "./definition-create.server";
+import { recordUnqueuedKlaviyoEvent } from "./health-counters.server";
 import { logError } from "./log.server";
 import type { SavedItem } from "./saved-items.server";
 import { parseSettingsDocument, resolveMarketSettings } from "./settings-document";
@@ -130,9 +132,12 @@ async function enqueueEvent(
     });
   } catch (error) {
     logError("klaviyo_enqueue_failed", {
-      error: error instanceof Error ? error.message : String(error),
+      error: enqueueFailureMessage(error),
       envelope: eventEnvelope,
     });
+    if (isDefinitionBlockedError(error)) {
+      await recordUnqueuedKlaviyoEvent(context.admin);
+    }
     return;
   }
   const summaryEnvelope = {
@@ -157,10 +162,17 @@ async function enqueueEvent(
     });
   } catch (error) {
     logError("klaviyo_enqueue_failed", {
-      error: error instanceof Error ? error.message : String(error),
+      error: enqueueFailureMessage(error),
       envelope: summaryEnvelope,
     });
   }
+}
+
+function enqueueFailureMessage(error: unknown): string {
+  if (isDefinitionBlockedError(error)) {
+    return `${error.definitionType}: ${error.firstMessage}`;
+  }
+  return error instanceof Error ? error.message : String(error);
 }
 
 async function safeEnqueue(
@@ -173,7 +185,7 @@ async function safeEnqueue(
     await work();
   } catch (error) {
     logError("klaviyo_enqueue_failed", {
-      error: error instanceof Error ? error.message : String(error),
+      error: enqueueFailureMessage(error),
       envelope: {
         customerId: canonicalCustomerId(context.customerId),
         marketKey: context.marketKey,

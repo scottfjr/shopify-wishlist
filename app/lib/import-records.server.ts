@@ -12,6 +12,7 @@ import {
   serializeSavedItems,
 } from "./saved-items.server";
 import type { ImportOperation } from "./import-validate.server";
+import { settleDefinitionCreate } from "./definition-create.server";
 import { logError } from "./log.server";
 
 export const IMPORT_BATCH_TYPE = "$app:import_batch";
@@ -576,10 +577,11 @@ export async function ensureImportBatchDefinition(
         fieldDefinitions: FIELD_DEFINITIONS,
       },
     });
-    const errors = created.metaobjectDefinitionCreate.userErrors;
-    if (!errors.length) return;
-    if (errors.every((error) => error.code === "TAKEN")) return;
-    throw new Error(errors.map((error) => error.message).join("; "));
+    settleDefinitionCreate(
+      IMPORT_BATCH_TYPE,
+      created.metaobjectDefinitionCreate.userErrors,
+    );
+    return;
   }
 
   const present = new Set(

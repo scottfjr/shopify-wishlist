@@ -1,4 +1,5 @@
 import { adminJson, type AdminGraphqlClient } from "./admin";
+import { settleDefinitionCreate } from "./definition-create.server";
 import { logError } from "./log.server";
 import {
   parseSettingsDocument,
@@ -361,11 +362,11 @@ export async function ensureListDefinition(
     },
   });
 
-  const errors = created.metafieldDefinitionCreate.userErrors;
-  if (!errors.length) return;
-  if (errors.every((error) => error.code === "TAKEN")) return;
-
-  throw new SavedItemsError(errors.map((error) => error.message).join("; "));
+  settleDefinitionCreate(
+    key,
+    created.metafieldDefinitionCreate.userErrors,
+    (message) => new SavedItemsError(message),
+  );
 }
 
 function isStaleWrite(

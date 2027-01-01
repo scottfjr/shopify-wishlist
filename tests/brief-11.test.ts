@@ -555,6 +555,24 @@ function healthAdmin(options: {
           },
         });
       }
+      if (query.includes("UnqueuedKlaviyoCount")) {
+        return json({
+          shop: {
+            id: "gid://shopify/Shop/1",
+            metafield: { value: "0" },
+          },
+        });
+      }
+      if (
+        query.includes("ShopSettingsDefinition") ||
+        query.includes("MarketKeyDefinition")
+      ) {
+        return json({
+          metafieldDefinitions: {
+            nodes: [{ id: "gid://shopify/MetafieldDefinition/1" }],
+          },
+        });
+      }
       if (query.includes("PrivacyDefinition")) {
         return json({ metaobjectDefinitionByType: { id: "def" } });
       }

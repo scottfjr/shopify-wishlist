@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { adminJson, type AdminGraphqlClient } from "./admin";
+import { settleDefinitionCreate } from "./definition-create.server";
 import { logError } from "./log.server";
 
 export const DATA_REQUEST_TYPE = "$app:data_request";
@@ -103,18 +104,25 @@ function fieldMap(
   return out;
 }
 
+type AdminRequest = <T>(
+  admin: AdminGraphqlClient,
+  query: string,
+  variables?: Record<string, unknown>,
+) => Promise<T>;
+
 async function ensureDefinition(
   admin: AdminGraphqlClient,
   type: string,
   name: string,
   description: string,
   fieldDefinitions: Array<Record<string, unknown>>,
+  request: AdminRequest = adminJson,
 ): Promise<void> {
-  const existing = await adminJson<{
+  const existing = await request<{
     metaobjectDefinitionByType: { id: string } | null;
   }>(admin, DEFINITION_QUERY, { type });
   if (existing.metaobjectDefinitionByType?.id) return;
-  const created = await adminJson<{
+  const created = await request<{
     metaobjectDefinitionCreate: {
       userErrors: Array<{ code?: string | null; message: string }>;
     };
@@ -127,10 +135,7 @@ async function ensureDefinition(
       fieldDefinitions,
     },
   });
-  const errors = created.metaobjectDefinitionCreate.userErrors;
-  if (!errors.length) return;
-  if (errors.every((error) => error.code === "TAKEN")) return;
-  throw new Error(errors.map((error) => error.message).join("; "));
+  settleDefinitionCreate(type, created.metaobjectDefinitionCreate.userErrors);
 }
 
 async function listNodes(
@@ -209,6 +214,7 @@ export async function ensureErasureJobDefinition(
 
 export async function ensureExpiryOutcomeDefinition(
   admin: AdminGraphqlClient,
+  request: AdminRequest = adminJson,
 ): Promise<void> {
   await ensureDefinition(
     admin,
@@ -221,6 +227,7 @@ export async function ensureExpiryOutcomeDefinition(
       { key: "actor", name: "Actor", type: "single_line_text_field", required: true },
       { key: "error", name: "Error", type: "single_line_text_field" },
     ],
+    request,
   );
 }
 

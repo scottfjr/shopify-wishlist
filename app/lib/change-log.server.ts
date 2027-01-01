@@ -1,4 +1,5 @@
 import { adminJson, type AdminGraphqlClient } from "./admin";
+import { settleDefinitionCreate } from "./definition-create.server";
 import { logError } from "./log.server";
 
 export const CHANGE_LOG_TYPE = "$app:settings_change_log";
@@ -152,10 +153,10 @@ export async function ensureChangeLogDefinition(
     },
   });
 
-  const errors = created.metaobjectDefinitionCreate.userErrors;
-  if (!errors.length) return;
-  if (errors.every((error) => error.code === "TAKEN")) return;
-  throw new Error(errors.map((error) => error.message).join("; "));
+  settleDefinitionCreate(
+    CHANGE_LOG_TYPE,
+    created.metaobjectDefinitionCreate.userErrors,
+  );
 }
 
 export async function appendChangeLog(

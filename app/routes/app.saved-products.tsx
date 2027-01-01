@@ -62,7 +62,12 @@ export default function SavedProductsPage() {
   return (
     <s-page heading={PAGE_HEADINGS.savedProducts}>
       {view.kind === "ready" && (
-        <s-button slot="primary-action" variant="primary" href={csvHref}>
+        <s-button
+          slot="primary-action"
+          variant="primary"
+          href={csvHref}
+          target="_blank"
+        >
           Download CSV
         </s-button>
       )}

@@ -4,6 +4,7 @@ import {
   type ThrottleStatus,
 } from "./admin-cost.server";
 import { appendChangeLog } from "./change-log.server";
+import { settleDefinitionCreate } from "./definition-create.server";
 import { logError, logInfo } from "./log.server";
 import {
   DEFAULT_SETTINGS,
@@ -549,7 +550,9 @@ function nextDocument(
   return stored;
 }
 
-async function ensureSettingsDefinition(
+export const SETTINGS_DEFINITION_TYPE = "$app:settings";
+
+export async function ensureSettingsDefinition(
   admin: AdminGraphqlClient,
 ): Promise<void> {
   const existing = await adminJson<{
@@ -575,10 +578,11 @@ async function ensureSettingsDefinition(
     },
   });
 
-  const errors = created.metafieldDefinitionCreate.userErrors;
-  if (!errors.length) return;
-  if (errors.every((error) => error.code === "TAKEN")) return;
-  throw new SettingsWriteError(errors.map((error) => error.message).join("; "));
+  settleDefinitionCreate(
+    SETTINGS_DEFINITION_TYPE,
+    created.metafieldDefinitionCreate.userErrors,
+    (message) => new SettingsWriteError(message),
+  );
 }
 
 async function writeShopSettings(

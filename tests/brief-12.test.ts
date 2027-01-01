@@ -423,6 +423,7 @@ describe("brief 12 admin presentation", () => {
           oldestPendingAgeMs: null,
         },
         unmatchedMarket: 0,
+        unqueuedKlaviyoEvents: 0,
         damagedSettings: 1,
         failedExpiryRuns: 0,
         failedImportBatches: 0,

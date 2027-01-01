@@ -6,7 +6,8 @@ import {
   waitAfterThrottle,
   waitForReserve,
 } from "./admin-cost.server";
-import { appendChangeLog } from "./change-log.server";
+import { appendChangeLog, ensureChangeLogDefinition } from "./change-log.server";
+import { isDefinitionBlockedError } from "./definition-create.server";
 import { logError, logInfo } from "./log.server";
 import {
   MAX_WRITE_ATTEMPTS,
@@ -24,7 +25,10 @@ import {
   snapshotFromLists,
   writeAnalyticsSnapshot,
 } from "./analytics-snapshot.server";
-import { appendExpiryOutcome } from "./privacy-records.server";
+import {
+  appendExpiryOutcome,
+  ensureExpiryOutcomeDefinition,
+} from "./privacy-records.server";
 
 export const EXPIRY_WRITE_BATCH = 25;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -629,6 +633,8 @@ export async function runExpiry(input: {
   }
   running.add(input.shop);
   try {
+    await ensureExpiryOutcomeDefinition(input.admin, callAdmin);
+    await ensureChangeLogDefinition(input.admin, callAdmin);
     const stored = await readSettingsForRun(input.admin);
     if (input.requirePreview) {
       if (
@@ -703,6 +709,7 @@ export async function runExpiry(input: {
     scheduleKlaviyoDrain(input.admin);
     return report;
   } catch (error) {
+    if (isDefinitionBlockedError(error)) throw error;
     const message = error instanceof Error ? error.message : String(error);
     logError("expiry_run_failed", { error: message });
     if (error instanceof BulkReadIncomplete) {

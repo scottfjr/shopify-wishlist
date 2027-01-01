@@ -90,6 +90,29 @@ function mockRun(options: {
       const costFor = (kind: typeof options.lowOn): Cost =>
         options.lowOn === kind ? LOW : HEALTHY;
 
+      if (query.includes("EnsurePrivacyDefinition")) {
+        return Response.json({
+          data: {
+            metaobjectDefinitionCreate: {
+              metaobjectDefinition: {
+                id: "gid://shopify/MetaobjectDefinition/privacy",
+              },
+              userErrors: [],
+            },
+          },
+          extensions: { cost: HEALTHY },
+        });
+      }
+      if (query.includes("PrivacyDefinition")) {
+        return Response.json({
+          data: {
+            metaobjectDefinitionByType: {
+              id: "gid://shopify/MetaobjectDefinition/privacy",
+            },
+          },
+          extensions: { cost: HEALTHY },
+        });
+      }
       if (query.includes("ShopSavedItemsSettings")) {
         events.push("settings");
         return Response.json({
