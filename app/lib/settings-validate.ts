@@ -34,7 +34,6 @@ export type SettingsFormInput = {
   klaviyoEnabled?: string;
   klaviyoOutboxRetentionDays?: string;
   outboxPendingFaultHours?: string;
-  accountBlockLive?: string;
   accountBlockWording?: string;
   defaultLanguage?: string | null;
   markets: Record<string, MarketFormValue>;
@@ -67,7 +66,6 @@ export type ValidatedSettingsWrite = {
   klaviyoEnabled: boolean;
   klaviyoOutboxRetentionDays: number;
   outboxPendingFaultHours: number;
-  accountBlockLive: boolean;
   accountBlockWording: Record<string, AccountBlockWording>;
   markets: Record<string, MarketOverride>;
   markers: Record<string, unknown>;
@@ -243,14 +241,6 @@ export function validateSettingsForm(input: SettingsFormInput): ValidatedSetting
       : "7",
     "Klaviyo outbox retention period",
   );
-  const accountBlockLive = input.accountBlockLive?.trim()
-    ? input.accountBlockLive
-    : "off";
-  if (accountBlockLive !== "on" && accountBlockLive !== "off") {
-    throw new SettingsValidationError(
-      "Account block launch gate must be on or off",
-    );
-  }
   const accountBlockWording = parseAccountBlockWordingJson(
     input.accountBlockWording ?? "{}",
   );
@@ -335,7 +325,6 @@ export function validateSettingsForm(input: SettingsFormInput): ValidatedSetting
     klaviyoEnabled: klaviyoEnabled === "on",
     klaviyoOutboxRetentionDays,
     outboxPendingFaultHours,
-    accountBlockLive: accountBlockLive === "on",
     accountBlockWording,
     markets,
     markers,

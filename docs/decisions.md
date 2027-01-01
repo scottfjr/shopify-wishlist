@@ -2191,9 +2191,9 @@ form with a general opt-in. The seven design decisions from the
 2. The app stores the sub-setting per market on the customer record,
    with the subscriptions it created. Consent is read from Shopify at
    the moment of action and is never mirrored. Wanted subscriptions
-   are created by reconciliation. Removal uses a Klaviyo profile
-   block-list, because Klaviyo's API cannot read or delete live
-   back-in-stock subscriptions.
+   are created by reconciliation. Klaviyo's API cannot read or delete
+   live back-in-stock subscriptions, so a subscription already created
+   is not retracted.
 3. Reconciliation runs on the customer's own activity, the sign-in
    merge, and for each customer whose list an expiry run or import
    changes. There is no scheduler and no sweep.
@@ -2208,21 +2208,21 @@ form with a general opt-in. The seven design decisions from the
    sends the email. Reconciliation re-creates a consumed subscription
    when the saved size sells out again.
 
-§7a found that Klaviyo's back-in-stock API is create-only. Scott
-chose the profile-property block-list over accepting that a queued
-alert may still fire. The known edge case is accepted: if a customer
-signed up on the product page for a size the app also subscribed,
-turning alerts off blocks that variant, and the flow cannot tell the
-two subscriptions apart.
+§7a found that Klaviyo's back-in-stock API is create-only. The
+profile-property block-list was considered, including the §4 "off
+wins" edge case: if a customer signed up on the product page for a
+size the app also subscribed, turning alerts off would have blocked
+that variant, and the flow could not tell the two subscriptions
+apart. Scott later dropped the block-list model.
 
 FR-KLV-11 is retired. FR-KLV-07 now covers signed-in customers only.
 Guest back-in-stock is dropped. The Klaviyo list ID setting is
 retired with the per-item form: the create call needs no list ID, and
 nothing else used the field.
 
-§7 outcomes recorded for this build:
+§7 outcomes:
 
-- (a) read and delete do not exist; Scott chose the block-list.
+- (a) read and delete do not exist.
 - (b) the create call needs no list ID.
 - (c) the account block uses a session token and
   `authenticate.public.customerAccount`.
@@ -2230,12 +2230,24 @@ nothing else used the field.
   Shopify scopes.
 - (e) re-creating an existing subscription is harmless.
 - (f) no extra Klaviyo key scope can enable read or delete.
-- (g) not run. The test Klaviyo account was unreachable from the
-  builder environment (no API key, no UI session). The block-list profile property was not built. Reconciliation computes which
-  recorded variants are no longer wanted and leaves a seam for the
-  later write. Erasure does not claim that emails were blocked.
+- (g) Scott ran the prototype in the test Klaviyo account on
+  1 Jan 2027. The SavedItemsBlockList property stores as a List. The
+  Subscribed to Back in Stock trigger carries VariantId, and also
+  ProductID, SKU and VariantName. The comparison cannot be expressed:
+  profile-filter operators on the list property and trigger-filter
+  comparisons on VariantId all take a typed constant. No filter can
+  compare the trigger's VariantId against the profile property. That
+  was the designed stop.
 
-The launch gate is a change-logged settings boolean, default off.
-The account block stays hidden until CRM confirms the flow filter is
-live. That confirmation is a launch dependency, not a build
-dependency.
+Scott's decision: accept the queued-alert limitation and ship the
+rest of Brief #14. Turning alerts off, removing an item, switching a
+market off, withdrawing consent, or erasure does not retract a
+back-in-stock subscription already created in Klaviyo. A restock
+email for a variant subscribed while it was wanted may still send.
+The block-list model and the §4 "off wins" edge case were considered
+and dropped. AC-4, AC-5, AC-6, AC-8, AC-14 and AC-18 are re-scoped
+by removing their block-list halves, not by replacing them. The
+launch gate is retired: its only purpose was to hide the block until
+a flow filter was live, and there is no filter. Reconciliation
+re-creates every wanted variant, including one already in the app's
+record, at most once per wanted variant per run.

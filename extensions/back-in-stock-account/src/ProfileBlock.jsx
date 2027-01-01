@@ -60,7 +60,7 @@ function ProfileBlock() {
     };
   }, []);
 
-  if (failed || !payload || payload.live !== true) {
+  if (failed || !payload?.wording) {
     return null;
   }
 

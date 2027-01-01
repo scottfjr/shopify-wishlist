@@ -16,7 +16,6 @@ export const DEFAULT_SETTINGS = {
   klaviyoEnabled: true,
   klaviyoOutboxRetentionDays: 7,
   outboxPendingFaultHours: 24,
-  accountBlockLive: false,
 };
 
 export const MARKER_DEFAULTS = {
@@ -109,7 +108,6 @@ export type SettingsDamage = {
   klaviyoEnabled: boolean;
   klaviyoOutboxRetentionDays: boolean;
   outboxPendingFaultHours: boolean;
-  accountBlockLive: boolean;
   accountBlockWording: boolean;
   markers: boolean;
   footprint: boolean;
@@ -138,7 +136,6 @@ export type ParsedSettings = {
   klaviyoEnabled: boolean | null;
   klaviyoOutboxRetentionDays: number | null;
   outboxPendingFaultHours: number | null;
-  accountBlockLive: boolean;
   accountBlockWording: Record<string, AccountBlockWording>;
   markets: Record<string, MarketOverride>;
 };
@@ -200,7 +197,6 @@ function emptyDamage(): SettingsDamage {
     klaviyoEnabled: false,
     klaviyoOutboxRetentionDays: false,
     outboxPendingFaultHours: false,
-    accountBlockLive: false,
     accountBlockWording: false,
     markers: false,
     footprint: false,
@@ -400,7 +396,6 @@ export function parseSettingsDocument(rawValue: string | null): ParsedSettings {
       klaviyoEnabled: DEFAULT_SETTINGS.klaviyoEnabled,
       klaviyoOutboxRetentionDays: DEFAULT_SETTINGS.klaviyoOutboxRetentionDays,
       outboxPendingFaultHours: DEFAULT_SETTINGS.outboxPendingFaultHours,
-      accountBlockLive: DEFAULT_SETTINGS.accountBlockLive,
       accountBlockWording: {},
       markets: {},
     };
@@ -493,14 +488,6 @@ export function parseSettingsDocument(rawValue: string | null): ParsedSettings {
     () => {
       damage.outboxPendingFaultHours = true;
       logError("settings_damaged", { setting: "outboxPendingFaultHours" });
-    },
-  );
-  const accountBlockLive = parseBoolean(
-    raw.accountBlockLive,
-    DEFAULT_SETTINGS.accountBlockLive,
-    () => {
-      damage.accountBlockLive = true;
-      logError("settings_damaged", { setting: "accountBlockLive" });
     },
   );
   const accountBlockWording =
@@ -607,9 +594,6 @@ export function parseSettingsDocument(rawValue: string | null): ParsedSettings {
     klaviyoEnabled,
     klaviyoOutboxRetentionDays,
     outboxPendingFaultHours,
-    accountBlockLive:
-      accountBlockLive ??
-      (damage.accountBlockLive ? DEFAULT_SETTINGS.accountBlockLive : false),
     accountBlockWording,
     markets,
   };
@@ -625,7 +609,6 @@ function damagedDocument(damage: SettingsDamage): ParsedSettings {
   damage.klaviyoEnabled = true;
   damage.klaviyoOutboxRetentionDays = true;
   damage.outboxPendingFaultHours = true;
-  damage.accountBlockLive = true;
   damage.accountBlockWording = true;
   damage.markers = true;
   damage.footprint = true;
@@ -642,7 +625,6 @@ function damagedDocument(damage: SettingsDamage): ParsedSettings {
     klaviyoEnabled: null,
     klaviyoOutboxRetentionDays: null,
     outboxPendingFaultHours: null,
-    accountBlockLive: false,
     accountBlockWording: {},
     markets: {},
   };
@@ -661,7 +643,6 @@ export function settingsDamageCount(damage: SettingsDamage): number {
     "klaviyoEnabled",
     "klaviyoOutboxRetentionDays",
     "outboxPendingFaultHours",
-    "accountBlockLive",
     "accountBlockWording",
     "markers",
     "footprint",

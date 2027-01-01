@@ -4,12 +4,10 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import type { AdminGraphqlClient } from "../app/lib/admin";
 import { displayAccountState } from "../app/lib/back-in-stock-account.server";
-import { writeBackInStockBlockList } from "../app/lib/back-in-stock-block-list.server";
 import { consentFromMarketingState } from "../app/lib/back-in-stock-consent.server";
 import {
   computeWantedVariants,
   reconcileBackInStock,
-  unwantedRecordedVariants,
 } from "../app/lib/back-in-stock-reconcile.server";
 import {
   marketAlertsOn,
@@ -168,19 +166,10 @@ describe("brief 14 wanted set", () => {
     ).toEqual([]);
   });
 
-  it("computes recorded variants no market still wants without writing a block-list", async () => {
+  it("does not keep a block-list writer", () => {
     expect(
-      unwantedRecordedVariants(
-        [{ variantId: "222" }, { variantId: "333" }],
-        [{ variantId: "333", marketKey: MARKET }],
-      ),
-    ).toEqual(["222"]);
-    await expect(
-      writeBackInStockBlockList({
-        email: "shopper@example.com",
-        unwantedVariantIds: ["222"],
-      }),
-    ).resolves.toBeUndefined();
+      existsSync(join(root, "app/lib/back-in-stock-block-list.server.ts")),
+    ).toBe(false);
   });
 });
 
@@ -388,7 +377,30 @@ describe("brief 14 reconciliation", () => {
     expect(calls).toEqual([]);
   });
 
-  it("AC-8 does not create a second subscription already in the record", async () => {
+  it("AC-8 re-creates a wanted variant already in the record once per run", async () => {
+    process.env.KLAVIYO_API_KEY = "pk_test";
+    const calls: string[] = [];
+    setKlaviyoTransportForTests(async (url) => {
+      calls.push(url);
+      return { status: 202, body: "", retryAfterMs: null };
+    });
+    const { admin, writes } = reconcileAdmin({
+      marketingState: "SUBSCRIBED",
+      alerts: true,
+      availableForSale: false,
+      recorded: [{ variantId: "222", createdAt: "2026-12-24T10:00:00.000Z" }],
+    });
+    await expect(reconcileBackInStock(admin, "42")).resolves.toMatchObject({
+      ok: true,
+      created: ["222"],
+    });
+    expect(calls).toEqual([
+      "https://a.klaviyo.com/api/back-in-stock-subscriptions",
+    ]);
+    expect(writes).toEqual([]);
+  });
+
+  it("does not create a subscription for a variant that is not wanted", async () => {
     process.env.KLAVIYO_API_KEY = "pk_test";
     const calls: string[] = [];
     setKlaviyoTransportForTests(async (url) => {
@@ -397,7 +409,7 @@ describe("brief 14 reconciliation", () => {
     });
     const { admin } = reconcileAdmin({
       marketingState: "SUBSCRIBED",
-      alerts: true,
+      alerts: false,
       availableForSale: false,
       recorded: [{ variantId: "222", createdAt: "2026-12-24T10:00:00.000Z" }],
     });
@@ -427,7 +439,7 @@ describe("brief 14 reconciliation", () => {
   });
 });
 
-describe("brief 14 settings, retirement and launch gate", () => {
+describe("brief 14 settings and retirement", () => {
   it("AC-11 requires default-language wording and falls back when a shopper language is missing", () => {
     expect(() =>
       validateSettingsForm({
@@ -451,18 +463,19 @@ describe("brief 14 settings, retirement and launch gate", () => {
     });
   });
 
-  it("AC-13 ignores retired consent labels and defaults the launch gate to off", () => {
+  it("AC-13 ignores retired consent labels and the retired launch gate", () => {
     const parsed = parseSettingsDocument(
       JSON.stringify({
         backInStockConsentLabels: { en: "Email me" },
         klaviyoListId: "LIST1",
+        accountBlockLive: true,
       }),
     );
-    expect(parsed.accountBlockLive).toBe(false);
     expect(parsed.damage).not.toHaveProperty("klaviyoListId");
+    expect(parsed.damage).not.toHaveProperty("accountBlockLive");
     const settings = readFileSync(join(root, "app/routes/app.settings.tsx"), "utf8");
     expect(settings).toContain("accountBlockWording");
-    expect(settings).toContain("accountBlockLive");
+    expect(settings).not.toContain("accountBlockLive");
     expect(settings).not.toContain("klaviyoListId");
     expect(settings).not.toContain("backInStockConsentLabels");
   });
@@ -489,15 +502,18 @@ describe("brief 14 settings, retirement and launch gate", () => {
     expect(page).not.toContain("back-in-stock");
   });
 
-  it("AC-19 keeps the launch gate off by default and hides the block from the extension", () => {
-    const parsed = parseSettingsDocument(null);
-    expect(parsed.accountBlockLive).toBe(false);
+  it("renders the account block without a launch-gate flag", () => {
     const extension = readFileSync(
       join(root, "extensions/back-in-stock-account/src/ProfileBlock.jsx"),
       "utf8",
     );
-    expect(extension).toContain("payload.live !== true");
-    expect(extension).toContain("return null");
+    const account = readFileSync(
+      join(root, "app/lib/back-in-stock-account.server.ts"),
+      "utf8",
+    );
+    expect(extension).toContain("payload?.wording");
+    expect(extension).not.toContain("accountBlockLive");
+    expect(account).not.toContain("accountBlockLive");
     const toml = readFileSync(
       join(root, "extensions/back-in-stock-account/shopify.extension.toml"),
       "utf8",
@@ -506,15 +522,9 @@ describe("brief 14 settings, retirement and launch gate", () => {
     expect(toml).toContain("network_access = true");
   });
 
-  it("rejects admin-issued tokens and keeps the block-list seam inert", async () => {
+  it("rejects admin-issued tokens", async () => {
     expect(adminIssuedToken("https://shop.myshopify.com/admin")).toBe(true);
     expect(adminIssuedToken("https://shopify.com/authentication/1")).toBe(false);
-    const source = readFileSync(
-      join(root, "app/lib/back-in-stock-block-list.server.ts"),
-      "utf8",
-    );
-    expect(source).toContain("must not write any Klaviyo profile property");
-    expect(source).not.toContain("profile-import");
     await createBackInStockSubscription({
       email: "shopper@example.com",
       variantId: "222",
@@ -525,8 +535,10 @@ describe("brief 14 settings, retirement and launch gate", () => {
     const decisions = readFileSync(join(root, "docs/decisions.md"), "utf8");
     expect(decisions).toContain("## D-110");
     expect(decisions).toContain("FR-KLV-11 is retired");
-    expect(decisions).toContain("(g) not run");
-    expect(decisions).toContain("block-list profile property was not built");
+    expect(decisions).toContain("SavedItemsBlockList property stores as a List");
+    expect(decisions).toContain("accept the queued-alert limitation");
+    expect(decisions).toContain("considered");
+    expect(decisions).toContain("dropped");
   });
 
   it("AC-14 includes the sub-setting in a data-request record and does not claim emails were blocked", async () => {
@@ -618,8 +630,8 @@ describe("brief 14 settings, retirement and launch gate", () => {
     expect(categories).toContain(`back-in-stock subscriptions ${MARKET}: 1`);
     expect(categories.join(" ")).not.toMatch(/blocked/i);
     const erasure = readFileSync(join(root, "app/lib/erasure.server.ts"), "utf8");
-    expect(erasure).not.toContain("writeBackInStockBlockList");
     expect(erasure).not.toMatch(/emails were blocked/i);
+    expect(erasure).not.toContain("block-list");
   });
 
   it("AC-17 hooks reconciliation after merge, expiry removal and import write", () => {

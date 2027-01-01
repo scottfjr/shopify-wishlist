@@ -177,19 +177,6 @@ export function marketAlertsOn(
   return market.alerts;
 }
 
-export function recordedSubscriptions(
-  read: BackInStockRead,
-): Array<BackInStockSubscription & { marketKey: string }> {
-  if (read.status === "damaged") return [];
-  const recorded: Array<BackInStockSubscription & { marketKey: string }> = [];
-  for (const [marketKey, state] of Object.entries(read.document.markets)) {
-    for (const subscription of state.subscriptions) {
-      recorded.push({ ...subscription, marketKey });
-    }
-  }
-  return recorded;
-}
-
 export async function readBackInStockState(
   admin: AdminGraphqlClient,
   customerId: string,

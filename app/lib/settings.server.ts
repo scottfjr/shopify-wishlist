@@ -304,11 +304,6 @@ function currentComparable(parsed: ParsedSettings): Record<string, unknown> {
       "outboxPendingFaultHours",
       DEFAULT_SETTINGS.outboxPendingFaultHours,
     ),
-    accountBlockLive: storedOrDefault(
-      raw,
-      "accountBlockLive",
-      DEFAULT_SETTINGS.accountBlockLive,
-    ),
     accountBlockWording: storedOrDefault(raw, "accountBlockWording", {}),
     markets: raw.markets,
     tileContainerSelector: storedOrDefault(
@@ -436,7 +431,6 @@ function collectChanges(
       current.outboxPendingFaultHours,
       next.outboxPendingFaultHours,
     ],
-    ["accountBlockLive", current.accountBlockLive, next.accountBlockLive],
     [
       "accountBlockWording",
       current.accountBlockWording,
@@ -458,6 +452,16 @@ function collectChanges(
       setting: "backInStockConsentLabels",
       market: null,
       oldValue: parsed.raw.backInStockConsentLabels,
+      newValue: null,
+      oldPresent: true,
+      newPresent: false,
+    });
+  }
+  if ("accountBlockLive" in parsed.raw) {
+    changes.push({
+      setting: "accountBlockLive",
+      market: null,
+      oldValue: parsed.raw.accountBlockLive,
       newValue: null,
       oldPresent: true,
       newPresent: false,
@@ -574,12 +578,12 @@ function nextDocument(
     klaviyoEnabled: next.klaviyoEnabled,
     klaviyoOutboxRetentionDays: next.klaviyoOutboxRetentionDays,
     outboxPendingFaultHours: next.outboxPendingFaultHours,
-    accountBlockLive: next.accountBlockLive,
     accountBlockWording: next.accountBlockWording,
     ...next.markers,
   };
   delete stored.klaviyoListId;
   delete stored.backInStockConsentLabels;
+  delete stored.accountBlockLive;
   if (Object.keys(next.markets).length) stored.markets = next.markets;
   else delete stored.markets;
   return stored;

@@ -138,7 +138,6 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       stored.parsed.outboxPendingFaultHours ??
         DEFAULT_SETTINGS.outboxPendingFaultHours,
     ),
-    accountBlockLive: stored.parsed.accountBlockLive === true ? "on" : "off",
     accountBlockWording: JSON.stringify(
       stored.parsed.accountBlockWording ?? {},
       null,
@@ -208,7 +207,6 @@ function readForm(form: FormData): SettingsFormInput {
     klaviyoEnabled: String(form.get("klaviyoEnabled") ?? ""),
     klaviyoOutboxRetentionDays: String(form.get("klaviyoOutboxRetentionDays") ?? ""),
     outboxPendingFaultHours: String(form.get("outboxPendingFaultHours") ?? ""),
-    accountBlockLive: String(form.get("accountBlockLive") ?? "off"),
     accountBlockWording: String(form.get("accountBlockWording") ?? "{}"),
     markets,
     tileContainerSelector: String(form.get("tileContainerSelector") ?? ""),
@@ -403,19 +401,6 @@ export default function SettingsPage() {
               defaultValue={data.outboxPendingFaultHours}
             />
           </label>
-          <SettingWarning damaged={data.damage.accountBlockLive} setting="Account block launch gate" />
-          <label>
-            Account block launch gate
-            <select name="accountBlockLive" defaultValue={data.accountBlockLive}>
-              <option value="off">Off</option>
-              <option value="on">On</option>
-            </select>
-          </label>
-          <s-paragraph>
-            Leave the launch gate off until CRM confirms the back-in-stock flow
-            filter is live. While it is off, the account page shows nothing of
-            this feature.
-          </s-paragraph>
           <SettingWarning damaged={data.damage.accountBlockWording} setting="Account block wording" />
           <label>
             Account block wording

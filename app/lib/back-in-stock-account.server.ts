@@ -33,14 +33,11 @@ export type AccountMarketRow = {
   alerts: boolean | null;
 };
 
-export type AccountBlockPayload =
-  | { live: false }
-  | {
-      live: true;
-      wording: AccountBlockWording;
-      language: string;
-      markets: AccountMarketRow[];
-    };
+export type AccountBlockPayload = {
+  wording: AccountBlockWording | null;
+  language: string | null;
+  markets: AccountMarketRow[];
+};
 
 export function displayAccountState(input: {
   consent: MarketingConsentState;
@@ -59,9 +56,6 @@ export async function readAccountBlock(
   shopperLanguage: string | null,
 ): Promise<AccountBlockPayload> {
   const stored = await readStoredSettings(admin);
-  if (stored.parsed.accountBlockLive !== true) {
-    return { live: false };
-  }
   const defaultLanguage = await readStoreDefaultLanguage(admin);
   const wording = accountBlockWordingFor(
     stored.parsed,
@@ -69,7 +63,7 @@ export async function readAccountBlock(
     defaultLanguage,
   );
   if (!wording || !defaultLanguage) {
-    return { live: false };
+    return { wording: null, language: null, markets: [] };
   }
   const consent = await readCustomerConsent(admin, customerId);
   if (!consent.ok) {
@@ -93,7 +87,6 @@ export async function readAccountBlock(
     });
   }
   return {
-    live: true,
     wording: wording.copy,
     language: wording.language,
     markets: rows,

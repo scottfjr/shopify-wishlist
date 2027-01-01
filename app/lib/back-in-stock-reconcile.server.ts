@@ -1,10 +1,8 @@
 import { adminJson, type AdminGraphqlClient } from "./admin";
-import { writeBackInStockBlockList } from "./back-in-stock-block-list.server";
 import { readCustomerConsent } from "./back-in-stock-consent.server";
 import {
   marketAlertsOn,
   readBackInStockState,
-  recordedSubscriptions,
   withRecordedSubscription,
   writeBackInStockState,
   type BackInStockDocument,
@@ -27,7 +25,7 @@ export type WantedVariant = {
 };
 
 export type ReconcileResult =
-  | { ok: true; created: string[]; unwantedRecorded: string[] }
+  | { ok: true; created: string[] }
   | { ok: false; error: string };
 
 const VARIANT_STOCK_QUERY = `#graphql
@@ -80,20 +78,6 @@ export function computeWantedVariants(input: {
     variantId,
     marketKey,
   }));
-}
-
-export function unwantedRecordedVariants(
-  recorded: Array<{ variantId: string }>,
-  wanted: WantedVariant[],
-): string[] {
-  const wantedIds = new Set(wanted.map((entry) => entry.variantId));
-  const unwanted: string[] = [];
-  for (const entry of recorded) {
-    if (!wantedIds.has(entry.variantId) && !unwanted.includes(entry.variantId)) {
-      unwanted.push(entry.variantId);
-    }
-  }
-  return unwanted;
 }
 
 async function readOutOfStock(
@@ -196,26 +180,15 @@ export async function reconcileBackInStock(
       markets,
       outOfStock,
     });
-    const recorded = recordedSubscriptions(state);
-    const recordedIds = new Set(recorded.map((entry) => entry.variantId));
-    const unwanted = unwantedRecordedVariants(recorded, wanted);
-
-    // Seam only: compute the variants a later block-list write would cover.
-    // The write itself stays unbuilt until §7g succeeds.
-    if (consent.email) {
-      await writeBackInStockBlockList({
-        email: consent.email,
-        unwantedVariantIds: unwanted,
-      });
-    }
-
     const created: string[] = [];
     let document: BackInStockDocument = state.document;
     let digest = state.status === "ok" ? state.compareDigest : null;
     const now = new Date().toISOString();
 
+    // One create per wanted variant, including variants already recorded.
+    // Re-creating a live subscription is harmless, and a consumed one is
+    // restored when the saved size is wanted again.
     for (const entry of wanted) {
-      if (recordedIds.has(entry.variantId)) continue;
       if (!consent.email) {
         throw new Error("customer email is missing");
       }
@@ -226,24 +199,25 @@ export async function reconcileBackInStock(
       if (!accepted) {
         throw new Error("back-in-stock subscription was not accepted");
       }
-      document = withRecordedSubscription(
+      const next = withRecordedSubscription(
         document,
         entry.marketKey,
         entry.variantId,
         now,
       );
-      await writeBackInStockState(admin, customerId, document, digest);
-      const refreshed = await readBackInStockState(admin, customerId);
-      if (refreshed.status !== "ok" && refreshed.status !== "absent") {
-        throw new Error("back-in-stock setting is damaged");
+      if (next !== document) {
+        await writeBackInStockState(admin, customerId, next, digest);
+        const refreshed = await readBackInStockState(admin, customerId);
+        if (refreshed.status !== "ok" && refreshed.status !== "absent") {
+          throw new Error("back-in-stock setting is damaged");
+        }
+        document = refreshed.document;
+        digest = refreshed.status === "ok" ? refreshed.compareDigest : null;
       }
-      document = refreshed.document;
-      digest = refreshed.status === "ok" ? refreshed.compareDigest : null;
-      recordedIds.add(entry.variantId);
       created.push(entry.variantId);
     }
 
-    return { ok: true, created, unwantedRecorded: unwanted };
+    return { ok: true, created };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     logError("back_in_stock_reconcile_failed", {

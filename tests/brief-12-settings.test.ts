@@ -53,7 +53,6 @@ function settingsLoaderData(raw: Record<string, unknown>) {
     klaviyoEnabled: "on",
     klaviyoOutboxRetentionDays: "7",
     outboxPendingFaultHours: "24",
-    accountBlockLive: "off",
     accountBlockWording: "{}",
     markets: [],
     markers: {
