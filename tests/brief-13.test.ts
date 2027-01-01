@@ -1148,7 +1148,7 @@ describe("expiry does not start when a required definition is blocked", () => {
             }),
           ].join("\n"),
       }),
-    ).rejects.toBeInstanceOf(DefinitionBlockedError);
+    ).rejects.toThrow("definition blocked: list_uk");
     expect(scanned.count).toBe(1);
     expect(outcomes).toContain("failed");
 
@@ -1197,6 +1197,238 @@ describe("expiry does not start when a required definition is blocked", () => {
       expect(manual.error).toContain("definition blocked: list_uk");
     }
     vi.unstubAllGlobals();
+  });
+
+  it("reports a failed run when the change log blocks after a customer write", async () => {
+    const outcomes: string[] = [];
+    const writes: unknown[] = [];
+    let changeLogLookups = 0;
+    const itemValue = JSON.stringify([
+      {
+        p: "1",
+        v: "1",
+        t: "2020-01-01T00:00:00.000Z",
+        i: null,
+        s: "product",
+        w: "https://example.test",
+        pr: null,
+      },
+    ]);
+    const jsonl = [
+      JSON.stringify({ id: "gid://shopify/Customer/1" }),
+      JSON.stringify({
+        key: "list_uk",
+        value: itemValue,
+        compareDigest: "digest-list_uk",
+        __parentId: "gid://shopify/Customer/1",
+      }),
+    ].join("\n");
+    const admin: AdminGraphqlClient = {
+      async graphql(query, graphqlOptions) {
+        if (query.includes("StartSavedItemsExpiryRead")) {
+          return json({
+            bulkOperationRunQuery: {
+              bulkOperation: {
+                id: "gid://shopify/BulkOperation/1",
+                status: "CREATED",
+              },
+              userErrors: [],
+            },
+          });
+        }
+        if (query.includes("SavedItemsExpiryBulk")) {
+          return json({
+            bulkOperation: {
+              id: "gid://shopify/BulkOperation/1",
+              status: "COMPLETED",
+              errorCode: null,
+              url: "https://example.test/bulk.jsonl",
+            },
+          });
+        }
+        if (query.includes("ShopSavedItemsSettings")) {
+          return json({
+            shop: {
+              id: "gid://shopify/Shop/1",
+              metafield: {
+                value: JSON.stringify({
+                  retentionDays: 30,
+                  expiryEnabled: true,
+                }),
+                compareDigest: "settings",
+              },
+            },
+          });
+        }
+        if (query.includes("PrivacyDefinition")) {
+          return json({ metaobjectDefinitionByType: { id: "def" } });
+        }
+        if (query.includes("EnsureSettingsChangeDefinition")) {
+          return json({
+            metaobjectDefinitionCreate: {
+              userErrors: blockedErrors(["occurred_at", "actor"]),
+            },
+          });
+        }
+        if (query.includes("SettingsChangeLogDefinition")) {
+          changeLogLookups += 1;
+          return json({
+            metaobjectDefinitionByType:
+              changeLogLookups <= 2 ? { id: "def" } : null,
+          });
+        }
+        if (query.includes("CustomerSavedItemsDefinition")) {
+          return json({
+            metafieldDefinitions: { nodes: [{ id: "list-def" }] },
+          });
+        }
+        if (query.includes("SetCustomerSavedItemsList")) {
+          writes.push(query);
+          return json({
+            metafieldsSet: { metafields: [], userErrors: [] },
+          });
+        }
+        if (query.includes("CustomerSavedItemsList")) {
+          return json({
+            customer: {
+              id: "gid://shopify/Customer/1",
+              metafield: {
+                value: itemValue,
+                compareDigest: "digest-list_uk",
+              },
+            },
+          });
+        }
+        if (query.includes("CreatePrivacyEntry")) {
+          const fields = (
+            graphqlOptions?.variables?.metaobject as {
+              fields?: Array<{ key: string; value: string }>;
+            }
+          )?.fields;
+          outcomes.push(
+            fields?.find((field) => field.key === "status")?.value ?? "",
+          );
+          return json({
+            metaobjectCreate: {
+              metaobject: { id: "outcome", handle: "outcome" },
+              userErrors: [],
+            },
+          });
+        }
+        throw new Error(`Unexpected query: ${query}`);
+      },
+    };
+    currentAdmin = admin;
+    vi.stubGlobal("fetch", async () => new Response(jsonl, { status: 200 }));
+    const previewForm = new FormData();
+    previewForm.set("intent", "dry-run");
+    const preview = await handleAdminExpiryForm(
+      { request: new Request("https://app.example/app/settings") } as never,
+      previewForm,
+    );
+    expect(preview.ok).toBe(true);
+    const form = new FormData();
+    form.set("intent", "run");
+    if (preview.ok && "preview" in preview && preview.preview) {
+      form.set("previewId", String(preview.preview.previewId ?? ""));
+    }
+    const manual = await handleAdminExpiryForm(
+      { request: new Request("https://app.example/app/settings") } as never,
+      form,
+    );
+    expect(writes.length).toBeGreaterThan(0);
+    expect(outcomes).toContain("failed");
+    expect(manual.ok).toBe(false);
+    if (!manual.ok) {
+      expect(manual.error).not.toContain("did not start");
+    }
+    vi.unstubAllGlobals();
+  });
+
+  it("keeps an incomplete bulk result when the change log blocks while recording it", async () => {
+    const outcomes: string[] = [];
+    let changeLogLookups = 0;
+    const admin: AdminGraphqlClient = {
+      async graphql(query, graphqlOptions) {
+        if (query.includes("StartSavedItemsExpiryRead")) {
+          return json({
+            bulkOperationRunQuery: {
+              bulkOperation: {
+                id: "gid://shopify/BulkOperation/1",
+                status: "CREATED",
+              },
+              userErrors: [],
+            },
+          });
+        }
+        if (query.includes("SavedItemsExpiryBulk")) {
+          return json({
+            bulkOperation: {
+              id: "gid://shopify/BulkOperation/1",
+              status: "FAILED",
+              errorCode: "INTERNAL_SERVER_ERROR",
+              url: null,
+            },
+          });
+        }
+        if (query.includes("ShopSavedItemsSettings")) {
+          return json({
+            shop: {
+              id: "gid://shopify/Shop/1",
+              metafield: {
+                value: JSON.stringify({
+                  retentionDays: 30,
+                  expiryEnabled: true,
+                }),
+                compareDigest: "settings",
+              },
+            },
+          });
+        }
+        if (query.includes("PrivacyDefinition")) {
+          return json({ metaobjectDefinitionByType: { id: "def" } });
+        }
+        if (query.includes("EnsureSettingsChangeDefinition")) {
+          return json({
+            metaobjectDefinitionCreate: {
+              userErrors: blockedErrors(["occurred_at", "actor"]),
+            },
+          });
+        }
+        if (query.includes("SettingsChangeLogDefinition")) {
+          changeLogLookups += 1;
+          return json({
+            metaobjectDefinitionByType:
+              changeLogLookups === 1 ? { id: "def" } : null,
+          });
+        }
+        if (query.includes("CreatePrivacyEntry")) {
+          const fields = (
+            graphqlOptions?.variables?.metaobject as {
+              fields?: Array<{ key: string; value: string }>;
+            }
+          )?.fields;
+          outcomes.push(
+            fields?.find((field) => field.key === "status")?.value ?? "",
+          );
+          return json({
+            metaobjectCreate: {
+              metaobject: { id: "outcome", handle: "outcome" },
+              userErrors: [],
+            },
+          });
+        }
+        throw new Error(`Unexpected query: ${query}`);
+      },
+    };
+    await expect(
+      runExpiry({
+        shop: "sfjr-wishlist-dev-2.myshopify.com",
+        admin,
+        actor: "staff-1",
+      }),
+    ).resolves.toEqual({ incomplete: true });
+    expect(outcomes).toContain("incomplete");
   });
 });
 

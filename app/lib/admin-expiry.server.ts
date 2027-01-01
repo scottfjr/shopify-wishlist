@@ -2,10 +2,8 @@ import type { ActionFunctionArgs } from "react-router";
 import { authenticate } from "../shopify.server";
 import { dryRunExpiry, runExpiry } from "./expiry.server";
 import { staffIdentity } from "./staff.server";
-import { CHANGE_LOG_TYPE } from "./change-log.server";
 import { isDefinitionBlockedError } from "./definition-create.server";
 import { logError } from "./log.server";
-import { EXPIRY_OUTCOME_TYPE } from "./privacy-records.server";
 
 export async function handleAdminExpiryForm(
   args: ActionFunctionArgs,
@@ -64,11 +62,7 @@ export async function handleAdminExpiryForm(
     logError("admin_expiry_failed", {
       error: error instanceof Error ? error.message : String(error),
     });
-    if (
-      isDefinitionBlockedError(error) &&
-      (error.definitionType === EXPIRY_OUTCOME_TYPE ||
-        error.definitionType === CHANGE_LOG_TYPE)
-    ) {
+    if (isDefinitionBlockedError(error)) {
       return {
         ok: false as const,
         error: `The expiry run did not start. ${error.message}`,

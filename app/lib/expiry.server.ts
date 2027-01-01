@@ -722,21 +722,28 @@ export async function runExpiry(input: {
     const message = error instanceof Error ? error.message : String(error);
     logError("expiry_run_failed", { error: message });
     if (error instanceof BulkReadIncomplete) {
-      await appendChangeLog(
-        input.admin,
-        {
-          actor: input.actor,
-          summary: "Expiry run incomplete",
-          details: {
-            setting: "expiry_run",
-            market: null,
-            oldValue: null,
-            newValue: null,
-            status: "expiry_incomplete",
+      try {
+        await appendChangeLog(
+          input.admin,
+          {
+            actor: input.actor,
+            summary: "Expiry run incomplete",
+            details: {
+              setting: "expiry_run",
+              market: null,
+              oldValue: null,
+              newValue: null,
+              status: "expiry_incomplete",
+            },
           },
-        },
-        callAdmin,
-      );
+          callAdmin,
+        );
+      } catch (logError_) {
+        logError("expiry_change_log_write_failed", {
+          error:
+            logError_ instanceof Error ? logError_.message : String(logError_),
+        });
+      }
       try {
         await appendExpiryOutcome(input.admin, {
           status: "incomplete",
@@ -766,6 +773,12 @@ export async function runExpiry(input: {
             ? outcomeError.message
             : String(outcomeError),
       });
+    }
+    // A blocked definition after the gate must not escape as
+    // DefinitionBlockedError: the admin layer reserves "did not start"
+    // for a start-gate failure.
+    if (isDefinitionBlockedError(error)) {
+      throw new Error(error.message);
     }
     throw error;
   } finally {
