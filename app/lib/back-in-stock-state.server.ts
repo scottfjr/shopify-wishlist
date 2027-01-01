@@ -125,7 +125,8 @@ function parseMarketState(value: unknown): BackInStockMarketState | null {
 }
 
 export function parseBackInStockDocument(raw: string | null): BackInStockRead {
-  if (raw == null || raw.trim() === "") {
+  // Only a missing metafield is absent. A present blank value is damaged.
+  if (raw == null) {
     return { status: "absent", document: emptyDocument() };
   }
   let parsed: unknown;

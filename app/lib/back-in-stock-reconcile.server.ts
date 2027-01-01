@@ -26,7 +26,7 @@ export type WantedVariant = {
 
 export type ReconcileResult =
   | { ok: true; created: string[] }
-  | { ok: false; error: string };
+  | { ok: false; error: string; created: string[]; failed: string[] };
 
 const VARIANT_STOCK_QUERY = `#graphql
   query BackInStockVariantAvailability($ids: [ID!]!) {
@@ -142,7 +142,9 @@ async function loadMarketLists(
     loaded.push({
       marketKey: market.key,
       alertsOn: alerts,
-      marketEnabled: resolved.enabled,
+      // Same per-market Klaviyo gate as the enqueue paths, plus saved items on.
+      marketEnabled:
+        resolved.enabled && resolved.klaviyoEnabled && !resolved.klaviyoDamaged,
       items,
     });
   }
@@ -181,6 +183,7 @@ export async function reconcileBackInStock(
       outOfStock,
     });
     const created: string[] = [];
+    const failed: string[] = [];
     let document: BackInStockDocument = state.document;
     let digest = state.status === "ok" ? state.compareDigest : null;
     const now = new Date().toISOString();
@@ -189,34 +192,59 @@ export async function reconcileBackInStock(
     // Re-creating a live subscription is harmless, and a consumed one is
     // restored when the saved size is wanted again.
     for (const entry of wanted) {
-      if (!consent.email) {
+      const fresh = await readCustomerConsent(admin, customerId);
+      if (!fresh.ok) {
+        throw new Error(fresh.error);
+      }
+      if (fresh.consent !== "granted") {
+        break;
+      }
+      if (!fresh.email) {
         throw new Error("customer email is missing");
       }
-      const accepted = await createBackInStockSubscription({
-        email: consent.email,
-        variantId: entry.variantId,
-      });
-      if (!accepted) {
-        throw new Error("back-in-stock subscription was not accepted");
-      }
-      const next = withRecordedSubscription(
-        document,
-        entry.marketKey,
-        entry.variantId,
-        now,
-      );
-      if (next !== document) {
-        await writeBackInStockState(admin, customerId, next, digest);
-        const refreshed = await readBackInStockState(admin, customerId);
-        if (refreshed.status !== "ok" && refreshed.status !== "absent") {
-          throw new Error("back-in-stock setting is damaged");
+      try {
+        const accepted = await createBackInStockSubscription({
+          email: fresh.email,
+          variantId: entry.variantId,
+        });
+        if (!accepted) {
+          throw new Error("back-in-stock subscription was not accepted");
         }
-        document = refreshed.document;
-        digest = refreshed.status === "ok" ? refreshed.compareDigest : null;
+        const next = withRecordedSubscription(
+          document,
+          entry.marketKey,
+          entry.variantId,
+          now,
+        );
+        if (next !== document) {
+          await writeBackInStockState(admin, customerId, next, digest);
+          const refreshed = await readBackInStockState(admin, customerId);
+          if (refreshed.status !== "ok" && refreshed.status !== "absent") {
+            throw new Error("back-in-stock setting is damaged");
+          }
+          document = refreshed.document;
+          digest = refreshed.status === "ok" ? refreshed.compareDigest : null;
+        }
+        created.push(entry.variantId);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        logError("back_in_stock_variant_failed", {
+          customerId,
+          variantId: entry.variantId,
+          error: message,
+        });
+        failed.push(entry.variantId);
       }
-      created.push(entry.variantId);
     }
 
+    if (failed.length) {
+      return {
+        ok: false,
+        error: "back-in-stock reconciliation was partial",
+        created,
+        failed,
+      };
+    }
     return { ok: true, created };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -224,7 +252,7 @@ export async function reconcileBackInStock(
       customerId,
       error: message,
     });
-    return { ok: false, error: message };
+    return { ok: false, error: message, created: [], failed: [] };
   }
 }
 
