@@ -96,7 +96,8 @@ block.setAttribute("data-price-amount", line.price.amount);
 block.setAttribute("data-price-currency", line.price.currency);
 }
 paint(block, live);
-if (ui().isPending(line.p)) markPending(line.p, 1);
+if (ui().isPending(line.p)) { block.setAttribute("data-pending", "true"); var pendingButton = block.querySelector("button"); if (pendingButton) pendingButton.setAttribute("aria-disabled", "true"); }
+else { block.removeAttribute("data-pending"); var idleButton = block.querySelector("button"); if (idleButton) idleButton.removeAttribute("aria-disabled"); }
 keep.push(block);
 }
 var extras = host.querySelectorAll("[data-saved-items-drawer-save]");

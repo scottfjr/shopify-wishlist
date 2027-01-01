@@ -562,8 +562,26 @@ describe("Brief #16 cart drawer save", () => {
     });
   });
 
+  function holdSaves(window: Window) {
+    const releases: Array<(value: unknown) => void> = [];
+    const original = window.fetch.bind(window);
+    window.fetch = ((input: string, init?: { method?: string; body?: string }) => {
+      if (String(input).indexOf("/apps/saved-items/save") >= 0) {
+        return new Promise((resolve) => {
+          releases.push(resolve);
+        }).then(() => original(input, init));
+      }
+      return original(input, init);
+    }) as typeof window.fetch;
+    return {
+      count: () => releases.length,
+      releaseAll: () => {
+        for (const release of releases) release({});
+      },
+    };
+  }
+
   it("keeps one membership when two lines of the same product are saved together", async () => {
-    let release: ((value: unknown) => void) | undefined;
     const { window, calls } = await loadDrawer(
       pageHtml({
         signedIn: true,
@@ -580,23 +598,15 @@ describe("Brief #16 cart drawer save", () => {
         ],
       },
     );
-    const original = window.fetch.bind(window);
-    window.fetch = ((input: string, init?: { method?: string; body?: string }) => {
-      if (String(input).indexOf("/apps/saved-items/save") >= 0) {
-        return new Promise((resolve) => {
-          release = resolve;
-        }).then(() => original(input, init));
-      }
-      return original(input, init);
-    }) as typeof window.fetch;
+    const held = holdSaves(window);
     await vi.waitFor(() => {
       expect(window.document.querySelectorAll("[data-saved-items-drawer-toggle]")).toHaveLength(2);
     });
     const buttons = [...window.document.querySelectorAll("[data-saved-items-drawer-toggle]")] as unknown as Array<{ click: () => void }>;
     buttons[0]?.click();
     buttons[1]?.click();
-    expect(calls.filter((call) => call.url.indexOf("/apps/saved-items/save") >= 0)).toHaveLength(0);
-    release?.({});
+    expect(held.count()).toBe(1);
+    held.releaseAll();
     await vi.waitFor(() => {
       expect(calls.filter((call) => call.url.indexOf("/apps/saved-items/save") >= 0)).toHaveLength(1);
     });
@@ -608,7 +618,6 @@ describe("Brief #16 cart drawer save", () => {
 
   it("keeps one membership when a product is saved from the page and the drawer together", async () => {
     for (const order of ["page-first", "drawer-first"] as const) {
-      let release: ((value: unknown) => void) | undefined;
       const { window, calls } = await loadDrawer(
         pageHtml({
           signedIn: true,
@@ -620,15 +629,7 @@ describe("Brief #16 cart drawer save", () => {
           items: [{ product_id: 11, variant_id: 22, id: 22, final_price: 1800, quantity: 1 }],
         },
       );
-      const original = window.fetch.bind(window);
-      window.fetch = ((input: string, init?: { method?: string; body?: string }) => {
-        if (String(input).indexOf("/apps/saved-items/save") >= 0) {
-          return new Promise((resolve) => {
-            release = resolve;
-          }).then(() => original(input, init));
-        }
-        return original(input, init);
-      }) as typeof window.fetch;
+      const held = holdSaves(window);
       await vi.waitFor(() => {
         expect(window.document.querySelector("[data-saved-items-drawer-toggle]")).toBeTruthy();
       });
@@ -641,17 +642,53 @@ describe("Brief #16 cart drawer save", () => {
         drawerButton.click();
         pageButton.click();
       }
-      release?.({});
+      expect(held.count()).toBe(1);
+      held.releaseAll();
       await vi.waitFor(() => {
-        expect(calls.filter((call) => call.url.indexOf("/apps/saved-items/save") >= 0).length).toBeGreaterThan(0);
+        expect(calls.filter((call) => call.url.indexOf("/apps/saved-items/save") >= 0)).toHaveLength(1);
       });
       const live = JSON.parse(
         window.document.querySelector("[data-saved-items-state]")?.textContent || "{}",
       ) as { items: Array<{ p: string }>; count: number };
       expect(live.items.filter((item) => item.p === "11")).toHaveLength(1);
       expect(live.count).toBe(1);
-      expect(calls.filter((call) => call.url.indexOf("/apps/saved-items/save") >= 0)).toHaveLength(1);
     }
+  });
+
+  it("clears drawer pending presentation after a page save settles across a re-render", async () => {
+    const cart = {
+      currency: "GBP",
+      items: [{ product_id: 11, variant_id: 22, id: 22, final_price: 1800, quantity: 1 }],
+    };
+    const { window } = await loadDrawer(
+      pageHtml({
+        signedIn: true,
+        extra: pdpBlock(),
+        drawer: drawerHtml(drawerRow({ index: 1, variantId: "22", name: "Scarf" })),
+      }),
+      cart,
+    );
+    const held = holdSaves(window);
+    await vi.waitFor(() => {
+      expect(window.document.querySelector("[data-saved-items-drawer-toggle]")).toBeTruthy();
+    });
+    (window.document.querySelector("[data-saved-items-toggle]") as unknown as { click: () => void }).click();
+    expect(held.count()).toBe(1);
+    const host = window.document.querySelector("#CartDrawer") as unknown as { innerHTML: string };
+    host.innerHTML = `<table><tbody>${drawerRow({ index: 1, variantId: "22", name: "Scarf" })}</tbody></table>`;
+    await vi.waitFor(() => {
+      expect(window.document.querySelector("[data-saved-items-drawer-toggle]")?.getAttribute("aria-disabled")).toBe("true");
+    });
+    held.releaseAll();
+    await vi.waitFor(() => {
+      const block = window.document.querySelector("[data-saved-items-drawer-save]");
+      const button = window.document.querySelector("[data-saved-items-drawer-toggle]");
+      expect(block?.querySelector("[data-saved-items-label]")?.textContent).toBe("Saved");
+      expect(block?.getAttribute("data-pending")).toBeNull();
+      expect(button?.getAttribute("aria-disabled")).toBeNull();
+    });
+    const core = (window as unknown as { SavedItemsUICore: { isPending: (id: string) => boolean } }).SavedItemsUICore;
+    expect(core.isPending("11")).toBe(false);
   });
 
   it("places controls when the cart drawer host is inserted after ready", async () => {

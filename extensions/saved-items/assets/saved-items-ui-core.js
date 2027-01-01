@@ -13,8 +13,25 @@
     if (productId) pendingByProduct[String(productId)] = true;
   }
 
+  function syncDrawerPending(productId) {
+    var drawers = document.querySelectorAll("[data-saved-items-drawer-save]");
+    var pending = isPending(productId);
+    for (var i = 0; i < drawers.length; i += 1) {
+      if (String(drawers[i].getAttribute("data-product-id")) !== String(productId)) continue;
+      var button = drawers[i].querySelector("[data-saved-items-drawer-toggle]");
+      if (pending) {
+        drawers[i].setAttribute("data-pending", "true");
+        if (button) button.setAttribute("aria-disabled", "true");
+      } else {
+        drawers[i].removeAttribute("data-pending");
+        if (button) button.removeAttribute("aria-disabled");
+      }
+    }
+  }
+
   function clearPending(productId) {
     if (productId) delete pendingByProduct[String(productId)];
+    if (productId) syncDrawerPending(productId);
   }
 
   function readState() {
@@ -159,6 +176,13 @@
     var strings = state.strings || {};
     button.setAttribute("aria-pressed", saved ? "true" : "false");
     writeLabel(label, saved ? strings.saved : strings.save);
+    if (isPending(block.getAttribute("data-product-id"))) {
+      block.setAttribute("data-pending", "true");
+      button.setAttribute("aria-disabled", "true");
+    } else {
+      block.removeAttribute("data-pending");
+      button.removeAttribute("aria-disabled");
+    }
   }
 
   function writeCount(state, storage) {
