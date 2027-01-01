@@ -15,7 +15,11 @@ import {
   cancelScheduledErasureDrainForTests,
   processErasureJobs,
 } from "../app/lib/erasure.server";
-import { resetExpiryLocksForTests, runExpiry } from "../app/lib/expiry.server";
+import {
+  dryRunExpiry,
+  resetExpiryLocksForTests,
+  runExpiry,
+} from "../app/lib/expiry.server";
 import { computeHealthSummary } from "../app/lib/health.server";
 import { ensureImportBatchDefinition } from "../app/lib/import-records.server";
 import {
@@ -554,6 +558,15 @@ describe("health summary blocked faults", () => {
     expect(summary.faults).not.toContain("unknown_expiry");
     expect(summary.faults).not.toContain("unknown_erasure");
   });
+
+  it("leaves the damaged-settings count null when the settings definition is blocked", async () => {
+    const summary = await computeHealthSummary(
+      healthAdmin({ blockedSettings: true }),
+    );
+    expect(summary.faults).toContain("definition_blocked_settings");
+    expect(summary.faults).not.toContain("unknown_settings");
+    expect(summary.damagedSettings).toBeNull();
+  });
 });
 
 describe("operations and drain under a blocked definition", () => {
@@ -813,6 +826,30 @@ describe("compliance webhooks and erasure", () => {
     expect(created).toHaveLength(0);
   });
 
+  it("returns 5xx and writes nothing when admin is unavailable", async () => {
+    const dataRequest = await handleDataRequest({
+      shop: "shop.myshopify.com",
+      topic: "customers/data_request",
+      payload: {
+        shop_domain: "shop.myshopify.com",
+        customer: { id: 9, email: "a@example.com" },
+      },
+      admin: null,
+    });
+    expect(dataRequest.status).toBeGreaterThanOrEqual(500);
+
+    const redact = await handleCustomerRedact({
+      shop: "shop.myshopify.com",
+      topic: "customers/redact",
+      payload: {
+        shop_domain: "shop.myshopify.com",
+        customer: { id: 9, email: "a@example.com" },
+      },
+      admin: null,
+    });
+    expect(redact.status).toBeGreaterThanOrEqual(500);
+  });
+
   it("leaves an erasure job pending when the outbox is blocked", async () => {
     const updates: string[] = [];
     const admin: AdminGraphqlClient = {
@@ -984,6 +1021,182 @@ describe("expiry does not start when a required definition is blocked", () => {
       expect(scheduled.status).toBeGreaterThanOrEqual(500);
       expect(scanned.count).toBe(0);
     }
+  });
+
+  it("does not start a preview bulk read when the gate is blocked", async () => {
+    const { admin, scanned } = expiryAdmin("expiry");
+    currentAdmin = admin;
+    await expect(
+      dryRunExpiry(admin, {
+        shop: "sfjr-wishlist-dev-2.myshopify.com",
+        actor: "staff-1",
+      }),
+    ).rejects.toBeInstanceOf(DefinitionBlockedError);
+    expect(scanned.count).toBe(0);
+
+    const form = new FormData();
+    form.set("intent", "dry-run");
+    const preview = await handleAdminExpiryForm(
+      { request: new Request("https://app.example/app/settings") } as never,
+      form,
+    );
+    expect(preview.ok).toBe(false);
+    if (!preview.ok) {
+      expect(preview.error).toContain("did not start");
+    }
+    expect(scanned.count).toBe(0);
+  });
+
+  it("records a failed run when a list definition blocks after the start gate", async () => {
+    const outcomes: string[] = [];
+    const scanned = { count: 0 };
+    const admin: AdminGraphqlClient = {
+      async graphql(query, graphqlOptions) {
+        if (query.includes("StartSavedItemsExpiryRead")) {
+          scanned.count += 1;
+          return json({
+            bulkOperationRunQuery: {
+              bulkOperation: {
+                id: "gid://shopify/BulkOperation/1",
+                status: "CREATED",
+              },
+              userErrors: [],
+            },
+          });
+        }
+        if (query.includes("SavedItemsExpiryBulk")) {
+          return json({
+            bulkOperation: {
+              id: "gid://shopify/BulkOperation/1",
+              status: "COMPLETED",
+              errorCode: null,
+              url: "https://example.test/bulk.jsonl",
+            },
+          });
+        }
+        if (query.includes("ShopSavedItemsSettings")) {
+          return json({
+            shop: {
+              id: "gid://shopify/Shop/1",
+              metafield: {
+                value: JSON.stringify({
+                  retentionDays: 30,
+                  expiryEnabled: true,
+                }),
+                compareDigest: "settings",
+              },
+            },
+          });
+        }
+        if (query.includes("PrivacyDefinition") || query.includes("SettingsChangeLogDefinition")) {
+          return json({ metaobjectDefinitionByType: { id: "def" } });
+        }
+        if (query.includes("CreateCustomerSavedItemsDefinition")) {
+          return json({
+            metafieldDefinitionCreate: {
+              userErrors: blockedErrors(["list_uk"]),
+            },
+          });
+        }
+        if (query.includes("CustomerSavedItemsDefinition")) {
+          return json({ metafieldDefinitions: { nodes: [] } });
+        }
+        if (query.includes("CreatePrivacyEntry")) {
+          const fields = (
+            graphqlOptions?.variables?.metaobject as {
+              fields?: Array<{ key: string; value: string }>;
+            }
+          )?.fields;
+          outcomes.push(
+            fields?.find((field) => field.key === "status")?.value ?? "",
+          );
+          return json({
+            metaobjectCreate: {
+              metaobject: { id: "outcome", handle: "outcome" },
+              userErrors: [],
+            },
+          });
+        }
+        throw new Error(`Unexpected query: ${query}`);
+      },
+    };
+    currentAdmin = admin;
+    await expect(
+      runExpiry({
+        shop: "sfjr-wishlist-dev-2.myshopify.com",
+        admin,
+        actor: "staff-1",
+        nowMs: Date.parse("2026-12-24T00:00:00.000Z"),
+        download: async () =>
+          [
+            JSON.stringify({ id: "gid://shopify/Customer/1" }),
+            JSON.stringify({
+              key: "list_uk",
+              value: JSON.stringify([
+                {
+                  p: "1",
+                  v: "1",
+                  t: "2020-01-01T00:00:00.000Z",
+                  i: null,
+                  s: "product",
+                  w: "https://example.test",
+                  pr: null,
+                },
+              ]),
+              compareDigest: "digest-list_uk",
+              __parentId: "gid://shopify/Customer/1",
+            }),
+          ].join("\n"),
+      }),
+    ).rejects.toBeInstanceOf(DefinitionBlockedError);
+    expect(scanned.count).toBe(1);
+    expect(outcomes).toContain("failed");
+
+    const jsonl = [
+      JSON.stringify({ id: "gid://shopify/Customer/1" }),
+      JSON.stringify({
+        key: "list_uk",
+        value: JSON.stringify([
+          {
+            p: "1",
+            v: "1",
+            t: "2020-01-01T00:00:00.000Z",
+            i: null,
+            s: "product",
+            w: "https://example.test",
+            pr: null,
+          },
+        ]),
+        compareDigest: "digest-list_uk",
+        __parentId: "gid://shopify/Customer/1",
+      }),
+    ].join("\n");
+    vi.stubGlobal(
+      "fetch",
+      async () => new Response(jsonl, { status: 200 }),
+    );
+    const previewForm = new FormData();
+    previewForm.set("intent", "dry-run");
+    const preview = await handleAdminExpiryForm(
+      { request: new Request("https://app.example/app/settings") } as never,
+      previewForm,
+    );
+    expect(preview.ok).toBe(true);
+    const form = new FormData();
+    form.set("intent", "run");
+    if (preview.ok && "preview" in preview && preview.preview) {
+      form.set("previewId", String(preview.preview.previewId ?? ""));
+    }
+    const manual = await handleAdminExpiryForm(
+      { request: new Request("https://app.example/app/settings") } as never,
+      form,
+    );
+    expect(manual.ok).toBe(false);
+    if (!manual.ok) {
+      expect(manual.error).not.toContain("did not start");
+      expect(manual.error).toContain("definition blocked: list_uk");
+    }
+    vi.unstubAllGlobals();
   });
 });
 
@@ -1164,6 +1377,39 @@ describe("shopper saves and the unqueued-event count", () => {
       healthAdmin({ blockedOutbox: true, unqueued: "1" }),
     );
     expect(summary.unqueuedKlaviyoEvents).toBe(1);
+  });
+
+  it("logs the blocked Shopify message once on the enqueue path", async () => {
+    process.env.KLAVIYO_API_KEY = "pk_test";
+    const spy = errorLogs();
+    const { admin } = saveAdmin();
+    await enqueueSavedItem(
+      {
+        admin,
+        customerId: "42",
+        marketKey: MARKET,
+        languageSource: "shopper",
+      },
+      {
+        p: "111",
+        v: "222",
+        t: "2026-12-24T10:00:00.000Z",
+        i: null,
+        s: "storefront",
+        w: "pdp",
+        pr: null,
+      },
+    );
+    expect(blockedLogCalls(spy)).toHaveLength(1);
+    const enqueueLines = spy.mock.calls.filter(
+      (call) => call[0] === "klaviyo_enqueue_failed",
+    );
+    expect(enqueueLines.length).toBeGreaterThan(0);
+    for (const line of enqueueLines) {
+      expect(JSON.stringify(line)).not.toContain(BLOCKED_MESSAGE);
+      expect(JSON.stringify(line)).toContain("definition_blocked");
+      expect(JSON.stringify(line)).toContain("envelope");
+    }
   });
 
   it("does not count a profile-summary enqueue failure under blocked", async () => {

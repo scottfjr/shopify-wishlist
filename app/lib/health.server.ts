@@ -142,12 +142,21 @@ export async function computeHealthSummary(
     damagedSettings = null;
     faults.push("unknown_settings");
   }
-  await probeDefinition(
-    () => ensureSettingsDefinition(admin),
-    faults,
-    "unknown_settings",
-    "health_settings_definition_unreadable",
-  );
+  try {
+    await ensureSettingsDefinition(admin);
+  } catch (error) {
+    if (isDefinitionBlockedError(error)) {
+      // A readable document does not confirm the damage count while the
+      // settings definition itself is blocked.
+      damagedSettings = null;
+    }
+    recordSectionFailure(
+      error,
+      faults,
+      "unknown_settings",
+      "health_settings_definition_unreadable",
+    );
+  }
 
   if (
     outbox.oldestPendingAgeMs != null &&

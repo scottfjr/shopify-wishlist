@@ -585,6 +585,11 @@ async function readSettingsForRun(admin: AdminGraphqlClient) {
   return stored;
 }
 
+async function ensureExpiryStartGate(admin: AdminGraphqlClient): Promise<void> {
+  await ensureExpiryOutcomeDefinition(admin, callAdmin);
+  await ensureChangeLogDefinition(admin, callAdmin);
+}
+
 export async function dryRunExpiry(
   admin: AdminGraphqlClient,
   options?: {
@@ -594,6 +599,7 @@ export async function dryRunExpiry(
     actor?: string;
   },
 ): Promise<ExpiryDryRun & { version: string | null; previewId: string | null }> {
+  await ensureExpiryStartGate(admin);
   const stored = await readSettingsForRun(admin);
   const bulk = await readBulkLists(admin, options?.download);
   const { planned } = planRemovals(
@@ -632,9 +638,10 @@ export async function runExpiry(input: {
     return { alreadyRunning: true };
   }
   running.add(input.shop);
+  let gatePassed = false;
   try {
-    await ensureExpiryOutcomeDefinition(input.admin, callAdmin);
-    await ensureChangeLogDefinition(input.admin, callAdmin);
+    await ensureExpiryStartGate(input.admin);
+    gatePassed = true;
     const stored = await readSettingsForRun(input.admin);
     if (input.requirePreview) {
       if (
@@ -709,7 +716,9 @@ export async function runExpiry(input: {
     scheduleKlaviyoDrain(input.admin);
     return report;
   } catch (error) {
-    if (isDefinitionBlockedError(error)) throw error;
+    // Only the start gate's own blocked definitions mean the run never began.
+    // A later blocked definition follows the normal failure path.
+    if (!gatePassed && isDefinitionBlockedError(error)) throw error;
     const message = error instanceof Error ? error.message : String(error);
     logError("expiry_run_failed", { error: message });
     if (error instanceof BulkReadIncomplete) {

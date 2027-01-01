@@ -296,7 +296,7 @@ describe("privacy handlers", () => {
     expect(created).toHaveLength(1);
   });
 
-  it("returns 200 when admin is unreachable", async () => {
+  it("returns 503 when admin is unreachable", async () => {
     const response = await handleCustomerRedact({
       shop: "shop.myshopify.com",
       topic: "customers/redact",
@@ -306,7 +306,7 @@ describe("privacy handlers", () => {
       },
       admin: null,
     });
-    expect(response.status).toBe(200);
+    expect(response.status).toBe(503);
   });
 
   it("shop redact deletes sessions even when admin is gone", async () => {

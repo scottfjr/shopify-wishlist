@@ -170,7 +170,8 @@ async function enqueueEvent(
 
 function enqueueFailureMessage(error: unknown): string {
   if (isDefinitionBlockedError(error)) {
-    return `${error.definitionType}: ${error.firstMessage}`;
+    // settleDefinitionCreate already logged the Shopify message once.
+    return `definition_blocked: ${error.definitionType}`;
   }
   return error instanceof Error ? error.message : String(error);
 }
