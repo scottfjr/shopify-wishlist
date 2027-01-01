@@ -1,0 +1,4 @@
+# Shopify theme check measures on-disk bytes. Keep extension JavaScript on
+# LF so a Windows CRLF checkout cannot inflate saved-items.js from 9,777 B
+# to 10,123 B and trip the 10,000 B ceiling.
+extensions/saved-items/assets/*.js text eol=lf
