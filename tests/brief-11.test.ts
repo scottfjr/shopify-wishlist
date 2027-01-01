@@ -2258,6 +2258,24 @@ describe("partial outbox deletion stays undeliverable", () => {
         if (query.includes("DeleteShopMetafield")) {
           return json({ metafieldsDelete: { userErrors: [] } });
         }
+        if (query.includes("OutboxClaimMetafields")) {
+          return json({
+            shop: {
+              id: "gid://shopify/Shop/1",
+              metafields: {
+                pageInfo: { hasNextPage: false, endCursor: null },
+                nodes: state
+                  ? [
+                      {
+                        key: "klaviyo_outbox_dead",
+                        value: JSON.stringify(state),
+                      },
+                    ]
+                  : [],
+              },
+            },
+          });
+        }
         throw new Error(`Unexpected query: ${query}`);
       },
     };
