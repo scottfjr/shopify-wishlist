@@ -135,6 +135,19 @@
     );
   }
 
+  function renderDrawerBlock(block, state, storage) {
+    var button = block.querySelector("[data-saved-items-drawer-toggle]");
+    var label = block.querySelector("[data-saved-items-label]");
+    if (!button || !label) return;
+    var saved = api.hasProduct(
+      currentItems(state, storage),
+      block.getAttribute("data-product-id"),
+    );
+    var strings = state.strings || {};
+    button.setAttribute("aria-pressed", saved ? "true" : "false");
+    writeLabel(label, saved ? strings.saved : strings.save);
+  }
+
   function writeCount(state, storage) {
     var selector =
       (root.SavedItemsTiles && root.SavedItemsTiles.countSelector) ||
@@ -153,16 +166,23 @@
 
   function renderAll(state, storage) {
     var blocks = document.querySelectorAll("[data-saved-items-block]");
+    var drawers = document.querySelectorAll("[data-saved-items-drawer-save]");
     if (state && state.savingAvailable === false) {
       for (var h = 0; h < blocks.length; h += 1) {
         var toggle = blocks[h].querySelector("[data-saved-items-toggle]");
         if (toggle && toggle.parentNode) toggle.parentNode.removeChild(toggle);
+      }
+      for (var d = 0; d < drawers.length; d += 1) {
+        if (drawers[d].parentNode) drawers[d].parentNode.removeChild(drawers[d]);
       }
       writeCount(state, storage);
       return;
     }
     for (var i = 0; i < blocks.length; i += 1) {
       renderBlock(blocks[i], state, storage);
+    }
+    for (var n = 0; n < drawers.length; n += 1) {
+      renderDrawerBlock(drawers[n], state, storage);
     }
     writeCount(state, storage);
   }
