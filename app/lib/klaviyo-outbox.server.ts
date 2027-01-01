@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { adminJson, type AdminGraphqlClient } from "./admin";
+import { settleDefinitionCreate } from "./definition-create.server";
 import { logError } from "./log.server";
 
 export const OUTBOX_TYPE = "$app:klaviyo_outbox";
@@ -632,9 +633,10 @@ export async function ensureOutboxDefinition(
       ],
     },
   });
-  const errors = created.metaobjectDefinitionCreate.userErrors;
-  if (!errors.length || errors.every((error) => error.code === "TAKEN")) return;
-  throw new Error(errors.map((error) => error.message).join("; "));
+  settleDefinitionCreate(
+    OUTBOX_TYPE,
+    created.metaobjectDefinitionCreate.userErrors,
+  );
 }
 
 async function shopId(admin: AdminGraphqlClient): Promise<string> {

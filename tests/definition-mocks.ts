@@ -21,6 +21,26 @@ export function existingDefinitionResponse(query: string): Response | null {
       },
     });
   }
+  // Create names contain the lookup names, so match mutations first.
+  if (query.includes("EnsurePrivacyDefinition")) {
+    return Response.json({
+      data: {
+        metaobjectDefinitionCreate: {
+          metaobjectDefinition: { id: "gid://shopify/MetaobjectDefinition/privacy" },
+          userErrors: [],
+        },
+      },
+    });
+  }
+  if (query.includes("PrivacyDefinition")) {
+    return Response.json({
+      data: {
+        metaobjectDefinitionByType: {
+          id: "gid://shopify/MetaobjectDefinition/privacy",
+        },
+      },
+    });
+  }
   // Create names contain the query names, so match mutations first.
   if (
     query.includes("CreateShopSettingsDefinition") ||

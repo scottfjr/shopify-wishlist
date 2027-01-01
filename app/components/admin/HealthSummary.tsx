@@ -38,6 +38,12 @@ export function HealthSummaryView({
               : summary.unmatchedMarket}
           </s-paragraph>
           <s-paragraph>
+            Events that could not be queued:{" "}
+            {summary.unqueuedKlaviyoEvents == null
+              ? "unknown"
+              : summary.unqueuedKlaviyoEvents}
+          </s-paragraph>
+          <s-paragraph>
             Damaged settings:{" "}
             {summary.damagedSettings == null
               ? "unknown"

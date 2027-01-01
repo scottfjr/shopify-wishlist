@@ -3,15 +3,27 @@ import { listOutboxEntries } from "./klaviyo-outbox.server";
 import { listImportBatchStateIndex } from "./import-records.server";
 import { logError } from "./log.server";
 import {
+  ensureDataRequestDefinition,
   listErasureJobs,
   listExpiryOutcomes,
 } from "./privacy-records.server";
-import { readUnmatchedMarketCount } from "./health-counters.server";
+import {
+  readUnmatchedMarketCount,
+  readUnqueuedKlaviyoCount,
+} from "./health-counters.server";
 import {
   parseSettingsDocument,
   settingsDamageCount,
 } from "./settings-document";
-import { readStoredSettings } from "./settings.server";
+import {
+  ensureSettingsDefinition,
+  readStoredSettings,
+} from "./settings.server";
+import { ensureMarketKeyDefinition } from "./market-keys.server";
+import {
+  blockedFaultCode,
+  isDefinitionBlockedError,
+} from "./definition-create.server";
 
 export const ERASURE_PENDING_FAULT_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -24,6 +36,7 @@ export type HealthSummary = {
     oldestPendingAgeMs: number | null;
   };
   unmatchedMarket: number | null;
+  unqueuedKlaviyoEvents: number | null;
   damagedSettings: number | null;
   failedExpiryRuns: number | null;
   failedImportBatches: number | null;
@@ -35,6 +48,36 @@ export type HealthSummary = {
 function hoursSetting(parsed: ReturnType<typeof parseSettingsDocument>): number {
   if (parsed.damage.outboxPendingFaultHours) return 24;
   return parsed.outboxPendingFaultHours ?? 24;
+}
+
+function recordSectionFailure(
+  error: unknown,
+  faults: string[],
+  unknownCode: string,
+  logName: string,
+): void {
+  if (isDefinitionBlockedError(error)) {
+    const blocked = blockedFaultCode(error.definitionType);
+    if (blocked) faults.push(blocked);
+    return;
+  }
+  logError(logName, {
+    error: error instanceof Error ? error.message : String(error),
+  });
+  faults.push(unknownCode);
+}
+
+async function probeDefinition(
+  ensure: () => Promise<void>,
+  faults: string[],
+  unknownCode: string,
+  logName: string,
+): Promise<void> {
+  try {
+    await ensure();
+  } catch (error) {
+    recordSectionFailure(error, faults, unknownCode, logName);
+  }
 }
 
 export async function computeHealthSummary(
@@ -77,10 +120,12 @@ export async function computeHealthSummary(
     }
     if ((outbox.dead ?? 0) > 0) faults.push("dead_outbox");
   } catch (error) {
-    logError("health_outbox_unreadable", {
-      error: error instanceof Error ? error.message : String(error),
-    });
-    faults.push("unknown_outbox");
+    recordSectionFailure(
+      error,
+      faults,
+      "unknown_outbox",
+      "health_outbox_unreadable",
+    );
   }
 
   let thresholdHours = 24;
@@ -97,6 +142,21 @@ export async function computeHealthSummary(
     damagedSettings = null;
     faults.push("unknown_settings");
   }
+  try {
+    await ensureSettingsDefinition(admin);
+  } catch (error) {
+    if (isDefinitionBlockedError(error)) {
+      // A readable document does not confirm the damage count while the
+      // settings definition itself is blocked.
+      damagedSettings = null;
+    }
+    recordSectionFailure(
+      error,
+      faults,
+      "unknown_settings",
+      "health_settings_definition_unreadable",
+    );
+  }
 
   if (
     outbox.oldestPendingAgeMs != null &&
@@ -108,6 +168,22 @@ export async function computeHealthSummary(
   const unmatchedMarket = await readUnmatchedMarketCount(admin);
   if (unmatchedMarket == null) faults.push("unknown_unmatched_market");
 
+  const unqueuedKlaviyoEvents = await readUnqueuedKlaviyoCount(admin);
+
+  await probeDefinition(
+    () => ensureMarketKeyDefinition(admin),
+    faults,
+    "unknown_market_keys",
+    "health_market_keys_unreadable",
+  );
+
+  await probeDefinition(
+    () => ensureDataRequestDefinition(admin),
+    faults,
+    "unknown_data_request",
+    "health_data_request_unreadable",
+  );
+
   let failedExpiryRuns: number | null = null;
   try {
     const outcomes = await listExpiryOutcomes(admin);
@@ -116,10 +192,12 @@ export async function computeHealthSummary(
     ).length;
     if (failedExpiryRuns > 0) faults.push("failed_expiry");
   } catch (error) {
-    logError("health_expiry_unreadable", {
-      error: error instanceof Error ? error.message : String(error),
-    });
-    faults.push("unknown_expiry");
+    recordSectionFailure(
+      error,
+      faults,
+      "unknown_expiry",
+      "health_expiry_unreadable",
+    );
   }
 
   let failedImportBatches: number | null = null;
@@ -130,10 +208,12 @@ export async function computeHealthSummary(
     ).length;
     if (failedImportBatches > 0) faults.push("failed_import");
   } catch (error) {
-    logError("health_import_unreadable", {
-      error: error instanceof Error ? error.message : String(error),
-    });
-    faults.push("unknown_import");
+    recordSectionFailure(
+      error,
+      faults,
+      "unknown_import",
+      "health_import_unreadable",
+    );
   }
 
   let pendingErasureJobs: Array<{ handle: string; ageMs: number }> | null = [];
@@ -151,11 +231,13 @@ export async function computeHealthSummary(
       }
     }
   } catch (error) {
-    logError("health_erasure_unreadable", {
-      error: error instanceof Error ? error.message : String(error),
-    });
+    recordSectionFailure(
+      error,
+      faults,
+      "unknown_erasure",
+      "health_erasure_unreadable",
+    );
     pendingErasureJobs = null;
-    faults.push("unknown_erasure");
   }
 
   const uniqueFaults = [...new Set(faults)];
@@ -174,6 +256,7 @@ export async function computeHealthSummary(
   return {
     outbox,
     unmatchedMarket,
+    unqueuedKlaviyoEvents,
     damagedSettings,
     failedExpiryRuns,
     failedImportBatches,

@@ -4,6 +4,7 @@ import {
   listImportBatches,
   listImportBatchStateIndex,
 } from "./import-records.server";
+import { isDefinitionBlockedError } from "./definition-create.server";
 import { logError } from "./log.server";
 import {
   listDataRequests,
@@ -74,6 +75,10 @@ export async function readIsolatedSet<T>(
   try {
     return { status: "ok", records: await read() };
   } catch (error) {
+    if (isDefinitionBlockedError(error)) {
+      // The ensure already logged definition_blocked once for this read.
+      return { status: "unreadable" };
+    }
     logError("admin_operations_set_failed", {
       set: name,
       error: error instanceof Error ? error.message : String(error),

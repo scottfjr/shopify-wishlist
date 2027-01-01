@@ -2130,3 +2130,47 @@ The Settings page still edits `expiryEnabled` and
 `klaviyoOutboxRetentionDays`, which the current document and screen
 already hold, so settings editing stays reachable. Back-in-stock
 wording is re-presented and not otherwise changed.
+
+## D-109 — Blocked definition creates, unqueued-event count, and deploy checks
+
+Date: 1 Jan 2027
+Status: decided for Brief #13
+
+On 31 Dec 2026 – 1 Jan 2027 the original development store
+(`sfjr-wishlist-dev`) lost three of the app's six metaobject
+definitions: `klaviyo_outbox`, `import_batch` and
+`settings_change_log`. The definitions were gone from every surface,
+but their field names remained reserved Shopify-side. Recreation
+failed the same way through a deploy, the documented
+remove-and-restore configuration cycle, a direct
+`metaobjectDefinitionCreate`, and a full uninstall/reinstall: one
+`userError` per field, code `INVALID`, message "Namespace and key is
+already in use for a set of your metafields." The store was replaced
+(`sfjr-wishlist-dev-2`) and the old store deleted. Nothing in the app
+can repair that reserved-name state.
+
+A definition create whose every `userError` message begins with
+`Namespace and key is already in use` is classified `blocked`. The
+health summary records `definition_blocked_*` for the affected
+section and does not also record `unknown_*` for that cause. A
+blocked outbox stops the Klaviyo drain before any send and leaves
+entries pending. Compliance webhooks return 5xx when the data-request
+or erasure-job definition is blocked, so Shopify retries, and a
+request is never acknowledged unless it was recorded. An erasure job
+stays pending while the outbox cannot be read. An expiry run does
+not start when the expiry-outcome or change-log definition is
+blocked, and no customer is scanned. Shopper saves still succeed
+when the outbox is blocked; each event that cannot be queued
+increments the shop metafield `unqueued_klaviyo_count`. A blocked
+ensure logs the definition type and the first error message once.
+The per-field repetition is never logged.
+
+Standing deploy rules:
+
+- Verify the local `shopify.app.toml` is the full committed file
+  immediately before any deploy.
+- Restore it after any deploy, link or dev session that rewrites it.
+- Never deploy while a dev session is running.
+- After any deploy or configuration sync, audit every declared
+  metaobject and metafield definition with a read-only probe before
+  resuming live checks.

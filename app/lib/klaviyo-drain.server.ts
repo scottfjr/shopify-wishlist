@@ -37,6 +37,7 @@ import {
   writeConfigurationFault,
   writeQueueBackoffUntil,
 } from "./klaviyo-status.server";
+import { isDefinitionBlockedError } from "./definition-create.server";
 import { logError } from "./log.server";
 import { getList, type SavedItem } from "./saved-items.server";
 import {
@@ -625,6 +626,11 @@ export async function drainKlaviyoOutbox(
       if (outcome !== "progress") break;
     }
   } catch (error) {
+    if (isDefinitionBlockedError(error)) {
+      // The ensure already logged definition_blocked once. Entries stay
+      // pending: nothing was sent, marked failed, or marked dead.
+      return;
+    }
     logError("klaviyo_drain_failed", {
       error: error instanceof Error ? error.message : String(error),
     });

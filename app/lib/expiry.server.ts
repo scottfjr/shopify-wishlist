@@ -6,7 +6,8 @@ import {
   waitAfterThrottle,
   waitForReserve,
 } from "./admin-cost.server";
-import { appendChangeLog } from "./change-log.server";
+import { appendChangeLog, ensureChangeLogDefinition } from "./change-log.server";
+import { isDefinitionBlockedError } from "./definition-create.server";
 import { logError, logInfo } from "./log.server";
 import {
   MAX_WRITE_ATTEMPTS,
@@ -24,7 +25,10 @@ import {
   snapshotFromLists,
   writeAnalyticsSnapshot,
 } from "./analytics-snapshot.server";
-import { appendExpiryOutcome } from "./privacy-records.server";
+import {
+  appendExpiryOutcome,
+  ensureExpiryOutcomeDefinition,
+} from "./privacy-records.server";
 
 export const EXPIRY_WRITE_BATCH = 25;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -581,6 +585,11 @@ async function readSettingsForRun(admin: AdminGraphqlClient) {
   return stored;
 }
 
+async function ensureExpiryStartGate(admin: AdminGraphqlClient): Promise<void> {
+  await ensureExpiryOutcomeDefinition(admin, callAdmin);
+  await ensureChangeLogDefinition(admin, callAdmin);
+}
+
 export async function dryRunExpiry(
   admin: AdminGraphqlClient,
   options?: {
@@ -590,6 +599,7 @@ export async function dryRunExpiry(
     actor?: string;
   },
 ): Promise<ExpiryDryRun & { version: string | null; previewId: string | null }> {
+  await ensureExpiryStartGate(admin);
   const stored = await readSettingsForRun(admin);
   const bulk = await readBulkLists(admin, options?.download);
   const { planned } = planRemovals(
@@ -628,7 +638,10 @@ export async function runExpiry(input: {
     return { alreadyRunning: true };
   }
   running.add(input.shop);
+  let gatePassed = false;
   try {
+    await ensureExpiryStartGate(input.admin);
+    gatePassed = true;
     const stored = await readSettingsForRun(input.admin);
     if (input.requirePreview) {
       if (
@@ -703,24 +716,34 @@ export async function runExpiry(input: {
     scheduleKlaviyoDrain(input.admin);
     return report;
   } catch (error) {
+    // Only the start gate's own blocked definitions mean the run never began.
+    // A later blocked definition follows the normal failure path.
+    if (!gatePassed && isDefinitionBlockedError(error)) throw error;
     const message = error instanceof Error ? error.message : String(error);
     logError("expiry_run_failed", { error: message });
     if (error instanceof BulkReadIncomplete) {
-      await appendChangeLog(
-        input.admin,
-        {
-          actor: input.actor,
-          summary: "Expiry run incomplete",
-          details: {
-            setting: "expiry_run",
-            market: null,
-            oldValue: null,
-            newValue: null,
-            status: "expiry_incomplete",
+      try {
+        await appendChangeLog(
+          input.admin,
+          {
+            actor: input.actor,
+            summary: "Expiry run incomplete",
+            details: {
+              setting: "expiry_run",
+              market: null,
+              oldValue: null,
+              newValue: null,
+              status: "expiry_incomplete",
+            },
           },
-        },
-        callAdmin,
-      );
+          callAdmin,
+        );
+      } catch (logError_) {
+        logError("expiry_change_log_write_failed", {
+          error:
+            logError_ instanceof Error ? logError_.message : String(logError_),
+        });
+      }
       try {
         await appendExpiryOutcome(input.admin, {
           status: "incomplete",
@@ -750,6 +773,12 @@ export async function runExpiry(input: {
             ? outcomeError.message
             : String(outcomeError),
       });
+    }
+    // A blocked definition after the gate must not escape as
+    // DefinitionBlockedError: the admin layer reserves "did not start"
+    // for a start-gate failure.
+    if (isDefinitionBlockedError(error)) {
+      throw new Error(error.message);
     }
     throw error;
   } finally {

@@ -1,7 +1,8 @@
 import type { AdminGraphqlClient } from "./admin";
 import { lookupCustomerIdByEmail } from "./customer-lookup.server";
 import { customerDataCategories, eraseShopStores, scheduleErasureDrain } from "./erasure.server";
-import { logError, logInfo } from "./log.server";
+import { isDefinitionBlockedError } from "./definition-create.server";
+import { logError } from "./log.server";
 import {
   appendDataRequest,
   appendErasureJob,
@@ -101,8 +102,8 @@ export async function handleDataRequest(input: {
     return new Response("malformed", { status: 400 });
   }
   if (!input.admin) {
-    logInfo("data_request_noop", { reason: "admin_unreachable" });
-    return new Response();
+    logError("data_request_unrecorded", { reason: "admin_unreachable" });
+    return new Response("admin unavailable", { status: 503 });
   }
 
   let customerId = customer.id;
@@ -139,15 +140,22 @@ export async function handleDataRequest(input: {
     categories = ["not determinable"];
   }
 
-  await appendDataRequest(input.admin, {
-    shop: input.shop,
-    receivedAt: new Date().toISOString(),
-    customerId,
-    email: customer.email,
-    phone: customer.phone,
-    match,
-    categories,
-  });
+  try {
+    await appendDataRequest(input.admin, {
+      shop: input.shop,
+      receivedAt: new Date().toISOString(),
+      customerId,
+      email: customer.email,
+      phone: customer.phone,
+      match,
+      categories,
+    });
+  } catch (error) {
+    if (isDefinitionBlockedError(error)) {
+      return new Response("definition blocked", { status: 503 });
+    }
+    throw error;
+  }
   return new Response();
 }
 
@@ -172,8 +180,8 @@ export async function handleCustomerRedact(input: {
     return new Response("malformed", { status: 400 });
   }
   if (!input.admin) {
-    logInfo("customer_redact_noop", { reason: "admin_unreachable" });
-    return new Response();
+    logError("customer_redact_unrecorded", { reason: "admin_unreachable" });
+    return new Response("admin unavailable", { status: 503 });
   }
 
   let customerId = customer.id;
@@ -182,12 +190,19 @@ export async function handleCustomerRedact(input: {
     if (lookup.match === "email_unique") customerId = lookup.customerId;
   }
 
-  await appendErasureJob(input.admin, {
-    shop: input.shop,
-    receivedAt: new Date().toISOString(),
-    customerId,
-    email: customer.email,
-  });
+  try {
+    await appendErasureJob(input.admin, {
+      shop: input.shop,
+      receivedAt: new Date().toISOString(),
+      customerId,
+      email: customer.email,
+    });
+  } catch (error) {
+    if (isDefinitionBlockedError(error)) {
+      return new Response("definition blocked", { status: 503 });
+    }
+    throw error;
+  }
   scheduleErasureDrain(input.admin, input.shop);
   return new Response();
 }

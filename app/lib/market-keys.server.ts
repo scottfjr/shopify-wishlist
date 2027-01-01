@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { adminJson, type AdminGraphqlClient } from "./admin";
+import { settleDefinitionCreate } from "./definition-create.server";
 import { logError, logInfo } from "./log.server";
 
 export const MARKET_KEY_NAMESPACE = "$app";
@@ -172,7 +173,9 @@ function isStaleWrite(
   );
 }
 
-async function ensureMarketKeyDefinition(
+export const MARKET_KEY_DEFINITION_TYPE = "$app:saved_items_key";
+
+export async function ensureMarketKeyDefinition(
   admin: AdminGraphqlClient,
 ): Promise<void> {
   const existing = await adminJson<{
@@ -199,10 +202,10 @@ async function ensureMarketKeyDefinition(
     },
   });
 
-  const errors = created.metafieldDefinitionCreate.userErrors;
-  if (!errors.length) return;
-  if (errors.every((error) => error.code === "TAKEN")) return;
-  throw new Error(errors.map((error) => error.message).join("; "));
+  settleDefinitionCreate(
+    MARKET_KEY_DEFINITION_TYPE,
+    created.metafieldDefinitionCreate.userErrors,
+  );
 }
 
 export async function syncMarketKeys(
