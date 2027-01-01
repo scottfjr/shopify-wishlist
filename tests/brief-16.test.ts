@@ -12,12 +12,33 @@ import { addItem } from "../app/lib/saved-items.server";
 import { signAppProxyQuery } from "../app/lib/proxy-auth.server";
 import { recordSavedItemSaved } from "../app/lib/saved-items-events.server";
 import { buildEventPayload } from "../app/lib/klaviyo-contract";
+import { enqueueOutboxEntry } from "../app/lib/klaviyo-outbox.server";
+import { cancelScheduledKlaviyoDrainForTests } from "../app/lib/klaviyo-drain.server";
 
-vi.mock("../app/lib/saved-items-events.server", () => ({
-  recordSavedItemSaved: vi.fn(),
-  recordSavedItemRemoved: vi.fn(),
-  recordSavedItemRemovedOldest: vi.fn(),
-}));
+vi.mock("../app/lib/saved-items-events.server", async () => {
+  const actual = await vi.importActual<
+    typeof import("../app/lib/saved-items-events.server")
+  >("../app/lib/saved-items-events.server");
+  return {
+    recordSavedItemSaved: vi.fn((...args: Parameters<typeof actual.recordSavedItemSaved>) =>
+      actual.recordSavedItemSaved(...args),
+    ),
+    recordSavedItemRemoved: vi.fn((...args: Parameters<typeof actual.recordSavedItemRemoved>) =>
+      actual.recordSavedItemRemoved(...args),
+    ),
+    recordSavedItemRemovedOldest: vi.fn(
+      (...args: Parameters<typeof actual.recordSavedItemRemovedOldest>) =>
+        actual.recordSavedItemRemovedOldest(...args),
+    ),
+  };
+});
+
+vi.mock("../app/lib/klaviyo-outbox.server", async () => {
+  const actual = await vi.importActual<
+    typeof import("../app/lib/klaviyo-outbox.server")
+  >("../app/lib/klaviyo-outbox.server");
+  return { ...actual, enqueueOutboxEntry: vi.fn() };
+});
 
 vi.mock("../app/lib/saved-items.server", async () => {
   const actual = await vi.importActual<
@@ -163,7 +184,10 @@ async function loadDrawer(
 
 afterEach(() => {
   vi.mocked(addItem).mockReset();
+  vi.mocked(enqueueOutboxEntry).mockReset();
   cancelScheduledErasureDrainForTests();
+  cancelScheduledKlaviyoDrainForTests();
+  delete process.env.KLAVIYO_API_KEY;
 });
 
 describe("Brief #16 cart drawer save", () => {
@@ -333,6 +357,8 @@ describe("Brief #16 cart drawer save", () => {
   it("AC-7 records surface bag drawer and keeps it distinct from bag", async () => {
     expect(isAllowedSurface("bag drawer")).toBe(true);
     expect(isAllowedSurface("bag")).toBe(true);
+    process.env.KLAVIYO_API_KEY = "pk_test";
+    vi.mocked(enqueueOutboxEntry).mockResolvedValue("evt-bag-drawer");
     vi.mocked(addItem).mockResolvedValue({
       list: [
         {
@@ -455,6 +481,15 @@ describe("Brief #16 cart drawer save", () => {
     });
     expect(drawerPayload.surface).not.toBe("bag");
     expect(bagPayload.surface).toBe("bag");
+    const savedEnqueue = vi.mocked(enqueueOutboxEntry).mock.calls.find(
+      (call) => call[1]?.eventType === "Saved Item",
+    );
+    expect(savedEnqueue?.[1]?.payload).toMatchObject({
+      shopify_product_id: "11",
+      shopify_variant_id: "22",
+      surface: "bag drawer",
+    });
+    expect(savedEnqueue?.[1]?.payload?.surface).not.toBe("bag");
 
     const drawerSave = await loadDrawer(
       pageHtml({
@@ -569,6 +604,54 @@ describe("Brief #16 cart drawer save", () => {
       window.document.querySelector("[data-saved-items-state]")?.textContent || "{}",
     ) as { items: Array<{ p: string }> };
     expect(live.items.filter((item) => item.p === "11")).toHaveLength(1);
+  });
+
+  it("keeps one membership when a product is saved from the page and the drawer together", async () => {
+    for (const order of ["page-first", "drawer-first"] as const) {
+      let release: ((value: unknown) => void) | undefined;
+      const { window, calls } = await loadDrawer(
+        pageHtml({
+          signedIn: true,
+          extra: pdpBlock(),
+          drawer: drawerHtml(drawerRow({ index: 1, variantId: "22", name: "Scarf" })),
+        }),
+        {
+          currency: "GBP",
+          items: [{ product_id: 11, variant_id: 22, id: 22, final_price: 1800, quantity: 1 }],
+        },
+      );
+      const original = window.fetch.bind(window);
+      window.fetch = ((input: string, init?: { method?: string; body?: string }) => {
+        if (String(input).indexOf("/apps/saved-items/save") >= 0) {
+          return new Promise((resolve) => {
+            release = resolve;
+          }).then(() => original(input, init));
+        }
+        return original(input, init);
+      }) as typeof window.fetch;
+      await vi.waitFor(() => {
+        expect(window.document.querySelector("[data-saved-items-drawer-toggle]")).toBeTruthy();
+      });
+      const pageButton = window.document.querySelector("[data-saved-items-toggle]") as unknown as { click: () => void };
+      const drawerButton = window.document.querySelector("[data-saved-items-drawer-toggle]") as unknown as { click: () => void };
+      if (order === "page-first") {
+        pageButton.click();
+        drawerButton.click();
+      } else {
+        drawerButton.click();
+        pageButton.click();
+      }
+      release?.({});
+      await vi.waitFor(() => {
+        expect(calls.filter((call) => call.url.indexOf("/apps/saved-items/save") >= 0).length).toBeGreaterThan(0);
+      });
+      const live = JSON.parse(
+        window.document.querySelector("[data-saved-items-state]")?.textContent || "{}",
+      ) as { items: Array<{ p: string }>; count: number };
+      expect(live.items.filter((item) => item.p === "11")).toHaveLength(1);
+      expect(live.count).toBe(1);
+      expect(calls.filter((call) => call.url.indexOf("/apps/saved-items/save") >= 0)).toHaveLength(1);
+    }
   });
 
   it("places controls when the cart drawer host is inserted after ready", async () => {

@@ -3,6 +3,19 @@
   if (!api) return;
 
   var liveState = null;
+  var pendingByProduct = Object.create(null);
+
+  function isPending(productId) {
+    return Boolean(productId && pendingByProduct[String(productId)]);
+  }
+
+  function markPending(productId) {
+    if (productId) pendingByProduct[String(productId)] = true;
+  }
+
+  function clearPending(productId) {
+    if (productId) delete pendingByProduct[String(productId)];
+  }
 
   function readState() {
     if (liveState) return liveState;
@@ -236,5 +249,8 @@
     renderAll: renderAll,
     writeCount: writeCount,
     postProxy: postProxy,
+    isPending: isPending,
+    markPending: markPending,
+    clearPending: clearPending,
   };
 })(typeof window !== "undefined" ? window : global);

@@ -1,5 +1,5 @@
 (function (root) {
-var S = "bag drawer", placing = 0, gen = 0, observer = null, observed = null, watching = 0, bound = 0, pending = {};
+var S = "bag drawer", placing = 0, gen = 0, observer = null, observed = null, watching = 0, bound = 0;
 function api() { return root.SavedItems; }
 function ui() { return root.SavedItemsUICore; }
 function state() { return ui() && ui().readState && ui().readState(); }
@@ -57,7 +57,7 @@ if (b) b.setAttribute("aria-pressed", on ? "true" : "false");
 if (l && t) l.textContent = t;
 }
 function markPending(id, on) {
-if (on) pending[id] = 1; else delete pending[id];
+if (on) ui().markPending(id); else ui().clearPending(id);
 var blocks = document.querySelectorAll("[data-saved-items-drawer-save]");
 for (var i = 0; i < blocks.length; i += 1) {
 if (blocks[i].getAttribute("data-product-id") !== String(id)) continue;
@@ -96,7 +96,7 @@ block.setAttribute("data-price-amount", line.price.amount);
 block.setAttribute("data-price-currency", line.price.currency);
 }
 paint(block, live);
-if (pending[line.p]) markPending(line.p, 1);
+if (ui().isPending(line.p)) markPending(line.p, 1);
 keep.push(block);
 }
 var extras = host.querySelectorAll("[data-saved-items-drawer-save]");
@@ -139,7 +139,7 @@ event.stopPropagation();
 var block = button.closest("[data-saved-items-drawer-save]"), live = state();
 if (!block || !live || !live.savingAvailable || !live.marketKey) return;
 var productId = block.getAttribute("data-product-id"), variantId = block.getAttribute("data-variant-id");
-if (!productId || !variantId || pending[productId]) return;
+if (!productId || !variantId || ui().isPending(productId)) return;
 var wasSaved = api().hasProduct(ui().currentItems(live, root.localStorage), productId), strings = live.strings || {};
 var price = wasSaved ? null : api().parsePrice({ amount: block.getAttribute("data-price-amount"), currency: block.getAttribute("data-price-currency") });
 markPending(productId, 1);
