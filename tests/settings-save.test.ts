@@ -156,8 +156,15 @@ describe("settings save discipline", () => {
     expect(writes).toHaveLength(0);
   });
 
-  it("saves and change-logs the consent list id", async () => {
-    const { admin, logs, writes } = mockAdmin();
+  it("removes a retired list id on the next settings write", async () => {
+    const { admin, logs, writes } = mockAdmin({
+      value: {
+        savedItemsLimit: 250,
+        systemMax: 500,
+        unavailableItems: "show",
+        klaviyoListId: "LIST1",
+      },
+    });
     await saveSettings({
       admin,
       actor: "42",
@@ -167,7 +174,6 @@ describe("settings save discipline", () => {
         unavailableItems: "show",
         retentionDays: "365",
         expiryEnabled: "on",
-        klaviyoListId: "LIST1",
         markets: {},
         ...defaultMarkerForm(),
       }),
@@ -177,7 +183,8 @@ describe("settings save discipline", () => {
       return fields.find((field) => field.key === "details")?.value ?? "";
     });
     expect(details.some((value) => value.includes("klaviyoListId"))).toBe(true);
-    expect(String(writes[0]?.value ?? "")).toContain("LIST1");
+    expect(String(writes[0]?.value ?? "")).not.toContain("LIST1");
+    expect(String(writes[0]?.value ?? "")).not.toContain("klaviyoListId");
   });
 
   it("AC-29 refuses a stale form version", async () => {

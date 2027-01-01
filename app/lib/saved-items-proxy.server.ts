@@ -25,6 +25,7 @@ import {
 } from "./saved-items-events.server";
 import { enqueueSavedItem } from "./klaviyo-enqueue.server";
 import { scheduleKlaviyoDrain } from "./klaviyo-drain.server";
+import { reconcileBackInStockSafe } from "./back-in-stock-reconcile.server";
 import { getList } from "./saved-items.server";
 import { idsOnly, isMarketKey, isShopifyResourceId } from "./saved-items-ids";
 import {
@@ -324,6 +325,12 @@ export async function handleSaveRequest(
       );
     }
     scheduleKlaviyoDrain(admin);
+    await reconcileBackInStockSafe(
+      admin,
+      verified.loggedInCustomerId,
+      input.marketKey,
+      stored.parsed,
+    );
     return Response.json({
       items: idsOnly(result.list),
       count: result.list.length,
@@ -409,6 +416,11 @@ export async function handleRemoveRequest(
       );
     }
     scheduleKlaviyoDrain(admin);
+    await reconcileBackInStockSafe(
+      admin,
+      verified.loggedInCustomerId,
+      input.marketKey,
+    );
     return Response.json({
       items: idsOnly(result.list),
       count: result.list.length,
@@ -488,6 +500,11 @@ export async function handleSizeRequest(
       );
     }
     scheduleKlaviyoDrain(admin);
+    await reconcileBackInStockSafe(
+      admin,
+      verified.loggedInCustomerId,
+      input.marketKey,
+    );
     return Response.json({
       items: idsOnly(list),
       count: list.length,
@@ -614,6 +631,12 @@ export async function handleMergeRequest(
       );
     }
     scheduleKlaviyoDrain(admin);
+    await reconcileBackInStockSafe(
+      admin,
+      verified.loggedInCustomerId,
+      marketKey,
+      stored.parsed,
+    );
     return Response.json({
       items: stateItems(result.list),
       count: result.list.length,
@@ -683,6 +706,11 @@ export async function handleMovedToBagRequest(
       );
     }
     scheduleKlaviyoDrain(admin);
+    await reconcileBackInStockSafe(
+      admin,
+      verified.loggedInCustomerId,
+      input.marketKey,
+    );
     return Response.json({ ok: true });
   } catch (error) {
     logError("saved_items_moved_to_bag_failed", {

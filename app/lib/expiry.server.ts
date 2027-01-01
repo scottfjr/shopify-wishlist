@@ -21,6 +21,7 @@ import {
 import { readStoredSettingsWithCost } from "./settings.server";
 import { enqueueExpiryRemovals } from "./klaviyo-enqueue.server";
 import { scheduleKlaviyoDrain } from "./klaviyo-drain.server";
+import { reconcileCustomersSafe } from "./back-in-stock-reconcile.server";
 import {
   snapshotFromLists,
   writeAnalyticsSnapshot,
@@ -497,9 +498,14 @@ async function applyPlans(
   planned: Array<ListRecord & { next: SavedItem[]; removed: number }>,
   parsed: ReturnType<typeof parseSettingsDocument>,
   nowMs: number,
-): Promise<{ itemsRemoved: number; listsSkipped: number }> {
+): Promise<{
+  itemsRemoved: number;
+  listsSkipped: number;
+  changedCustomers: string[];
+}> {
   let itemsRemoved = 0;
   let listsSkipped = 0;
+  const changedCustomers = new Set<string>();
   const queue = [...planned];
   const marketKeys = new Set(planned.map((list) => list.marketKey));
   for (const marketKey of marketKeys) {
@@ -512,6 +518,7 @@ async function applyPlans(
     if (outcome.written) {
       itemsRemoved += batch.reduce((sum, list) => sum + list.removed, 0);
       for (const list of batch) {
+        if (list.removed > 0) changedCustomers.add(list.customerGid);
         const removedItems = list.items.filter(
           (item) => !list.next.some((kept) => kept.p === item.p && kept.t === item.t),
         );
@@ -537,11 +544,16 @@ async function applyPlans(
         charged ? 2 : 1,
       );
       itemsRemoved += result.removed;
+      if (result.removed > 0) changedCustomers.add(list.customerGid);
       if (result.skipped) listsSkipped += 1;
     }
   }
 
-  return { itemsRemoved, listsSkipped };
+  return {
+    itemsRemoved,
+    listsSkipped,
+    changedCustomers: [...changedCustomers],
+  };
 }
 
 const previews = new Map<
@@ -714,6 +726,7 @@ export async function runExpiry(input: {
       });
     }
     scheduleKlaviyoDrain(input.admin);
+    await reconcileCustomersSafe(input.admin, applied.changedCustomers);
     return report;
   } catch (error) {
     // Only the start gate's own blocked definitions mean the run never began.

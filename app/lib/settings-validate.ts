@@ -1,10 +1,12 @@
 import {
+  ACCOUNT_BLOCK_WORDING_KEYS,
   ATTRIBUTE_KEYS,
   MARKER_DEFAULTS,
   SELECTOR_KEYS,
   LANGUAGE_TAG,
   SYSTEM_MAX,
   SettingsValidationError,
+  type AccountBlockWording,
   type MarketOverride,
   type ProductIdSource,
   type SurfaceRule,
@@ -20,7 +22,6 @@ export type MarketFormValue = {
   retentionDays: string;
   expiryEnabled: "" | "on" | "off";
   klaviyoEnabled: "" | "on" | "off";
-  backInStockConsentLabels: string;
 };
 
 export type SettingsFormInput = {
@@ -32,9 +33,9 @@ export type SettingsFormInput = {
   sendImportEvents?: string;
   klaviyoEnabled?: string;
   klaviyoOutboxRetentionDays?: string;
-  klaviyoListId?: string;
   outboxPendingFaultHours?: string;
-  backInStockConsentLabels?: string;
+  accountBlockWording?: string;
+  defaultLanguage?: string | null;
   markets: Record<string, MarketFormValue>;
   tileContainerSelector: string;
   productIdSources: string;
@@ -64,9 +65,8 @@ export type ValidatedSettingsWrite = {
   sendImportEvents: boolean;
   klaviyoEnabled: boolean;
   klaviyoOutboxRetentionDays: number;
-  klaviyoListId: string;
   outboxPendingFaultHours: number;
-  backInStockConsentLabels: Record<string, string>;
+  accountBlockWording: Record<string, AccountBlockWording>;
   markets: Record<string, MarketOverride>;
   markers: Record<string, unknown>;
 };
@@ -241,11 +241,20 @@ export function validateSettingsForm(input: SettingsFormInput): ValidatedSetting
       : "7",
     "Klaviyo outbox retention period",
   );
-  const backInStockConsentLabels = parseConsentLabelJson(
-    input.backInStockConsentLabels ?? "{}",
-    "Back-in-stock consent labels",
+  const accountBlockWording = parseAccountBlockWordingJson(
+    input.accountBlockWording ?? "{}",
   );
-  const klaviyoListId = (input.klaviyoListId ?? "").trim();
+  if (input.defaultLanguage) {
+    const language = input.defaultLanguage.trim();
+    const match = Object.entries(accountBlockWording).find(
+      ([key]) => key.toLowerCase() === language.toLowerCase(),
+    );
+    if (!match) {
+      throw new SettingsValidationError(
+        `Account block wording is required in the store default language (${language})`,
+      );
+    }
+  }
   const outboxPendingFaultHours = wholeNumber(
     input.outboxPendingFaultHours?.trim()
       ? input.outboxPendingFaultHours
@@ -285,12 +294,6 @@ export function validateSettingsForm(input: SettingsFormInput): ValidatedSetting
         `Klaviyo for market ${marketKey} must be inherit, on, or off`,
       );
     }
-    if ((market.backInStockConsentLabels ?? "").trim()) {
-      override.backInStockConsentLabels = parseConsentLabelJson(
-        market.backInStockConsentLabels,
-        `Back-in-stock consent labels for market ${marketKey}`,
-      );
-    }
     if (Object.keys(override).length) markets[marketKey] = override;
   }
 
@@ -321,40 +324,50 @@ export function validateSettingsForm(input: SettingsFormInput): ValidatedSetting
     sendImportEvents: sendImportEvents === "on",
     klaviyoEnabled: klaviyoEnabled === "on",
     klaviyoOutboxRetentionDays,
-    klaviyoListId,
     outboxPendingFaultHours,
-    backInStockConsentLabels,
+    accountBlockWording,
     markets,
     markers,
   };
 }
 
-function parseConsentLabelJson(
+function parseAccountBlockWordingJson(
   raw: string,
-  label: string,
-): Record<string, string> {
+): Record<string, AccountBlockWording> {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw) as unknown;
   } catch {
-    throw new SettingsValidationError(`${label} must be valid JSON`);
+    throw new SettingsValidationError("Account block wording must be valid JSON");
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new SettingsValidationError(`${label} must be a JSON object`);
+    throw new SettingsValidationError("Account block wording must be a JSON object");
   }
-  const labels: Record<string, string> = {};
+  const wording: Record<string, AccountBlockWording> = {};
   for (const [language, value] of Object.entries(parsed as Record<string, unknown>)) {
     if (!LANGUAGE_TAG.test(language)) {
       throw new SettingsValidationError(
-        `${label} keys must be language tags such as en or en-GB`,
+        "Account block wording keys must be language tags such as en or en-GB",
       );
     }
-    if (typeof value !== "string" || !value.trim()) {
-      throw new SettingsValidationError(`${label} values must be non-empty text`);
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+      throw new SettingsValidationError(
+        `Account block wording for ${language} must be an object`,
+      );
     }
-    labels[language] = value.trim();
+    const record = value as Record<string, unknown>;
+    const copy = {} as AccountBlockWording;
+    for (const key of ACCOUNT_BLOCK_WORDING_KEYS) {
+      if (typeof record[key] !== "string" || !record[key].trim()) {
+        throw new SettingsValidationError(
+          `Account block wording for ${language} needs ${key}`,
+        );
+      }
+      copy[key] = record[key].trim();
+    }
+    wording[language] = copy;
   }
-  return labels;
+  return wording;
 }
 
 export function defaultMarkerForm(): Pick<

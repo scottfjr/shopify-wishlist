@@ -5,10 +5,7 @@ import { authenticate } from "../shopify.server";
 import { klaviyoApiKey } from "../lib/klaviyo-config.server";
 import { computeHealthSummary } from "../lib/health.server";
 import { readStoredSettings } from "../lib/settings.server";
-import {
-  resolveMarketSettings,
-  resolvedKlaviyoListId,
-} from "../lib/settings-document";
+import { resolveMarketSettings } from "../lib/settings-document";
 import {
   PAGE_HEADINGS,
   klaviyoConfiguredState,
@@ -25,7 +22,6 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   const stored = await readStoredSettings(admin);
   const apiKeyPresent = Boolean(klaviyoApiKey());
   const enabled = resolveMarketSettings(stored.parsed, "").klaviyoEnabled;
-  const listId = resolvedKlaviyoListId(stored.parsed);
   let delivery = null;
   let error: string | null = null;
   try {
@@ -41,11 +37,9 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     configured: klaviyoConfiguredState({
       apiKeyPresent,
       enabled,
-      listIdPresent: Boolean(listId),
     }),
     apiKeyPresent,
     enabled,
-    listIdPresent: Boolean(listId),
     delivery,
     error,
   };
@@ -63,9 +57,6 @@ export default function KlaviyoPage() {
         </s-paragraph>
         <s-paragraph>
           Integration setting: {data.enabled ? "on" : "off"}
-        </s-paragraph>
-        <s-paragraph>
-          List ID: {data.listIdPresent ? "present" : "missing"}
         </s-paragraph>
       </s-section>
       <s-section heading="Delivery status">

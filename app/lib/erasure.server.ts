@@ -1,4 +1,5 @@
 import { adminJson, type AdminGraphqlClient } from "./admin";
+import { readBackInStockState } from "./back-in-stock-state.server";
 import {
   adminJsonWithCost,
   waitForReserve,
@@ -181,8 +182,35 @@ export async function customerDataCategories(
     if (metafields.some((field) => field.key.startsWith("list_"))) {
       categories.add("saved lists");
     }
-    if (metafields.some((field) => !field.key.startsWith("list_"))) {
-      categories.add("back-in-stock preference");
+    if (metafields.some((field) => field.key === "back_in_stock")) {
+      try {
+        const state = await readBackInStockState(admin, customerId);
+        if (state.status === "damaged") {
+          categories.add("back-in-stock alerts: damaged");
+        } else if (state.status === "absent") {
+          categories.add("back-in-stock alerts: never set");
+        } else {
+          const markets = Object.keys(state.document.markets).sort();
+          if (!markets.length) {
+            categories.add("back-in-stock alerts: never set");
+          }
+          for (const marketKey of markets) {
+            const market = state.document.markets[marketKey]!;
+            categories.add(
+              `back-in-stock alerts ${marketKey}: ${market.alerts ? "on" : "off"}`,
+            );
+            categories.add(
+              `back-in-stock subscriptions ${marketKey}: ${market.subscriptions.length}`,
+            );
+          }
+        }
+      } catch (error) {
+        logError("back_in_stock_data_request_failed", {
+          customerId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        categories.add("back-in-stock alerts: unreadable");
+      }
     }
   }
   const listed = await listImportBatches(admin);

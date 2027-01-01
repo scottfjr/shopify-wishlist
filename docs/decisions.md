@@ -2174,3 +2174,80 @@ Standing deploy rules:
 - After any deploy or configuration sync, audit every declared
   metaobject and metafield definition with a read-only probe before
   resuming live checks.
+
+## D-110 — Back-in-stock rework to a general customer opt-in
+
+Date: 1 Jan 2027
+Status: decided for Brief #14
+
+Scott's requirements decision 24 replaces the per-item back-in-stock
+form with a general opt-in. The seven design decisions from the
+1 Jan 2027 design pass are requirements of that brief:
+
+1. There is one overall marketing consent. Back-in-stock alerts are a
+   sub-setting under that consent, never a separate consent and never
+   a separate list. Turning alerts off changes only the sub-setting
+   and never unsubscribes the customer from general marketing.
+2. The app stores the sub-setting per market on the customer record,
+   with the subscriptions it created. Consent is read from Shopify at
+   the moment of action and is never mirrored. Wanted subscriptions
+   are created by reconciliation. Klaviyo's API cannot read or delete
+   live back-in-stock subscriptions, so a subscription already created
+   is not retracted.
+3. Reconciliation runs on the customer's own activity, the sign-in
+   merge, and for each customer whose list an expiry run or import
+   changes. There is no scheduler and no sweep.
+4. The sub-setting starts off. Its only control is the customer
+   account profile. There is no save-time prompt and no saved-items
+   page toggle.
+5. An alert is for the saved size only. An entry with no variant
+   carries no subscription.
+6. The control is a customer account UI extension block on the
+   profile page.
+7. The app asks Klaviyo to subscribe. Klaviyo detects restocks and
+   sends the email. Reconciliation re-creates a consumed subscription
+   when the saved size sells out again.
+
+§7a found that Klaviyo's back-in-stock API is create-only. The
+profile-property block-list was considered, including the §4 "off
+wins" edge case: if a customer signed up on the product page for a
+size the app also subscribed, turning alerts off would have blocked
+that variant, and the flow could not tell the two subscriptions
+apart. Scott later dropped the block-list model.
+
+FR-KLV-11 is retired. FR-KLV-07 now covers signed-in customers only.
+Guest back-in-stock is dropped. The Klaviyo list ID setting is
+retired with the per-item form: the create call needs no list ID, and
+nothing else used the field.
+
+§7 outcomes:
+
+- (a) read and delete do not exist.
+- (b) the create call needs no list ID.
+- (c) the account block uses a session token and
+  `authenticate.public.customerAccount`.
+- (d) consent reads and the new metafield writes fit the current ten
+  Shopify scopes.
+- (e) re-creating an existing subscription is harmless.
+- (f) no extra Klaviyo key scope can enable read or delete.
+- (g) Scott ran the prototype in the test Klaviyo account on
+  1 Jan 2027. The SavedItemsBlockList property stores as a List. The
+  Subscribed to Back in Stock trigger carries VariantId, and also
+  ProductID, SKU and VariantName. The comparison cannot be expressed:
+  profile-filter operators on the list property and trigger-filter
+  comparisons on VariantId all take a typed constant. No filter can
+  compare the trigger's VariantId against the profile property. That
+  was the designed stop.
+
+Scott's decision: accept the queued-alert limitation and ship the
+rest of Brief #14. Turning alerts off, removing an item, switching a
+market off, withdrawing consent, or erasure does not retract a
+back-in-stock subscription already created in Klaviyo. A restock
+email for a variant subscribed while it was wanted may still send.
+The block-list model and the §4 "off wins" edge case were considered
+and dropped. AC-4, AC-5, AC-6, AC-8, AC-14 and AC-18 are re-scoped
+by removing their block-list halves, not by replacing them. The
+launch gate is retired: its only purpose was to hide the block until
+a flow filter was live, and there is no filter. Reconciliation
+re-creates every wanted variant, including one already in the app's
+record, at most once per wanted variant per run.

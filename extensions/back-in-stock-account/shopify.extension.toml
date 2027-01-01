@@ -1,0 +1,13 @@
+api_version = "2026-10"
+
+[[extensions]]
+name = "Back-in-stock alerts"
+handle = "back-in-stock-account"
+type = "ui_extension"
+
+[[extensions.targeting]]
+module = "./src/ProfileBlock.jsx"
+target = "customer-account.profile.block.render"
+
+[extensions.capabilities]
+network_access = true

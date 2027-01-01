@@ -21,8 +21,8 @@ import {
   MARKER_DEFAULTS,
   footprintPixels,
   markerValue,
-  resolvedKlaviyoListId,
 } from "../lib/settings-document";
+import { readStoreDefaultLanguage } from "../lib/store-default-language.server";
 import {
   defaultMarkerForm,
   validateSettingsForm,
@@ -138,12 +138,11 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       stored.parsed.outboxPendingFaultHours ??
         DEFAULT_SETTINGS.outboxPendingFaultHours,
     ),
-    backInStockConsentLabels: JSON.stringify(
-      stored.parsed.backInStockConsentLabels ?? {},
+    accountBlockWording: JSON.stringify(
+      stored.parsed.accountBlockWording ?? {},
       null,
       2,
     ),
-    klaviyoListId: resolvedKlaviyoListId(stored.parsed),
     markets: markets
       .filter((market) => market.key)
       .map((market) => {
@@ -167,16 +166,12 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
               : override.klaviyoEnabled
                 ? "on"
                 : "off",
-          backInStockConsentLabels: override.backInStockConsentLabels
-            ? JSON.stringify(override.backInStockConsentLabels, null, 2)
-            : "",
           damage: stored.parsed.damage.markets[market.key!] ?? {
             enabled: false,
             unavailableItems: false,
             retentionDays: false,
             expiryEnabled: false,
             klaviyoEnabled: false,
-            backInStockConsentLabels: false,
           },
         };
       }),
@@ -200,9 +195,6 @@ function readForm(form: FormData): SettingsFormInput {
       klaviyoEnabled: String(
         form.get(`market.${key}.klaviyoEnabled`) ?? "",
       ) as SettingsFormInput["markets"][string]["klaviyoEnabled"],
-      backInStockConsentLabels: String(
-        form.get(`market.${key}.backInStockConsentLabels`) ?? "",
-      ),
     };
   }
   return {
@@ -215,8 +207,7 @@ function readForm(form: FormData): SettingsFormInput {
     klaviyoEnabled: String(form.get("klaviyoEnabled") ?? ""),
     klaviyoOutboxRetentionDays: String(form.get("klaviyoOutboxRetentionDays") ?? ""),
     outboxPendingFaultHours: String(form.get("outboxPendingFaultHours") ?? ""),
-    klaviyoListId: String(form.get("klaviyoListId") ?? ""),
-    backInStockConsentLabels: String(form.get("backInStockConsentLabels") ?? ""),
+    accountBlockWording: String(form.get("accountBlockWording") ?? "{}"),
     markets,
     tileContainerSelector: String(form.get("tileContainerSelector") ?? ""),
     productIdSources: String(form.get("productIdSources") ?? ""),
@@ -250,7 +241,17 @@ export const action = async (args: ActionFunctionArgs) => {
   }
   const { admin, sessionToken } = await authenticate.admin(args.request);
   try {
-    const write = validateSettingsForm(readForm(form));
+    const defaultLanguage = await readStoreDefaultLanguage(admin);
+    if (!defaultLanguage) {
+      return {
+        ok: false as const,
+        error: "The store default language could not be read, so settings cannot be saved.",
+      };
+    }
+    const write = validateSettingsForm({
+      ...readForm(form),
+      defaultLanguage,
+    });
     const result = await saveSettings({
       admin,
       actor: staffIdentity(sessionToken),
@@ -364,11 +365,6 @@ export default function SettingsPage() {
         </AnnotatedSection>
 
         <AnnotatedSection title="Klaviyo">
-          <SettingWarning damaged={data.damage.klaviyoListId} setting="Consent list ID" />
-          <label>
-            Consent list ID
-            <input name="klaviyoListId" defaultValue={data.klaviyoListId} />
-          </label>
           <SettingWarning damaged={data.damage.sendImportEvents} setting="Send import events" />
           <label>
             Send import events
@@ -405,13 +401,13 @@ export default function SettingsPage() {
               defaultValue={data.outboxPendingFaultHours}
             />
           </label>
-          <SettingWarning damaged={data.damage.backInStockConsentLabels} setting="Back-in-stock consent labels" />
+          <SettingWarning damaged={data.damage.accountBlockWording} setting="Account block wording" />
           <label>
-            Back-in-stock consent labels
+            Account block wording
             <textarea
-              name="backInStockConsentLabels"
-              defaultValue={data.backInStockConsentLabels}
-              rows={6}
+              name="accountBlockWording"
+              defaultValue={data.accountBlockWording}
+              rows={12}
             />
           </label>
         </AnnotatedSection>
@@ -485,15 +481,6 @@ export default function SettingsPage() {
                   <option value="on">On</option>
                   <option value="off">Off</option>
                 </select>
-              </label>
-              <SettingWarning damaged={market.damage.backInStockConsentLabels} setting={`${market.name} back-in-stock consent labels`} />
-              <label>
-                Back-in-stock consent labels override
-                <textarea
-                  name={`market.${market.key}.backInStockConsentLabels`}
-                  defaultValue={market.backInStockConsentLabels}
-                  rows={4}
-                />
               </label>
             </s-box>
           ))}

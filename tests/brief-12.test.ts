@@ -329,14 +329,12 @@ describe("brief 12 admin presentation", () => {
       klaviyoConfiguredState({
         apiKeyPresent: true,
         enabled: true,
-        listIdPresent: true,
       }),
     ).toBe("configured");
     expect(
       klaviyoConfiguredState({
         apiKeyPresent: true,
-        enabled: true,
-        listIdPresent: false,
+        enabled: false,
       }),
     ).toBe("not configured");
     const klaviyo = readFileSync(join(root, "app/routes/app.klaviyo.tsx"), "utf8");
@@ -452,7 +450,7 @@ describe("brief 12 admin presentation", () => {
 
   it("uses the settings resolver for a damaged Klaviyo boolean", () => {
     const parsed = parseSettingsDocument(
-      JSON.stringify({ klaviyoEnabled: "yes", klaviyoListId: "abc" }),
+      JSON.stringify({ klaviyoEnabled: "yes" }),
     );
     expect(parsed.klaviyoEnabled).toBeNull();
     expect(parsed.klaviyoEnabled !== false).toBe(true);
@@ -461,7 +459,6 @@ describe("brief 12 admin presentation", () => {
       klaviyoConfiguredState({
         apiKeyPresent: true,
         enabled: resolveMarketSettings(parsed, "").klaviyoEnabled,
-        listIdPresent: true,
       }),
     ).toBe("not configured");
   });

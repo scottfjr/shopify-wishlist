@@ -55,7 +55,6 @@ describe("app proxy configuration", () => {
       "remove",
       "size",
       "merge",
-      "back-in-stock",
       "moved-to-bag",
     ]) {
       expect(
@@ -68,6 +67,9 @@ describe("app proxy configuration", () => {
     expect(existsSync(join(root, "app/routes/apps.saved-items.seed.tsx"))).toBe(
       false,
     );
+    expect(
+      existsSync(join(root, "app/routes/apps.saved-items.back-in-stock.tsx")),
+    ).toBe(false);
     expect(toml).toMatch(/customers\/data_request/);
     expect(toml).toMatch(/customers\/redact/);
     expect(toml).toMatch(/shop\/redact/);
