@@ -3,18 +3,17 @@
   var core = root.SavedItemsUICore;
   if (!api || !core || typeof document === "undefined") return;
 
-  var pendingByProduct = Object.create(null);
   var boundState = null;
 
   function setPending(block, productId, pending) {
     var button = block.querySelector("[data-saved-items-toggle]");
     if (pending) {
-      pendingByProduct[productId] = true;
+      core.markPending(productId);
       // Disabling a focused button drops keyboard focus. Pending controls stay
-      // focusable; pendingByProduct still ignores a second activation.
+      // focusable; the shared pending registry still ignores a second activation.
       if (button) button.setAttribute("aria-disabled", "true");
     } else {
-      delete pendingByProduct[productId];
+      core.clearPending(productId);
       if (button) button.removeAttribute("aria-disabled");
     }
   }
@@ -81,7 +80,7 @@
       var strings = state.strings || {};
 
       var productId = block.getAttribute("data-product-id");
-      if (!productId || pendingByProduct[productId]) {
+      if (!productId || core.isPending(productId)) {
         if (!productId) {
           core.showStatus(block, strings.failed);
           core.announce(strings.failed);

@@ -3,6 +3,36 @@
   if (!api) return;
 
   var liveState = null;
+  var pendingByProduct = Object.create(null);
+
+  function isPending(productId) {
+    return Boolean(productId && pendingByProduct[String(productId)]);
+  }
+
+  function markPending(productId) {
+    if (productId) pendingByProduct[String(productId)] = true;
+  }
+
+  function syncDrawerPending(productId) {
+    var drawers = document.querySelectorAll("[data-saved-items-drawer-save]");
+    var pending = isPending(productId);
+    for (var i = 0; i < drawers.length; i += 1) {
+      if (String(drawers[i].getAttribute("data-product-id")) !== String(productId)) continue;
+      var button = drawers[i].querySelector("[data-saved-items-drawer-toggle]");
+      if (pending) {
+        drawers[i].setAttribute("data-pending", "true");
+        if (button) button.setAttribute("aria-disabled", "true");
+      } else {
+        drawers[i].removeAttribute("data-pending");
+        if (button) button.removeAttribute("aria-disabled");
+      }
+    }
+  }
+
+  function clearPending(productId) {
+    if (productId) delete pendingByProduct[String(productId)];
+    if (productId) syncDrawerPending(productId);
+  }
 
   function readState() {
     if (liveState) return liveState;
@@ -135,6 +165,26 @@
     );
   }
 
+  function renderDrawerBlock(block, state, storage) {
+    var button = block.querySelector("[data-saved-items-drawer-toggle]");
+    var label = block.querySelector("[data-saved-items-label]");
+    if (!button || !label) return;
+    var saved = api.hasProduct(
+      currentItems(state, storage),
+      block.getAttribute("data-product-id"),
+    );
+    var strings = state.strings || {};
+    button.setAttribute("aria-pressed", saved ? "true" : "false");
+    writeLabel(label, saved ? strings.saved : strings.save);
+    if (isPending(block.getAttribute("data-product-id"))) {
+      block.setAttribute("data-pending", "true");
+      button.setAttribute("aria-disabled", "true");
+    } else {
+      block.removeAttribute("data-pending");
+      button.removeAttribute("aria-disabled");
+    }
+  }
+
   function writeCount(state, storage) {
     var selector =
       (root.SavedItemsTiles && root.SavedItemsTiles.countSelector) ||
@@ -153,16 +203,23 @@
 
   function renderAll(state, storage) {
     var blocks = document.querySelectorAll("[data-saved-items-block]");
+    var drawers = document.querySelectorAll("[data-saved-items-drawer-save]");
     if (state && state.savingAvailable === false) {
       for (var h = 0; h < blocks.length; h += 1) {
         var toggle = blocks[h].querySelector("[data-saved-items-toggle]");
         if (toggle && toggle.parentNode) toggle.parentNode.removeChild(toggle);
+      }
+      for (var d = 0; d < drawers.length; d += 1) {
+        if (drawers[d].parentNode) drawers[d].parentNode.removeChild(drawers[d]);
       }
       writeCount(state, storage);
       return;
     }
     for (var i = 0; i < blocks.length; i += 1) {
       renderBlock(blocks[i], state, storage);
+    }
+    for (var n = 0; n < drawers.length; n += 1) {
+      renderDrawerBlock(drawers[n], state, storage);
     }
     writeCount(state, storage);
   }
@@ -216,5 +273,8 @@
     renderAll: renderAll,
     writeCount: writeCount,
     postProxy: postProxy,
+    isPending: isPending,
+    markPending: markPending,
+    clearPending: clearPending,
   };
 })(typeof window !== "undefined" ? window : global);

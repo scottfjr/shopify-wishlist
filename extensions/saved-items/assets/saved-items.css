@@ -54,6 +54,11 @@
   margin: 0.35rem 0 0;
 }
 
+.saved-items-drawer-save {
+  display: block;
+  margin-top: 0.5rem;
+}
+
 .saved-items-block--tile {
   display: block;
   box-sizing: border-box;
