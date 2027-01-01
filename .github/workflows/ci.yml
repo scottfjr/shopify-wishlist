@@ -32,4 +32,10 @@ jobs:
       - run: npm test
       - run: npm run theme:check
       - run: npm run build
+      # Bundle UI extensions the same way the Shopify CLI does, so an
+      # undeclared extension dependency fails the pull request. app build
+      # does not require Partner or dashboard authentication.
+      - run: npx shopify app build --no-input --no-color
+      # D-109: the CLI must not rewrite the committed app configuration.
+      - run: git diff --exit-code -- shopify.app.toml
       - run: npm run test:e2e
