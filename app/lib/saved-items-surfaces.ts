@@ -5,6 +5,7 @@ export const BASE_SURFACES = [
   "quickview",
   "carousel",
   "bag",
+  "bag drawer",
   "saved-page",
   "tile",
 ] as const;
@@ -37,7 +38,9 @@ export function isAllowedSurface(
   value: unknown,
   extraNames: readonly string[] = [],
 ): value is string {
-  if (typeof value !== "string" || !SURFACE_TOKEN.test(value)) return false;
+  if (typeof value !== "string") return false;
+  // Drawer saves use the fixed FR-SAVE-09 value, which contains a space.
   if (BASE.has(value) || DEFAULT_CAROUSELS.has(value)) return true;
+  if (!SURFACE_TOKEN.test(value)) return false;
   return extraNames.includes(value);
 }

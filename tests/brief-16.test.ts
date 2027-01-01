@@ -1,0 +1,375 @@
+import { createHash } from "node:crypto";
+import { createRequire } from "node:module";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { Window } from "happy-dom";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { isAllowedSurface } from "../app/lib/saved-items-surfaces";
+import { cancelScheduledErasureDrainForTests } from "../app/lib/erasure.server";
+import { handleSaveRequest } from "../app/lib/saved-items-proxy.server";
+import { addItem } from "../app/lib/saved-items.server";
+import { signAppProxyQuery } from "../app/lib/proxy-auth.server";
+
+vi.mock("../app/lib/saved-items-events.server", () => ({
+  recordSavedItemSaved: vi.fn(),
+  recordSavedItemRemoved: vi.fn(),
+  recordSavedItemRemovedOldest: vi.fn(),
+}));
+
+vi.mock("../app/lib/saved-items.server", async () => {
+  const actual = await vi.importActual<
+    typeof import("../app/lib/saved-items.server")
+  >("../app/lib/saved-items.server");
+  return { ...actual, addItem: vi.fn() };
+});
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+const require = createRequire(import.meta.url);
+const BASE_JS_HASH =
+  "238c500a1ec252ee3d03eab5cc021fd7d900c2252056dc26f29a121a16d437b4";
+
+function readAsset(name: string) {
+  return readFileSync(join(root, "extensions/saved-items/assets", name), "utf8");
+}
+
+function drawerRow(options: {
+  index: number;
+  variantId: string;
+  name: string;
+  quantity?: number;
+}) {
+  return `<tr class="cart-item" id="CartDrawer-Item-${options.index}">
+    <td class="cart-item__details"><a class="cart-item__name" href="/products/x?variant=${options.variantId}">${options.name}</a></td>
+    <td class="cart-item__quantity">
+      <input class="quantity__input" data-quantity-variant-id="${options.variantId}" data-index="${options.index}" value="${options.quantity ?? 1}" />
+    </td>
+  </tr>`;
+}
+
+function drawerHtml(rows: string) {
+  return `<cart-drawer><div id="CartDrawer"><table><tbody>${rows}</tbody></table></div></cart-drawer>`;
+}
+
+function pageHtml(options: {
+  signedIn?: boolean;
+  savingAvailable?: boolean;
+  items?: Array<{ p: string; v: string | null }>;
+  drawer: string;
+}) {
+  const state = {
+    marketKey: "640264ab53e5",
+    signedIn: Boolean(options.signedIn),
+    items: options.items ?? [],
+    count: (options.items ?? []).length,
+    limit: 250,
+    savingAvailable: options.savingAvailable !== false,
+    resolutionFailed: false,
+    proxyPath: "/apps/saved-items",
+    locale: "en",
+    strings: {
+      save: "Save item",
+      saved: "Saved",
+      savedAnnounce: "Item saved",
+      removedAnnounce: "Item removed",
+      removedOldest: "Saved. The oldest item, product {product}, was removed to make room.",
+      failed: "Could not update saved items. Please try again.",
+      saveNamed: "Save {product}",
+      removeNamed: "Remove {product} from saved items",
+    },
+  };
+  return `<div data-saved-items-state>${JSON.stringify(state)}</div>${options.drawer}`;
+}
+
+type FetchCall = { url: string; method: string; body: string };
+
+async function loadDrawer(
+  html: string,
+  cart: unknown,
+  guestItems?: Array<Record<string, unknown>>,
+) {
+  const window = new Window({ url: "https://shop.example/products/demo" });
+  if (guestItems) {
+    window.localStorage.setItem(
+      "saved_items_640264ab53e5",
+      JSON.stringify(guestItems),
+    );
+  }
+  window.document.body.innerHTML = html;
+  (window as unknown as { Shopify: { routes: { root: string } } }).Shopify = {
+    routes: { root: "/" },
+  };
+  const calls: FetchCall[] = [];
+  window.fetch = (async (input: string, init?: { method?: string; body?: string }) => {
+    const url = String(input);
+    calls.push({
+      url,
+      method: init?.method || "GET",
+      body: init?.body || "",
+    });
+    if (url.indexOf("cart.js") >= 0) {
+      return { ok: true, json: async () => cart };
+    }
+    return {
+      ok: true,
+      json: async () => ({ items: [{ p: "11", v: "22" }], count: 1, removed: null }),
+    };
+  }) as typeof window.fetch;
+  (globalThis as unknown as { window: Window }).window = window;
+  (globalThis as unknown as { document: typeof window.document }).document =
+    window.document;
+  delete require.cache[
+    require.resolve("../extensions/saved-items/assets/saved-items.js")
+  ];
+  require("../extensions/saved-items/assets/saved-items.js");
+  window.eval(readAsset("saved-items-form.js"));
+  window.eval(readAsset("saved-items-confirm.js"));
+  window.eval(readAsset("saved-items-ui-core.js"));
+  window.eval(readAsset("saved-items-ui.js"));
+  window.eval(readAsset("saved-items-analytics.js"));
+  window.eval(readAsset("saved-items-drawer.js"));
+  await vi.waitFor(() => {
+    const ready = window.document.querySelector("[data-saved-items-drawer-save], cart-drawer");
+    expect(ready).toBeTruthy();
+  });
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  return { window, calls };
+}
+
+afterEach(() => {
+  vi.mocked(addItem).mockReset();
+  cancelScheduledErasureDrainForTests();
+});
+
+describe("Brief #16 cart drawer save", () => {
+  it("AC-1 keeps saved-items.js byte-identical and places a Save control on every recognised line", async () => {
+    const hash = createHash("sha256")
+      .update(readFileSync(join(root, "extensions/saved-items/assets/saved-items.js")))
+      .digest("hex");
+    expect(hash).toBe(BASE_JS_HASH);
+    const embed = readFileSync(
+      join(root, "extensions/saved-items/blocks/saved-items-embed.liquid"),
+      "utf8",
+    );
+    expect(embed).toContain("saved-items-drawer.js");
+    expect(readAsset("saved-items-drawer.js").length).toBeLessThan(10000);
+
+    const { window } = await loadDrawer(
+      pageHtml({
+        drawer: drawerHtml(
+          drawerRow({ index: 1, variantId: "22", name: "Scarf", quantity: 3 }) +
+            drawerRow({ index: 2, variantId: "44", name: "Dress" }),
+        ),
+      }),
+      {
+        currency: "GBP",
+        items: [
+          { product_id: 11, variant_id: 22, id: 22, final_price: 1800, quantity: 3 },
+          { product_id: 33, variant_id: 44, id: 44, final_price: 6500, quantity: 1 },
+        ],
+      },
+    );
+    await vi.waitFor(() => {
+      expect(window.document.querySelectorAll("[data-saved-items-drawer-save]")).toHaveLength(2);
+    });
+    const labels = [...window.document.querySelectorAll("[data-saved-items-label]")].map(
+      (node) => node.textContent,
+    );
+    expect(labels).toEqual(["Save item", "Save item"]);
+  });
+
+  it("AC-2 saves the cart JSON variant for a guest and issues no cart mutation", async () => {
+    const cart = {
+      currency: "GBP",
+      items: [
+        { product_id: 11, variant_id: 22, id: 22, final_price: 1800, quantity: 3 },
+      ],
+    };
+    const { window, calls } = await loadDrawer(
+      pageHtml({
+        drawer: drawerHtml(drawerRow({ index: 1, variantId: "22", name: "Scarf", quantity: 3 })),
+      }),
+      cart,
+    );
+    await vi.waitFor(() => {
+      expect(window.document.querySelector("[data-saved-items-drawer-toggle]")).toBeTruthy();
+    });
+    (window.document.querySelector("[data-saved-items-drawer-toggle]") as unknown as { click: () => void }).click();
+    const stored = JSON.parse(
+      window.localStorage.getItem("saved_items_640264ab53e5") || "[]",
+    ) as Array<{ p: string; v: string; w: string; pr: { amount: string } }>;
+    expect(stored).toEqual([
+      expect.objectContaining({
+        p: "11",
+        v: "22",
+        w: "bag drawer",
+        pr: { amount: "18", currency: "GBP" },
+      }),
+    ]);
+    expect(calls.some((call) => /cart\/(change|update|add)/.test(call.url))).toBe(false);
+    expect(
+      (window.document.querySelector("[data-quantity-variant-id]") as unknown as { value: string }).value,
+    ).toBe("3");
+  });
+
+  it("AC-2 posts the signed-in save with product, variant and market from cart JSON", async () => {
+    const { window, calls } = await loadDrawer(
+      pageHtml({
+        signedIn: true,
+        drawer: drawerHtml(drawerRow({ index: 1, variantId: "22", name: "Scarf" })),
+      }),
+      {
+        currency: "GBP",
+        items: [{ product_id: 11, variant_id: 22, id: 22, final_price: 1800, quantity: 1 }],
+      },
+    );
+    await vi.waitFor(() => {
+      expect(window.document.querySelector("[data-saved-items-drawer-toggle]")).toBeTruthy();
+    });
+    (window.document.querySelector("[data-saved-items-drawer-toggle]") as unknown as { click: () => void }).click();
+    await vi.waitFor(() => {
+      expect(calls.some((call) => call.url.indexOf("/apps/saved-items/save") >= 0)).toBe(true);
+    });
+    const save = calls.find((call) => call.url.indexOf("/apps/saved-items/save") >= 0);
+    expect(JSON.parse(save?.body || "{}")).toMatchObject({
+      marketKey: "640264ab53e5",
+      productId: "11",
+      variantId: "22",
+      surface: "bag drawer",
+    });
+    expect(calls.some((call) => /cart\/(change|update|add)/.test(call.url))).toBe(false);
+  });
+
+  it("AC-3 shows Saved for an already-saved product and removes it on the next click", async () => {
+    const { window } = await loadDrawer(
+      pageHtml({
+        drawer: drawerHtml(drawerRow({ index: 1, variantId: "22", name: "Scarf" })),
+      }),
+      {
+        currency: "GBP",
+        items: [{ product_id: 11, variant_id: 22, id: 22, final_price: 1800, quantity: 1 }],
+      },
+      [{ p: "11", v: "22", t: "2026-12-21T10:00:00.000Z", w: "pdp" }],
+    );
+    await vi.waitFor(() => {
+      expect(window.document.querySelector("[data-saved-items-label]")?.textContent).toBe("Saved");
+    });
+    (window.document.querySelector("[data-saved-items-drawer-toggle]") as unknown as { click: () => void }).click();
+    expect(JSON.parse(window.localStorage.getItem("saved_items_640264ab53e5") || "[]")).toEqual([]);
+  });
+
+  it("AC-4 restores state-accurate controls after the drawer re-renders", async () => {
+    const cart = {
+      currency: "GBP",
+      items: [{ product_id: 11, variant_id: 22, id: 22, final_price: 1800, quantity: 2 }],
+    };
+    const { window } = await loadDrawer(
+      pageHtml({
+        drawer: drawerHtml(drawerRow({ index: 1, variantId: "22", name: "Scarf", quantity: 1 })),
+      }),
+      cart,
+      [{ p: "11", v: "22", t: "2026-12-21T10:00:00.000Z" }],
+    );
+    await vi.waitFor(() => {
+      expect(window.document.querySelector("[data-saved-items-drawer-save]")).toBeTruthy();
+    });
+    const host = window.document.querySelector("#CartDrawer") as unknown as { innerHTML: string };
+    host.innerHTML = `<table><tbody>${drawerRow({ index: 1, variantId: "22", name: "Scarf", quantity: 2 })}</tbody></table>`;
+    await vi.waitFor(() => {
+      expect(window.document.querySelector("[data-saved-items-label]")?.textContent).toBe("Saved");
+    });
+  });
+
+  it("AC-5 leaves unrecognised drawer markup untouched", async () => {
+    const { window } = await loadDrawer(
+      pageHtml({
+        drawer: `<cart-drawer><div class="mini-cart"><div class="line">Scarf</div></div></cart-drawer>`,
+      }),
+      { currency: "GBP", items: [{ product_id: 11, variant_id: 22, quantity: 1 }] },
+    );
+    expect(window.document.querySelector("[data-saved-items-drawer-save]")).toBeNull();
+    expect(window.document.querySelector(".mini-cart")?.textContent).toContain("Scarf");
+  });
+
+  it("AC-6 shows no drawer control when the market is off", async () => {
+    const { window } = await loadDrawer(
+      pageHtml({
+        savingAvailable: false,
+        drawer: drawerHtml(drawerRow({ index: 1, variantId: "22", name: "Scarf" })),
+      }),
+      {
+        currency: "GBP",
+        items: [{ product_id: 11, variant_id: 22, id: 22, final_price: 1800, quantity: 1 }],
+      },
+    );
+    expect(window.document.querySelector("[data-saved-items-drawer-save]")).toBeNull();
+  });
+
+  it("AC-7 records surface bag drawer and keeps it distinct from bag", async () => {
+    expect(isAllowedSurface("bag drawer")).toBe(true);
+    expect(isAllowedSurface("bag")).toBe(true);
+    vi.mocked(addItem).mockResolvedValue({
+      list: [
+        {
+          p: "11",
+          v: "22",
+          t: "2027-01-01T12:00:00.000Z",
+          i: null,
+          s: "storefront",
+          w: "bag drawer",
+          pr: { amount: "18", currency: "GBP" },
+        },
+      ],
+      removed: null,
+    });
+    const query = signAppProxyQuery(
+      {
+        shop: "shop-name.myshopify.com",
+        logged_in_customer_id: "42",
+        path_prefix: "/apps/saved-items",
+        timestamp: "1317327555",
+      },
+      "hush",
+    );
+    const response = await handleSaveRequest(
+      new Request(`https://app.example/apps/saved-items/save?${query}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          marketKey: "acb9f40e6001",
+          productId: "11",
+          variantId: "22",
+          surface: "bag drawer",
+          priceWhenSaved: { amount: "18", currency: "GBP" },
+        }),
+      }),
+      "hush",
+      async () => ({
+        graphql: async () =>
+          Response.json({
+            data: {
+              shop: {
+                id: "gid://shopify/Shop/1",
+                metafield: {
+                  value: JSON.stringify({
+                    savedItemsLimit: 250,
+                    systemMax: 500,
+                    unavailableItems: "show",
+                  }),
+                },
+              },
+            },
+          }),
+      }),
+      1317327555,
+    );
+    expect(response.status).toBe(200);
+    expect(addItem).toHaveBeenCalledWith(
+      expect.anything(),
+      "42",
+      "acb9f40e6001",
+      expect.objectContaining({ w: "bag drawer" }),
+      expect.anything(),
+    );
+  });
+});
