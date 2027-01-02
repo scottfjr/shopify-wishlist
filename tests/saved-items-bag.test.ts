@@ -158,7 +158,10 @@ function prepareSavedPage(html: string, guestItems?: Array<Record<string, unknow
 }
 
 function startSavedPage(window: Window) {
+  window.eval(readAsset("saved-items-stage.js"));
   window.eval(readAsset("saved-items-page-ui.js"));
+  window.eval(readAsset("saved-items-page-undo.js"));
+  window.eval(readAsset("saved-items-page-manage.js"));
   window.eval(readAsset("saved-items-page-bag-refresh.js"));
   window.eval(readAsset("saved-items-page-bag.js"));
 }

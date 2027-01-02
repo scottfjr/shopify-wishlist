@@ -95,6 +95,23 @@ function pageHtml(options: {
       data-empty-link="/"
     >
       <p data-saved-items-page-status hidden></p>
+      <div data-saved-items-manage-live aria-live="polite"></div>
+      <div data-saved-items-selection hidden>
+        <span data-saved-items-selection-count>0</span>
+        <button type="button" data-saved-items-remove-selected>Remove selected</button>
+        <button type="button" data-saved-items-clear-selection>Clear selection</button>
+      </div>
+      <button type="button" data-saved-items-remove-unavailable hidden>
+        Remove unavailable (<span data-saved-items-unavailable-count>0</span>)
+      </button>
+      <div data-saved-items-undo-bar hidden>
+        <button type="button" data-saved-items-undo>Undo</button>
+      </div>
+      <dialog data-saved-items-dialog hidden>
+        <p data-saved-items-dialog-copy></p>
+        <button type="button" data-saved-items-dialog-remove></button>
+        <button type="button" data-saved-items-dialog-keep>Keep them</button>
+      </dialog>
       <div data-saved-items-page-list></div>
       <div data-saved-items-page-empty hidden>
         <p>You have no saved items.</p>
@@ -133,7 +150,19 @@ function loadPage(html: string) {
 }
 
 function startPage(window: Window) {
+  window.eval(readAsset("saved-items-stage.js"));
   window.eval(readAsset("saved-items-page-ui.js"));
+  window.eval(readAsset("saved-items-page-undo.js"));
+  window.eval(readAsset("saved-items-page-manage.js"));
+}
+
+async function commitPage(window: Window) {
+  const undo = (
+    window as unknown as {
+      SavedItemsPageUndo?: { commit: (silent: boolean) => Promise<unknown> };
+    }
+  ).SavedItemsPageUndo;
+  if (undo) await undo.commit(false);
 }
 
 describe("saved items page", () => {
@@ -360,6 +389,10 @@ describe("saved items page", () => {
         "[data-saved-items-page-remove]",
       ) as unknown as { click: () => void }
     ).click();
+    expect(window.localStorage.getItem("saved_items_640264ab53e5")).toContain(
+      '"p":"11"',
+    );
+    await commitPage(window);
     expect(window.localStorage.getItem("saved_items_640264ab53e5")).toBe("[]");
     expect(fetches.every((call) => !call.url.includes("/apps/"))).toBe(true);
   });
@@ -1510,6 +1543,10 @@ describe("saved items page", () => {
         click: () => void;
       }
     ).click();
+    expect(shown.localStorage.getItem("saved_items_640264ab53e5")).toContain(
+      '"p":"11"',
+    );
+    await commitPage(shown);
     expect(shown.localStorage.getItem("saved_items_640264ab53e5")).toBe("[]");
 
     const hidden = loadPage(

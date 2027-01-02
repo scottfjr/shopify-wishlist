@@ -685,7 +685,10 @@ describe("merge confirmation and in-flight saves", () => {
     window.eval(readFileSync(join(root, "extensions/saved-items/assets/saved-items-catalog.js"), "utf8"));
     window.eval(readFileSync(join(root, "extensions/saved-items/assets/saved-items-page-options.js"), "utf8"));
     window.eval(readFileSync(join(root, "extensions/saved-items/assets/saved-items-page-render.js"), "utf8"));
+    window.eval(readFileSync(join(root, "extensions/saved-items/assets/saved-items-stage.js"), "utf8"));
     window.eval(readFileSync(join(root, "extensions/saved-items/assets/saved-items-page-ui.js"), "utf8"));
+    window.eval(readFileSync(join(root, "extensions/saved-items/assets/saved-items-page-undo.js"), "utf8"));
+    window.eval(readFileSync(join(root, "extensions/saved-items/assets/saved-items-page-manage.js"), "utf8"));
     window.eval(readFileSync(join(root, "extensions/saved-items/assets/saved-items-merge.js"), "utf8"));
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(document.querySelector("[data-saved-items-page-list]")?.textContent).toContain(
