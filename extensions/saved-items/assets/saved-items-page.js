@@ -72,6 +72,35 @@
                     },
                     function () {
                       loadScript(
+                        src.replace(/saved-items-page\.js/, "saved-items-stage.js"),
+                        "data-saved-items-stage",
+                      );
+                      whenReady(
+                        function () {
+                          return Boolean(root.SavedItemsStage);
+                        },
+                        function () {
+                          loadScript(
+                            src.replace(/saved-items-page\.js/, "saved-items-page-undo.js"),
+                            "data-saved-items-page-undo",
+                          );
+                          whenReady(
+                            function () {
+                              return Boolean(root.SavedItemsPageUndo);
+                            },
+                            function () {
+                              loadScript(
+                                src.replace(
+                                  /saved-items-page\.js/,
+                                  "saved-items-page-manage.js",
+                                ),
+                                "data-saved-items-page-manage",
+                              );
+                            },
+                          );
+                        },
+                      );
+                      loadScript(
                         src.replace(
                           /saved-items-page\.js/,
                           "saved-items-page-bag-refresh.js",

@@ -89,6 +89,24 @@
     <p class="saved-items-page__status" data-saved-items-market-off>{{ "saved_page_market_off" | t }}</p>
   {%- else -%}
     <p class="saved-items-page__status" data-saved-items-page-status hidden></p>
+    <div class="saved-items-live" data-saved-items-manage-live aria-live="polite"></div>
+    <div data-saved-items-selection hidden>
+      <span data-saved-items-selection-count>0</span>
+      <button type="button" data-saved-items-remove-selected>{{ "saved_page_remove_selected" | t }}</button>
+      <button type="button" data-saved-items-clear-selection>{{ "saved_page_clear_selection" | t }}</button>
+    </div>
+    <button type="button" data-saved-items-remove-unavailable hidden>
+      {{ "saved_page_remove_unavailable" | t }}
+      (<span data-saved-items-unavailable-count>0</span>)
+    </button>
+    <div data-saved-items-undo-bar hidden>
+      <button type="button" data-saved-items-undo>{{ "saved_page_undo" | t }}</button>
+    </div>
+    <dialog data-saved-items-dialog hidden aria-modal="true" role="alertdialog">
+      <p data-saved-items-dialog-copy></p>
+      <button type="button" data-saved-items-dialog-remove></button>
+      <button type="button" data-saved-items-dialog-keep>{{ "saved_page_keep_them" | t }}</button>
+    </dialog>
     <div data-saved-items-page-list></div>
     <div class="saved-items-page__empty" data-saved-items-page-empty hidden>
       <p>{{ empty_text }}</p>
@@ -106,6 +124,9 @@
     <span data-label-colour>{{ "saved_page_colour" | t }}</span>
     <span data-label-failed-write>{{ "save_item_failed" | t }}</span>
     <span data-label-retry>{{ "saved_page_retry" | t }}</span>
+    <span data-label-remove-failed>{{ "saved_page_remove_failed" | t }}</span>
+    <span data-label-undo-announce>{{ "saved_page_undo_announce" | t }}</span>
+    <span data-label-undone>{{ "saved_page_undone" | t }}</span>
     <span data-label-move>{{ label_move }}</span>
     <span data-label-choose-size>{{ "saved_page_choose_size" | t }}</span>
     <span data-label-moved>{{ "saved_page_moved_to_bag" | t }}</span>
