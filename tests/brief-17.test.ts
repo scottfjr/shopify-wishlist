@@ -6,6 +6,8 @@ import {
 } from "../app/lib/erasure.server";
 import {
   erasureTombstoneHash,
+  markErasureTombstoneCompleted,
+  sweepExpiredErasureTombstones,
   writeErasureTombstone,
 } from "../app/lib/erasure-tombstone.server";
 import { computeHealthSummary } from "../app/lib/health.server";
@@ -47,7 +49,19 @@ function hardeningAdmin(options?: {
   failTombstoneRead?: boolean;
   failHandleRead?: boolean;
   loseCreateReply?: boolean;
-}): AdminGraphqlClient & { rows: Row[]; jobs: Row[]; metafields: Record<string, string> } {
+  hideOutbox?: boolean;
+  failOutboxDelete?: boolean;
+  createUserErrors?: boolean;
+  handleReads?: Array<"hit" | "miss" | "fail">;
+  customerDeleted?: boolean;
+}): AdminGraphqlClient & {
+  rows: Row[];
+  jobs: Row[];
+  metafields: Record<string, string>;
+  tombstones: Row[];
+  hideOutbox: boolean;
+  failOutboxDelete: boolean;
+} {
   const rows = options?.rows ?? [];
   const jobs = options?.jobs ?? [];
   const tombstones: Row[] = [];
@@ -59,14 +73,21 @@ function hardeningAdmin(options?: {
   };
   const digests: Record<string, string> = { settings: "s" };
   let nextId = 1;
+  const handleReads = [...(options?.handleReads ?? [])];
   const admin: AdminGraphqlClient & {
     rows: Row[];
     jobs: Row[];
     metafields: Record<string, string>;
+    tombstones: Row[];
+    hideOutbox: boolean;
+    failOutboxDelete: boolean;
   } = {
     rows,
     jobs,
     metafields,
+    tombstones,
+    hideOutbox: Boolean(options?.hideOutbox),
+    failOutboxDelete: Boolean(options?.failOutboxDelete),
     async graphql(query, request) {
       const existing = existingDefinitionResponse(query, request?.variables);
       if (
@@ -77,7 +98,9 @@ function hardeningAdmin(options?: {
         !query.includes("EnsureErasureTombstoneDefinition") &&
         !query.includes("ErasureTombstoneDefinition") &&
         !query.includes("UnresolvedCreateTimes") &&
-        !query.includes("SetUnresolvedCreateTimes")
+        !query.includes("SetUnresolvedCreateTimes") &&
+        !query.includes("UpdateErasureTombstone") &&
+        !query.includes("DeleteErasureTombstone")
       ) {
         return existing;
       }
@@ -167,7 +190,9 @@ function hardeningAdmin(options?: {
         return json({
           metaobjects: {
             pageInfo: { hasNextPage: false, endCursor: null },
-            nodes: rows.filter((row) => row.type === "$app:klaviyo_outbox"),
+            nodes: admin.hideOutbox
+              ? []
+              : rows.filter((row) => row.type === "$app:klaviyo_outbox"),
           },
         });
       }
@@ -185,6 +210,14 @@ function hardeningAdmin(options?: {
         };
         rows.push(row);
         if (options?.loseCreateReply) throw new Error("create timed out");
+        if (options?.createUserErrors) {
+          return json({
+            metaobjectCreate: {
+              metaobject: null,
+              userErrors: [{ message: "create refused" }],
+            },
+          });
+        }
         return json({
           metaobjectCreate: {
             metaobject: { id: row.id, handle: row.handle },
@@ -193,11 +226,14 @@ function hardeningAdmin(options?: {
         });
       }
       if (query.includes("ReadKlaviyoOutboxEntry")) {
-        if (options?.failHandleRead) throw new Error("handle unreadable");
+        const planned = handleReads.shift();
+        if (planned === "fail" || options?.failHandleRead) {
+          throw new Error("handle unreadable");
+        }
         const handle = String(
           (request?.variables?.handle as { handle?: string } | undefined)?.handle ?? "",
         );
-        const row = rows.find((entry) => entry.handle === handle);
+        const row = planned === "miss" ? undefined : rows.find((entry) => entry.handle === handle);
         return json({
           metaobjectByHandle: row ? { id: row.id, handle: row.handle } : null,
         });
@@ -205,7 +241,30 @@ function hardeningAdmin(options?: {
       if (query.includes("DeleteKlaviyoOutboxState")) {
         return json({ metafieldsDelete: { userErrors: [] } });
       }
-      if (query.includes("DeleteKlaviyoOutboxEntry") || query.includes("DeleteErasureTombstone")) {
+      if (query.includes("UpdateErasureTombstone")) {
+        const id = String(request?.variables?.id ?? "");
+        const fields = ((request?.variables?.metaobject as { fields?: Array<{ key: string; value: string }> })
+          ?.fields ?? []) as Array<{ key: string; value: string }>;
+        const row = tombstones.find((entry) => entry.id === id);
+        if (row) {
+          for (const field of fields) {
+            const current = row.fields.find((entry) => entry.key === field.key);
+            if (current) current.value = field.value;
+            else row.fields.push(field);
+          }
+        }
+        return json({ metaobjectUpdate: { metaobject: { id }, userErrors: [] } });
+      }
+      if (query.includes("DeleteErasureTombstone")) {
+        const id = String(request?.variables?.id ?? "");
+        const index = tombstones.findIndex((row) => row.id === id);
+        if (index >= 0) tombstones.splice(index, 1);
+        return json({ metaobjectDelete: { deletedId: id, userErrors: [] } });
+      }
+      if (query.includes("DeleteKlaviyoOutboxEntry")) {
+        if (admin.failOutboxDelete) {
+          throw new Error("outbox delete failed");
+        }
         const id = String(request?.variables?.id ?? "");
         const index = rows.findIndex((row) => row.id === id);
         if (index >= 0) rows.splice(index, 1);
@@ -264,6 +323,9 @@ function hardeningAdmin(options?: {
         });
       }
       if (query.includes("SavedItemsCustomerContact")) {
+        if (options?.customerDeleted) {
+          return json({ customer: null });
+        }
         return json({
           customer: {
             id: "gid://shopify/Customer/42",
@@ -271,6 +333,21 @@ function hardeningAdmin(options?: {
             defaultEmailAddress: { emailAddress: "pat@example.com" },
           },
         });
+      }
+      if (query.includes("CustomersByExactEmail")) {
+        return json({
+          customers: {
+            nodes: [
+              {
+                id: "gid://shopify/Customer/42",
+                defaultEmailAddress: { emailAddress: "pat@example.com" },
+              },
+            ],
+          },
+        });
+      }
+      if (query.includes("ErasureShopId")) {
+        return json({ shop: { id: "gid://shopify/Shop/1" } });
       }
       if (query.includes("CustomerSavedItemsList")) {
         return json({
@@ -308,7 +385,31 @@ function hardeningAdmin(options?: {
         return json({
           metaobjectDefinitionByType: {
             id: "def",
-            fieldDefinitions: [{ key: "status" }],
+            fieldDefinitions: [
+              "status",
+              "created_at",
+              "item_count",
+              "results",
+              "results_2",
+              "results_3",
+              "results_4",
+              "results_5",
+              "results_6",
+              "results_7",
+              "results_8",
+              "caller",
+              "shop",
+              "validate_only",
+              "operations",
+              "operations_2",
+              "operations_3",
+              "operations_4",
+              "operations_5",
+              "operations_6",
+              "operations_7",
+              "operations_8",
+              "progress",
+            ].map((key) => ({ key })),
           },
         });
       }
@@ -382,34 +483,48 @@ afterEach(() => {
 });
 
 describe("Brief #17 hardening", () => {
-  it("never sends an event that becomes visible only after erasure completes", async () => {
+  async function lateVisibilityLifecycle(messageType: "event" | "profile_summary") {
     process.env.KLAVIYO_API_KEY = "pk_test";
     const sent: string[] = [];
     setKlaviyoTransportForTests(async (url) => {
       sent.push(url);
       return { status: 202, body: "", retryAfterMs: null };
     });
-    const admin = hardeningAdmin({ rows: [pendingRow("evt-late", "event")] });
-    await writeErasureTombstone(admin, "42");
+    const handle = messageType === "event" ? "evt-late" : "sum-late";
+    const job: Row = {
+      id: "job-late",
+      handle: "job-late",
+      type: "$app:erasure_job",
+      createdAt: new Date().toISOString(),
+      fields: [
+        { key: "shop", value: SHOP },
+        { key: "received_at", value: new Date().toISOString() },
+        { key: "customer_id", value: "42" },
+        { key: "email", value: "" },
+        { key: "status", value: "pending" },
+        { key: "last_error", value: "" },
+      ],
+    };
+    const admin = hardeningAdmin({
+      rows: [pendingRow(handle, messageType)],
+      jobs: [job],
+      hideOutbox: true,
+    });
+    await processErasureJobs(admin, SHOP);
+    expect(fieldMap(job.fields).status).toBe("complete");
+    expect(admin.tombstones).toHaveLength(1);
+    admin.hideOutbox = false;
     await drainKlaviyoOutbox(admin);
     expect(sent).toEqual([]);
     expect(admin.rows).toHaveLength(0);
+  }
+
+  it("never sends an event that becomes visible only after erasure completes", async () => {
+    await lateVisibilityLifecycle("event");
   });
 
   it("never sends a profile summary that becomes visible only after erasure completes", async () => {
-    process.env.KLAVIYO_API_KEY = "pk_test";
-    const sent: string[] = [];
-    setKlaviyoTransportForTests(async (url) => {
-      sent.push(url);
-      return { status: 202, body: "", retryAfterMs: null };
-    });
-    const admin = hardeningAdmin({
-      rows: [pendingRow("sum-late", "profile_summary")],
-    });
-    await writeErasureTombstone(admin, "42");
-    await drainKlaviyoOutbox(admin);
-    expect(sent).toEqual([]);
-    expect(admin.rows).toHaveLength(0);
+    await lateVisibilityLifecycle("profile_summary");
   });
 
   it("sends nothing when the tombstone check cannot be read", async () => {
@@ -509,5 +624,148 @@ describe("Brief #17 hardening", () => {
     expect(summary.unresolvedCreates.minimum).toBe(true);
     expect(summary.unresolvedCreates.count).toBeGreaterThanOrEqual(3);
     expect(summary.unresolvedCreates.lastOccurredAt).toBeTruthy();
+  });
+
+  it("persists an email-only erasure customer before a failed tombstone write and blocks the drain", async () => {
+    process.env.KLAVIYO_API_KEY = "pk_test";
+    const sent: string[] = [];
+    setKlaviyoTransportForTests(async (url) => {
+      sent.push(url);
+      return { status: 202, body: "", retryAfterMs: null };
+    });
+    const job: Row = {
+      id: "job-email",
+      handle: "job-email",
+      type: "$app:erasure_job",
+      createdAt: new Date().toISOString(),
+      fields: [
+        { key: "shop", value: SHOP },
+        { key: "received_at", value: new Date().toISOString() },
+        { key: "customer_id", value: "" },
+        { key: "email", value: "pat@example.com" },
+        { key: "status", value: "pending" },
+        { key: "last_error", value: "" },
+      ],
+    };
+    const admin = hardeningAdmin({
+      rows: [pendingRow("evt-email", "event")],
+      jobs: [job],
+      failTombstoneWrite: true,
+    });
+    await processErasureJobs(admin, SHOP);
+    expect(fieldMap(job.fields).status).toBe("pending");
+    expect(fieldMap(job.fields).customer_id).toBe("42");
+    await drainKlaviyoOutbox(admin);
+    expect(sent).toEqual([]);
+  });
+
+  it("keeps a tombstone for 30 days after a completion 29 days after creation", async () => {
+    const admin = hardeningAdmin();
+    await writeErasureTombstone(admin, "42");
+    const created = Date.parse(admin.tombstones[0]!.createdAt);
+    const completedAt = new Date(created + 29 * 24 * 60 * 60 * 1000).toISOString();
+    await markErasureTombstoneCompleted(admin, "42", completedAt);
+    await sweepExpiredErasureTombstones(
+      admin,
+      Date.parse(completedAt) + 29 * 24 * 60 * 60 * 1000,
+    );
+    expect(admin.tombstones).toHaveLength(1);
+    await sweepExpiredErasureTombstones(
+      admin,
+      Date.parse(completedAt) + 30 * 24 * 60 * 60 * 1000 + 1,
+    );
+    expect(admin.tombstones).toHaveLength(0);
+  });
+
+  it("never sweeps a tombstone before completion plus 30 days", async () => {
+    const admin = hardeningAdmin();
+    await writeErasureTombstone(admin, "42");
+    await sweepExpiredErasureTombstones(
+      admin,
+      Date.now() + 40 * 24 * 60 * 60 * 1000,
+    );
+    expect(admin.tombstones).toHaveLength(1);
+  });
+
+  it("deletes a late entry for a deleted customer when a tombstone exists", async () => {
+    process.env.KLAVIYO_API_KEY = "pk_test";
+    const sent: string[] = [];
+    setKlaviyoTransportForTests(async (url) => {
+      sent.push(url);
+      return { status: 202, body: "", retryAfterMs: null };
+    });
+    const admin = hardeningAdmin({
+      rows: [pendingRow("evt-gone", "event")],
+      customerDeleted: true,
+    });
+    await writeErasureTombstone(admin, "42");
+    await drainKlaviyoOutbox(admin);
+    expect(sent).toEqual([]);
+    expect(admin.rows).toHaveLength(0);
+    expect(Object.values(admin.metafields).join(" ")).not.toContain("evt-gone");
+  });
+
+  it("retries a tombstone-hit deletion that failed after the deleting mark", async () => {
+    process.env.KLAVIYO_API_KEY = "pk_test";
+    const sent: string[] = [];
+    setKlaviyoTransportForTests(async (url) => {
+      sent.push(url);
+      return { status: 202, body: "", retryAfterMs: null };
+    });
+    const admin = hardeningAdmin({
+      rows: [pendingRow("evt-retry", "event")],
+      failOutboxDelete: true,
+    });
+    await writeErasureTombstone(admin, "42");
+    await drainKlaviyoOutbox(admin);
+    expect(sent).toEqual([]);
+    expect(admin.rows).toHaveLength(1);
+    await drainKlaviyoOutbox(admin);
+    expect(sent).toEqual([]);
+    expect(admin.rows).toHaveLength(1);
+    admin.failOutboxDelete = false;
+    await drainKlaviyoOutbox(admin);
+    expect(sent).toEqual([]);
+    expect(admin.rows).toHaveLength(0);
+  });
+
+  it("does not count an explicit create error as unresolved", async () => {
+    const admin = hardeningAdmin({
+      createUserErrors: true,
+      failHandleRead: true,
+    });
+    await expect(
+      enqueueOutboxEntry(admin, {
+        messageType: "event",
+        eventType: "Saved Item",
+        payload: { n: 1 },
+        customerId: "42",
+        marketKey: MARKET,
+        occurredAt: new Date().toISOString(),
+        languageSource: "shopper",
+        eventId: "explicit-error",
+      }),
+    ).rejects.toThrow(/create refused/);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(admin.metafields.unresolved_create_times).toBeUndefined();
+  });
+
+  it("does not flip a confirmed publication to unresolved after a later failed read", async () => {
+    const admin = hardeningAdmin({
+      loseCreateReply: true,
+      handleReads: ["hit", "fail"],
+    });
+    await enqueueOutboxEntry(admin, {
+      messageType: "event",
+      eventType: "Saved Item",
+      payload: { n: 1 },
+      customerId: "42",
+      marketKey: MARKET,
+      occurredAt: new Date().toISOString(),
+      languageSource: "shopper",
+      eventId: "confirmed-then-fail",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(admin.metafields.unresolved_create_times).toBeUndefined();
   });
 });

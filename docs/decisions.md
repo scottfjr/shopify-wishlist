@@ -2296,10 +2296,11 @@ The drain did not check erasure state.
 
 Scott's ruling: keep a retained erasure tombstone that the drain
 checks. The tombstone is the app metaobject `$app:erasure_tombstone`.
-It holds only a keyed hash of the canonical customer ID. The HMAC key
-is derived per shop from `SAVED_ITEMS_ERASURE_TOMBSTONE_SECRET` and
-the shop domain. That secret is environment configuration. It is never
-stored in Shopify, the repo, settings or logs.
+It holds a keyed hash of the canonical customer ID, plus the erasure
+completion time used only for retention. The HMAC key is derived per
+shop from `SAVED_ITEMS_ERASURE_TOMBSTONE_SECRET` and the shop domain.
+That secret is environment configuration. It is never stored in
+Shopify, the repo, settings or logs.
 
 The erasure path writes and confirms the tombstone before the erasure
 is marked complete. If that write fails, including a blocked
@@ -2313,8 +2314,13 @@ note. An unreadable check, including a missing secret, sends nothing
 and retries later (D-096). A missing or unreadable secret also raises
 `erasure_tombstone_secret_unreadable` in the health summary.
 
-Tombstones are kept for 30 days after they are written and swept on
-app activity. Shop deletion removes them. The secret must not be
-rotated within 30 days of an erasure unless
-`SAVED_ITEMS_ERASURE_TOMBSTONE_SECRET_PREVIOUS` still holds the old
-key until those tombstones expire.
+Tombstones are kept for 30 days after erasure completion and swept on
+app activity. The completion time is stored on the tombstone when the
+erasure completes. Shop deletion destroys the tombstone records. The
+per-shop key is derived from the shared environment secret and the
+shop domain and cannot be destroyed independently; with no records it
+is inert. Rotating the shared secret, keeping the previous key until
+outstanding tombstones expire, is the only key-destroying act and is a
+hosting-level decision. The secret must not be rotated within 30 days
+of an erasure unless `SAVED_ITEMS_ERASURE_TOMBSTONE_SECRET_PREVIOUS`
+still holds the old key until those tombstones expire.

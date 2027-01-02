@@ -31,6 +31,7 @@ import {
 import { lookupCustomerIdByEmail } from "./customer-lookup.server";
 import {
   deleteAllErasureTombstones,
+  markErasureTombstoneCompleted,
   sweepExpiredErasureTombstones,
   writeErasureTombstone,
 } from "./erasure-tombstone.server";
@@ -449,10 +450,17 @@ export async function processErasureJobs(
           continue;
         }
         if (resolved.status === "ready") {
+          // Name the customer on the pending job before the tombstone write
+          // so a failed tombstone still leaves the drain a customer to block.
+          if (job.customerId !== resolved.customerId) {
+            job.customerId = resolved.customerId;
+            await updateErasureJob(reserved, job, "pending", job.lastError);
+          }
           // Confirm the tombstone before any erasure work so a later-visible
           // outbox row cannot be sent if this job stays pending.
           await writeErasureTombstone(reserved, resolved.customerId);
           await eraseCustomer(reserved, resolved.customerId, job.email);
+          await markErasureTombstoneCompleted(reserved, resolved.customerId);
         }
         await updateErasureJob(
           reserved,

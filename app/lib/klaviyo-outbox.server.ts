@@ -714,6 +714,7 @@ export async function enqueueOutboxEntry(
         }
       | undefined;
     let unresolved = false;
+    let confirmedPublished = false;
     try {
       created = await boundedAdminJson(admin, CREATE_ENTRY, {
         metaobject: {
@@ -735,24 +736,37 @@ export async function enqueueOutboxEntry(
       });
     } catch (error) {
       const published = await publishedHandle(admin, eventId);
-      unresolved = published.unresolved;
+      if (published.published && !published.unresolved) {
+        confirmedPublished = true;
+      } else {
+        unresolved = published.unresolved;
+      }
       if (!published.published) {
         await closeCustomerQueueSeq(admin, input.customerId, queueSeq, ownerId);
         throw error;
       }
     }
-    if (
-      created?.metaobjectCreate.userErrors.length ||
-      !created?.metaobjectCreate.metaobject
-    ) {
-      const published = await publishedHandle(admin, eventId);
-      unresolved = published.unresolved;
-      if (!published.published) {
-        await closeCustomerQueueSeq(admin, input.customerId, queueSeq, ownerId);
-        throw new Error(
-          created?.metaobjectCreate.userErrors.map((error) => error.message).join("; ") ||
-            "outbox create failed",
-        );
+    const explicitErrors = Boolean(created?.metaobjectCreate.userErrors.length);
+    if (explicitErrors || !created?.metaobjectCreate.metaobject) {
+      if (!confirmedPublished) {
+        const published = await publishedHandle(admin, eventId);
+        if (published.published && !published.unresolved) {
+          confirmedPublished = true;
+          unresolved = false;
+        } else if (explicitErrors) {
+          // Explicit create errors are a known failure, never unresolved.
+          await closeCustomerQueueSeq(admin, input.customerId, queueSeq, ownerId);
+          throw new Error(
+            created?.metaobjectCreate.userErrors.map((error) => error.message).join("; ") ||
+              "outbox create failed",
+          );
+        } else {
+          unresolved = unresolved || published.unresolved;
+          if (!published.published) {
+            await closeCustomerQueueSeq(admin, input.customerId, queueSeq, ownerId);
+            throw new Error("outbox create failed");
+          }
+        }
       }
     }
     if (unresolved) recordUnresolvedCreateFireAndForget(admin);

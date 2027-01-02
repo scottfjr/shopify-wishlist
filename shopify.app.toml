@@ -344,6 +344,11 @@ name = "Customer hash"
 type = "single_line_text_field"
 required = true
 
+[metaobjects.app.erasure_tombstone.fields.completed_at]
+name = "Erasure completed at"
+type = "single_line_text_field"
+required = false
+
 [webhooks]
 api_version = "2027-01"
 

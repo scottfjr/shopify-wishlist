@@ -54,6 +54,15 @@ const LIST_ENTRIES = `#graphql
   }
 `;
 
+const UPDATE_ENTRY = `#graphql
+  mutation UpdateErasureTombstone($id: ID!, $metaobject: MetaobjectUpdateInput!) {
+    metaobjectUpdate(id: $id, metaobject: $metaobject) {
+      metaobject { id }
+      userErrors { message code }
+    }
+  }
+`;
+
 const DELETE_ENTRY = `#graphql
   mutation DeleteErasureTombstone($id: ID!) {
     metaobjectDelete(id: $id) {
@@ -137,6 +146,12 @@ export async function ensureErasureTombstoneDefinition(
           type: "single_line_text_field",
           required: true,
         },
+        {
+          key: "completed_at",
+          name: "Erasure completed at",
+          type: "single_line_text_field",
+          required: false,
+        },
       ],
     },
   });
@@ -149,7 +164,7 @@ export async function ensureErasureTombstoneDefinition(
 async function readTombstone(
   admin: AdminGraphqlClient,
   hash: string,
-): Promise<{ id: string; hash: string } | null> {
+): Promise<{ id: string; hash: string; completedAt: string | null } | null> {
   const data = await adminJson<{
     metaobjectByHandle: {
       id: string;
@@ -164,7 +179,14 @@ async function readTombstone(
     (entry) => entry.key === "customer_hash",
   );
   if (!field?.value) throw new Error("erasure tombstone unreadable");
-  return { id: data.metaobjectByHandle.id, hash: field.value };
+  const completed = data.metaobjectByHandle.fields.find(
+    (entry) => entry.key === "completed_at",
+  );
+  return {
+    id: data.metaobjectByHandle.id,
+    hash: field.value,
+    completedAt: completed?.value || null,
+  };
 }
 
 export async function writeErasureTombstone(
@@ -214,6 +236,42 @@ export async function writeErasureTombstone(
   }
 }
 
+export async function markErasureTombstoneCompleted(
+  admin: AdminGraphqlClient,
+  customerId: string,
+  completedAt = new Date().toISOString(),
+): Promise<void> {
+  const secret = currentSecret();
+  if (!secret) {
+    throw new Error("erasure tombstone secret unreadable");
+  }
+  await ensureErasureTombstoneDefinition(admin);
+  const domain = await shopDomain(admin);
+  const hash = erasureTombstoneHash(secret, domain, customerId);
+  const existing = await readTombstone(admin, hash);
+  if (!existing) {
+    throw new Error("erasure tombstone write was not confirmed");
+  }
+  if (existing.completedAt) return;
+  const updated = await adminJson<{
+    metaobjectUpdate: { userErrors: Array<{ message: string }> };
+  }>(admin, UPDATE_ENTRY, {
+    id: existing.id,
+    metaobject: {
+      fields: [{ key: "completed_at", value: completedAt }],
+    },
+  });
+  if (updated.metaobjectUpdate.userErrors.length) {
+    throw new Error(
+      updated.metaobjectUpdate.userErrors.map((error) => error.message).join("; "),
+    );
+  }
+  const confirmed = await readTombstone(admin, hash);
+  if (confirmed?.completedAt !== completedAt) {
+    throw new Error("erasure tombstone completion was not confirmed");
+  }
+}
+
 export async function checkErasureTombstone(
   admin: AdminGraphqlClient,
   customerId: string | null,
@@ -241,21 +299,25 @@ export async function checkErasureTombstone(
 
 async function listTombstones(
   admin: AdminGraphqlClient,
-): Promise<Array<{ id: string; createdAt: string | null }>> {
-  const nodes: Array<{ id: string; createdAt: string | null }> = [];
+): Promise<Array<{ id: string; completedAt: string | null }>> {
+  const nodes: Array<{ id: string; completedAt: string | null }> = [];
   let cursor: string | null = null;
   for (;;) {
     const data: {
       metaobjects: {
         pageInfo: { hasNextPage: boolean; endCursor: string | null };
-        nodes: Array<{ id: string; createdAt: string | null }>;
+        nodes: Array<{
+          id: string;
+          fields?: Array<{ key: string; value: string | null }>;
+        }>;
       };
     } = await adminJson(admin, LIST_ENTRIES, {
       type: ERASURE_TOMBSTONE_TYPE,
       cursor,
     });
     for (const node of data.metaobjects.nodes) {
-      nodes.push({ id: node.id, createdAt: node.createdAt ?? null });
+      const completed = node.fields?.find((field) => field.key === "completed_at");
+      nodes.push({ id: node.id, completedAt: completed?.value || null });
     }
     if (!data.metaobjects.pageInfo.hasNextPage) break;
     cursor = data.metaobjects.pageInfo.endCursor;
@@ -292,10 +354,11 @@ export async function sweepExpiredErasureTombstones(
     await ensureErasureTombstoneDefinition(admin);
     const nodes = await listTombstones(admin);
     for (const node of nodes) {
-      if (!node.createdAt) continue;
-      const created = Date.parse(node.createdAt);
-      if (!Number.isFinite(created)) continue;
-      if (nowMs - created <= ERASURE_TOMBSTONE_TTL_MS) continue;
+      // Retention runs from erasure completion. An unfinished tombstone stays.
+      if (!node.completedAt) continue;
+      const completed = Date.parse(node.completedAt);
+      if (!Number.isFinite(completed)) continue;
+      if (nowMs - completed <= ERASURE_TOMBSTONE_TTL_MS) continue;
       await deleteTombstone(admin, node.id);
     }
   } catch (error) {

@@ -455,6 +455,26 @@ async function settleRateLimit(
   return "rate_limited";
 }
 
+async function retryTombstoneDeletions(
+  admin: AdminGraphqlClient,
+  entries: OutboxEntry[],
+): Promise<void> {
+  for (const entry of entries) {
+    if (entry.state.status !== "deleting" || !entry.customerId) continue;
+    const tombstone = await checkErasureTombstone(admin, entry.customerId);
+    if (tombstone !== "hit") continue;
+    try {
+      await deleteOutboxEntryConfirmed(admin, entry);
+      noteTombstoneHits(1);
+    } catch (error) {
+      logError("klaviyo_tombstone_delete_retry_failed", {
+        error: error instanceof Error ? error.message : String(error),
+        handle: entry.handle,
+      });
+    }
+  }
+}
+
 async function settleRow(
   admin: AdminGraphqlClient,
   entries: OutboxEntry[],
@@ -466,28 +486,6 @@ async function settleRow(
         ...entry.state,
         status: "skipped",
         lastError: "no email available",
-      });
-      return written ? "continue" : "blocked";
-    }
-
-    const contact = await readCustomerContact(admin, entry.customerId);
-    if (!contact.ok && contact.fault === "level2") {
-      logError("klaviyo_configuration_fault", { error: contact.error });
-      await writeConfigurationFault(admin, contact.error);
-      return "blocked";
-    }
-    if (!contact.ok) {
-      await settleFailure(admin, entries, entry, contact.error);
-      return "continue";
-    }
-    await clearConfigurationFault(admin).catch(() => undefined);
-    if (!contact.email) {
-      const written = await persistState(admin, entries, entry, {
-        ...entry.state,
-        status: "skipped",
-        lastError: "no email available",
-        claimedBy: null,
-        claimedAt: null,
       });
       return written ? "continue" : "blocked";
     }
@@ -515,9 +513,41 @@ async function settleRow(
       return "blocked";
     }
     if (tombstone === "hit") {
-      await deleteOutboxEntryConfirmed(admin, entry);
-      noteTombstoneHits(1);
+      try {
+        await deleteOutboxEntryConfirmed(admin, entry);
+        noteTombstoneHits(1);
+      } catch (error) {
+        // Leave the deleting mark in place. A later pass retries the
+        // deletion; rewriting the row as pending would put it back in
+        // the send scan.
+        logError("klaviyo_tombstone_delete_failed", {
+          error: error instanceof Error ? error.message : String(error),
+          handle: entry.handle,
+        });
+      }
       return "continue";
+    }
+
+    const contact = await readCustomerContact(admin, entry.customerId);
+    if (!contact.ok && contact.fault === "level2") {
+      logError("klaviyo_configuration_fault", { error: contact.error });
+      await writeConfigurationFault(admin, contact.error);
+      return "blocked";
+    }
+    if (!contact.ok) {
+      await settleFailure(admin, entries, entry, contact.error);
+      return "continue";
+    }
+    await clearConfigurationFault(admin).catch(() => undefined);
+    if (!contact.email) {
+      const written = await persistState(admin, entries, entry, {
+        ...entry.state,
+        status: "skipped",
+        lastError: "no email available",
+        claimedBy: null,
+        claimedAt: null,
+      });
+      return written ? "continue" : "blocked";
     }
 
     const claimed = await claimOutboxEntry(admin, entry.handle, "drain");
@@ -600,6 +630,8 @@ async function drainPass(admin: AdminGraphqlClient): Promise<PassResult> {
   }
   await sweepExpiredErasureTombstones(admin);
   let entries = await listOutboxEntries(admin);
+  await retryTombstoneDeletions(admin, entries);
+  entries = await listOutboxEntries(admin);
   await sweepSent(admin, entries, retention);
   let scanned = await listConsistentOutbox(admin);
   entries = scanned.entries;

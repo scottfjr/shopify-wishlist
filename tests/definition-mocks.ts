@@ -46,7 +46,10 @@ export function hardeningQueryResponse(
           ? {
               id: `gid://shopify/Metaobject/${handle}`,
               handle,
-              fields: [{ key: "customer_hash", value: hash }],
+              fields: [
+                { key: "customer_hash", value: hash },
+                { key: "completed_at", value: "2026-12-01T00:00:00.000Z" },
+              ],
             }
           : null,
       },
@@ -75,6 +78,16 @@ export function hardeningQueryResponse(
       data: {
         metaobjectCreate: {
           metaobject: { id: `gid://shopify/Metaobject/${handle}`, handle },
+          userErrors: [],
+        },
+      },
+    });
+  }
+  if (query.includes("UpdateErasureTombstone")) {
+    return Response.json({
+      data: {
+        metaobjectUpdate: {
+          metaobject: { id: "tombstone" },
           userErrors: [],
         },
       },

@@ -67,6 +67,9 @@ From `C:\dev\shopify-wishlist` in PowerShell:
 npm install
 npx prisma generate
 npx prisma migrate deploy
+# Abort if shopify.app.toml differs from HEAD before any Shopify CLI command:
+#   bash scripts/verify-toml.sh
+#   powershell -File scripts/verify-toml.ps1
 npx shopify app config link
 # Restore/check [app_proxy] in the linked shopify.app.toml if link dropped it:
 #   url = "https://example.com/apps/saved-items"
@@ -176,7 +179,10 @@ Erasure tombstones need `SAVED_ITEMS_ERASURE_TOMBSTONE_SECRET` in the
 environment. The value is never stored in Shopify, the repo, settings or
 logs. Do not rotate it within 30 days of an erasure unless
 `SAVED_ITEMS_ERASURE_TOMBSTONE_SECRET_PREVIOUS` still holds the old key.
-Shop deletion destroys the need for both values on that shop.
+Shop deletion destroys that shop's tombstone records. The per-shop key
+is derived from the shared environment secret and the shop domain and
+cannot be destroyed independently; with no records it is inert.
+Rotating the shared secret is a hosting-level decision.
 
 The load test reads the offline Admin API token from `prisma/dev.sqlite`,
 Session id `offline_sfjr-wishlist-dev.myshopify.com`, written by
