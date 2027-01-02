@@ -7,6 +7,10 @@
   var undoLeft = 0;
   var undoTick = 0;
   var undoPaused = false;
+  var focusHeld = false;
+  var hoverHeld = false;
+  var tail = Promise.resolve();
+  var queued = 0;
   function pageNode() { return document.querySelector("[data-saved-items-page]"); }
   function text(page, name, fallback) {
     var labels = page && page.querySelector("[data-saved-items-page-labels]");
@@ -30,6 +34,13 @@
     if (!node || !node.textContent) return null;
     try { return JSON.parse(node.textContent); } catch (error) { return null; }
   }
+  function guestShown(state) {
+    var items = root.SavedItems.readGuestList(state.marketKey, root.localStorage);
+    var hide = stage.ids();
+    var n = 0;
+    for (var i = 0; i < items.length; i += 1) if (!hide[String(items[i].p)]) n += 1;
+    return n;
+  }
   function writeLive(state) {
     var core = root.SavedItemsUICore;
     if (core && core.writeState) core.writeState(state);
@@ -39,19 +50,27 @@
     }
     if (core && core.renderAll) core.renderAll(state, root.localStorage);
     var nodes = document.querySelectorAll("[data-saved-items-count]");
-    if (state && typeof state.count === "number") {
-      for (var i = 0; i < nodes.length; i += 1) nodes[i].textContent = String(state.count);
-    }
+    if (!state) return;
+    var n = state.signedIn
+      ? (typeof state.count === "number" ? state.count : (state.items || []).length)
+      : guestShown(state);
+    state.count = n;
+    for (var i = 0; i < nodes.length; i += 1) nodes[i].textContent = String(n);
   }
-  function stateOf() {
-    return readLive() || {};
-  }
-  function dropCount(n) {
-    var state = readLive();
-    if (state && typeof state.count === "number") {
-      state.count = Math.max(0, state.count - n);
-      writeLive(state);
+  function syncCount() {
+    var live = readLive();
+    if (!live) return;
+    if (live.signedIn) {
+      var items = pageApi.state.items || [];
+      var hide = stage.ids();
+      var n = 0;
+      for (var i = 0; i < items.length; i += 1) if (!hide[String(items[i].p)]) n += 1;
+      live.items = items;
+      live.count = n;
+    } else {
+      live.count = guestShown(live);
     }
+    writeLive(live);
   }
   function redraw() {
     if (pageApi.redraw) pageApi.redraw();
@@ -73,44 +92,46 @@
     var bar = document.querySelector("[data-saved-items-undo-bar]");
     if (bar) bar.hidden = true;
   }
+  function reconcile(result, pending, silent) {
+    if (!result || result.empty) return result || { ok: true, empty: true };
+    if (!result.ok && !silent) {
+      syncCount();
+      redraw();
+      var page = pageNode();
+      var message = text(page, "remove-failed", "Could not remove saved items. Please try again.");
+      var status = page && page.querySelector("[data-saved-items-page-status]");
+      if (status) { status.hidden = false; status.textContent = message; }
+      announce(message);
+    } else if (result.ok && pending) {
+      var gone = {};
+      var removed = result.removed || [];
+      for (var i = 0; i < removed.length; i += 1) gone[String(removed[i].p)] = true;
+      if (pending.signedIn) {
+        pageApi.state.items = (pageApi.state.items || []).filter(function (item) {
+          return !gone[String(item.p)];
+        });
+      }
+      syncCount();
+      redraw();
+    } else if (!result.ok && silent) {
+      syncCount();
+      redraw();
+    }
+    return result;
+  }
   function finishCommit(silent) {
     stopUndo();
     var pending = stage.current();
-    var count = pending && pending.entries ? pending.entries.length : 0;
-    return stage.commit({ silent: silent }).then(function (result) {
-      if (!result.ok && !silent) {
-        dropCount(-count);
-        redraw();
-        var page = pageNode();
-        var message = text(page, "remove-failed", "Could not remove saved items. Please try again.");
-        var status = page && page.querySelector("[data-saved-items-page-status]");
-        if (status) { status.hidden = false; status.textContent = message; }
-        announce(message);
-      } else if (result.ok && pending) {
-        var gone = {};
-        var removed = result.removed || [];
-        for (var i = 0; i < removed.length; i += 1) gone[String(removed[i].p)] = true;
-        if (pending.signedIn) {
-          pageApi.state.items = (pageApi.state.items || []).filter(function (item) {
-            return !gone[String(item.p)];
-          });
-        }
-        var live = readLive();
-        if (live) {
-          live.count = pending.signedIn
-            ? pageApi.state.items.length
-            : root.SavedItems.readGuestList(pending.marketKey, root.localStorage).length;
-          if (pending.signedIn) live.items = pageApi.state.items;
-          writeLive(live);
-        }
-        redraw();
-      }
-      return result;
-    });
+    return stage.commit({ silent: silent, keepalive: silent }).then(
+      function (result) { return reconcile(result, pending, silent); },
+      function () { return reconcile({ ok: false }, pending, silent); },
+    );
   }
   function armUndo() {
     stopUndo();
     undoLeft = WINDOW_MS;
+    focusHeld = false;
+    hoverHeld = false;
     undoPaused = false;
     var bar = document.querySelector("[data-saved-items-undo-bar]");
     if (bar) bar.hidden = false;
@@ -126,52 +147,67 @@
     undoTimer = setTimeout(tick, 200);
     focusUndo();
   }
-  function applyStage(entries) {
+  function applyNow(entries) {
     var page = pageNode();
-    var state = stateOf();
-    function go() {
-      stage.stage({
-        marketKey: state.marketKey,
-        signedIn: state.signedIn,
-        occurredAt: new Date().toISOString(),
-        locale: state.locale || (page && page.getAttribute("data-locale")),
-        proxyPath: state.proxyPath,
-        entries: entries,
-      });
-      dropCount(entries.length);
-      if (root.SavedItemsPageManage && root.SavedItemsPageManage.clearSelection) {
-        root.SavedItemsPageManage.clearSelection();
-      }
-      redraw();
-      armUndo();
-      return { ok: true };
+    var state = readLive() || {};
+    stage.stage({
+      marketKey: state.marketKey,
+      signedIn: state.signedIn,
+      occurredAt: new Date().toISOString(),
+      locale: state.locale || (page && page.getAttribute("data-locale")),
+      proxyPath: state.proxyPath,
+      entries: entries,
+    });
+    syncCount();
+    if (root.SavedItemsPageManage && root.SavedItemsPageManage.clearSelection) {
+      root.SavedItemsPageManage.clearSelection();
     }
-    if (!stage.current()) return Promise.resolve(go());
+    redraw();
+    armUndo();
+    return { ok: true };
+  }
+  function applyWait(entries) {
+    if (!stage.current() && !stage.busy()) return applyNow(entries);
     return finishCommit(false).then(function (previous) {
       if (previous && previous.ok === false) { redraw(); return previous; }
-      return go();
+      return applyNow(entries);
     });
+  }
+  function applyStage(entries) {
+    if (!queued && !stage.current() && !stage.busy()) return Promise.resolve(applyNow(entries));
+    queued += 1;
+    var run = tail.then(function () { return applyWait(entries); });
+    tail = run.then(
+      function () { queued -= 1; },
+      function () { queued -= 1; },
+    );
+    return run;
   }
   function undo() {
     var pending = stage.restore();
     stopUndo();
-    if (pending && pending.entries) dropCount(-pending.entries.length);
+    syncCount();
     redraw();
-    announce(text(pageNode(), "undone", "Removal undone"));
+    if (pending) announce(text(pageNode(), "undone", "Removal undone"));
+  }
+  function syncPause() {
+    undoPaused = focusHeld || hoverHeld;
+    undoTick = Date.now();
   }
   function bindPause(page) {
     var undoBtn = page.querySelector("[data-saved-items-undo]");
     if (!undoBtn || undoBtn.getAttribute("data-pause-bound") === "true") return;
     undoBtn.setAttribute("data-pause-bound", "true");
-    undoBtn.addEventListener("focus", function () { undoPaused = true; });
-    undoBtn.addEventListener("mouseenter", function () { undoPaused = true; });
-    undoBtn.addEventListener("blur", function () { undoPaused = false; undoTick = Date.now(); });
-    undoBtn.addEventListener("mouseleave", function () { undoPaused = false; undoTick = Date.now(); });
+    undoBtn.addEventListener("focus", function () { focusHeld = true; syncPause(); });
+    undoBtn.addEventListener("mouseenter", function () { hoverHeld = true; syncPause(); });
+    undoBtn.addEventListener("blur", function () { focusHeld = false; syncPause(); });
+    undoBtn.addEventListener("mouseleave", function () { hoverHeld = false; syncPause(); });
   }
   root.SavedItemsPageUndo = {
     applyStage: applyStage,
     undo: undo,
     commit: finishCommit,
+    reconcile: reconcile,
     stopUndo: stopUndo,
     bindPause: bindPause,
     paused: function () { return undoPaused; },

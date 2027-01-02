@@ -337,7 +337,7 @@ export async function handleSaveRequest(
       stored.parsed,
     );
     return Response.json({
-      items: idsOnly(result.list),
+      items: stateItems(result.list),
       count: result.list.length,
       removed: result.removed
         ? { p: result.removed.p, v: result.removed.v }
@@ -637,7 +637,7 @@ export async function handleSizeRequest(
       input.marketKey,
     );
     return Response.json({
-      items: idsOnly(list),
+      items: stateItems(list),
       count: list.length,
       removed: null,
     });
@@ -666,12 +666,14 @@ function stateItems(list: SavedItem[]): Array<{
   v: string | null;
   t: string;
   pr: SavedItemPrice | null;
+  w: string | null;
 }> {
   return list.map((item) => ({
     p: String(item.p),
     v: item.v == null ? null : String(item.v),
     t: item.t,
     pr: item.pr,
+    w: item.w ?? null,
   }));
 }
 

@@ -42,7 +42,7 @@
       price_amount: price && price.amount ? String(price.amount) : null,
       price_currency: price && price.currency ? String(price.currency) : null,
       language: input.language ? String(input.language) : "",
-      surface: input.surface ? String(input.surface) : "",
+      surface: input.surface == null ? null : String(input.surface),
     };
   }
 
@@ -133,25 +133,6 @@
     }
   }
 
-  function onRemoveMany(url, body, response) {
-    var current = state() || {};
-    if (proxyOp(url) !== "remove-many" || !response || !response.ok) return;
-    var copy = response.clone ? response.clone() : response;
-    copy.json().then(function (payload) {
-      var removed = (payload && payload.removed) || [];
-      for (var i = 0; i < removed.length; i += 1) {
-        item("saved_items:remove", {
-          productId: removed[i].p,
-          variantId: removed[i].v,
-          marketKey: (body && body.marketKey) || current.marketKey,
-          priceWhenSaved: removed[i].pr,
-          language: (body && body.locale) || languageOf(current),
-          surface: removed[i].w || (body && body.surface) || "saved-page",
-        });
-      }
-    }).catch(function () {});
-  }
-
   var originalFetch = root.fetch;
   if (typeof originalFetch === "function") {
     root.fetch = function (input, init) {
@@ -165,7 +146,6 @@
       return originalFetch.apply(this, arguments).then(function (response) {
         if (response && response.ok && body) {
           onProxy(url, body);
-          onRemoveMany(url, body, response);
         }
         return response;
       });

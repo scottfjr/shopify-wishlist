@@ -34,6 +34,7 @@
       failedWrite: text("failed-write"),
       retry: text("retry"),
       move: text("move"),
+      select: text("select"),
     };
   }
 
@@ -202,8 +203,8 @@
       '">' +
       '<label class="saved-items-page__select"><input type="checkbox" data-saved-items-select data-product-id="' +
       escapeHtml(item.p) +
-      '" aria-label="Select ' +
-      headingTag.replace(/<[^>]+>/g, "") +
+      '" aria-label="' +
+      escapeHtml(String(strings.select || "").replace(/\{product\}/g, headingTag.replace(/<[^>]+>/g, ""))) +
       '"></label>' +
       imageTag +
       '<div class="saved-items-page__body"><h2>' +

@@ -74,7 +74,6 @@ export async function recordSavedItemsRemoved(
     await enqueueRemovedItem(context, item, "shopper", {
       occurredAt,
       skipSummary: true,
-      titleFromEntry: true,
     });
   }
   if (items.length) {

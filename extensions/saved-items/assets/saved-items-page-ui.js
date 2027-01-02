@@ -122,11 +122,21 @@
         variantId: variantId,
         surface: "saved-page",
         priceWhenSaved: price,
-      }).then(function () {
+      }).then(function (result) {
+        var stored = null;
+        var rows = (result && result.items) || [];
+        for (var s = 0; s < rows.length; s += 1) {
+          if (String(rows[s].p) === String(productId)) stored = rows[s];
+        }
         pageState.items = pageState.items.map(function (item) {
-          return item.p === String(productId)
-            ? { p: item.p, v: String(variantId), t: item.t, pr: price, w: item.w }
-            : item;
+          if (item.p !== String(productId)) return item;
+          return {
+            p: item.p,
+            v: stored && "v" in stored ? stored.v : String(variantId),
+            t: stored && stored.t ? stored.t : item.t,
+            pr: stored && "pr" in stored ? stored.pr : price,
+            w: stored && "w" in stored ? stored.w : item.w,
+          };
         });
         syncEmbed(pageState.items, pageState.items.length);
         render(page, state, storage);

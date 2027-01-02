@@ -102,8 +102,9 @@
     <div data-saved-items-undo-bar hidden>
       <button type="button" data-saved-items-undo>{{ "saved_page_undo" | t }}</button>
     </div>
-    <dialog data-saved-items-dialog hidden aria-modal="true" role="alertdialog">
-      <p data-saved-items-dialog-copy></p>
+    <dialog data-saved-items-dialog hidden aria-modal="true" role="alertdialog" aria-labelledby="saved-items-dialog-title" aria-describedby="saved-items-dialog-copy">
+      <h2 id="saved-items-dialog-title" data-saved-items-dialog-title>{{ "saved_page_dialog_title" | t }}</h2>
+      <p id="saved-items-dialog-copy" data-saved-items-dialog-copy></p>
       <button type="button" data-saved-items-dialog-remove></button>
       <button type="button" data-saved-items-dialog-keep>{{ "saved_page_keep_them" | t }}</button>
     </dialog>
@@ -127,6 +128,13 @@
     <span data-label-remove-failed>{{ "saved_page_remove_failed" | t }}</span>
     <span data-label-undo-announce>{{ "saved_page_undo_announce" | t }}</span>
     <span data-label-undone>{{ "saved_page_undone" | t }}</span>
+    <span data-label-select>{{ "saved_page_select" | t }}</span>
+    <span data-label-selected-count>{{ "saved_page_selected_count" | t }}</span>
+    <span data-label-dialog-title>{{ "saved_page_dialog_title" | t }}</span>
+    <span data-label-dialog-selected>{{ "saved_page_dialog_selected" | t }}</span>
+    <span data-label-dialog-unavailable>{{ "saved_page_dialog_unavailable" | t }}</span>
+    <span data-label-dialog-remove>{{ "saved_page_dialog_remove" | t }}</span>
+    <span data-label-keep>{{ "saved_page_keep_them" | t }}</span>
     <span data-label-move>{{ label_move }}</span>
     <span data-label-choose-size>{{ "saved_page_choose_size" | t }}</span>
     <span data-label-moved>{{ "saved_page_moved_to_bag" | t }}</span>

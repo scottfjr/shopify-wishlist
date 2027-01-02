@@ -85,14 +85,11 @@ async function enqueueEvent(
     sourceOverride?: string;
     occurredAt?: string;
     skipSummary?: boolean;
-    titleFromEntry?: boolean;
   },
 ): Promise<void> {
-  // Page removals are built from the stored entry. The entry holds no title,
-  // so a deleted product's title goes out empty and nothing is looked up.
-  const title = options.titleFromEntry
-    ? null
-    : await readProductTitle(context.admin, item.p);
+  // Other removal fields come from the stored entry. The title is looked up
+  // at enqueue, as /remove does, and stays empty when the product is gone.
+  const title = await readProductTitle(context.admin, item.p);
   const language = await resolveLanguage(
     context.admin,
     context.marketKey,
@@ -226,7 +223,6 @@ export async function enqueueRemovedItem(
     historical?: boolean;
     occurredAt?: string;
     skipSummary?: boolean;
-    titleFromEntry?: boolean;
   },
 ): Promise<void> {
   await safeEnqueue(
@@ -237,7 +233,6 @@ export async function enqueueRemovedItem(
         removalReason: reason,
         occurredAt: options?.occurredAt,
         skipSummary: options?.skipSummary === true,
-        titleFromEntry: options?.titleFromEntry === true,
       }),
   );
 }

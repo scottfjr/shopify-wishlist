@@ -41,10 +41,12 @@ Guest actions publish on the same basis as signed-in actions.
 - `size_selected`
 - `price_amount` and `price_currency` (`null` where unknown)
 - `language`
-- `surface` (the stored `w` value), on remove events as well as saves
+- `surface` (the stored `w` value), on remove events as well as saves.
+  On a remove event, `surface` is the stored `w` exactly, and `null`
+  when the entry has no `w`.
 
 Every field is present. `null` is permitted only for `variant_id`,
-`price_amount` and `price_currency`.
+`price_amount`, `price_currency`, and `surface` on remove events.
 
 The page-view event carries `event_id`, `schema_version`, `market_key`
 and `language`. Every field is present.
@@ -159,7 +161,7 @@ function validateItem(data) {
     return "price_currency";
   }
   if (typeof data.language !== "string") return "language";
-  if (typeof data.surface !== "string") return "surface";
+  if (data.surface != null && typeof data.surface !== "string") return "surface";
   return null;
 }
 

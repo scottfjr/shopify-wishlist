@@ -208,7 +208,6 @@ describe("brief 20 remove-many", () => {
     expect(enqueueRemovedMock.mock.calls[0]?.[3]).toMatchObject({
       occurredAt: "2026-12-22T12:00:00.000Z",
       skipSummary: true,
-      titleFromEntry: true,
     });
     expect(enqueueSummaryMock).toHaveBeenCalledTimes(1);
     expect(enqueueSummaryMock.mock.calls[0]?.[1]).toBe(

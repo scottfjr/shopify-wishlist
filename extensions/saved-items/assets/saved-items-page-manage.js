@@ -10,6 +10,18 @@
   var lastCount = -1;
   var opener = null;
   function pageNode() { return document.querySelector("[data-saved-items-page]"); }
+  function text(name) {
+    var page = pageNode();
+    var labels = page && page.querySelector("[data-saved-items-page-labels]");
+    var rootNode = labels ? labels.content || labels : page;
+    var node = rootNode && rootNode.querySelector("[data-label-" + name + "]");
+    return (node && node.textContent) || "";
+  }
+  function fill(template, values) {
+    return String(template || "").replace(/\{(\w+)\}/g, function (_, key) {
+      return values[key] == null ? "" : String(values[key]);
+    });
+  }
   function announce(message) {
     var core = root.SavedItemsUICore;
     if (core && core.announce) core.announce(message);
@@ -48,7 +60,7 @@
     if (bar) bar.hidden = !ids.length;
     var count = page.querySelector("[data-saved-items-selection-count]");
     if (count) count.textContent = String(ids.length);
-    if (ids.length !== lastCount) announce(ids.length ? ids.length + " selected" : "");
+    if (ids.length !== lastCount) announce(fill(text("selected-count"), { count: ids.length }));
     lastCount = ids.length;
   }
   function clearSelection() {
@@ -62,14 +74,16 @@
     return Boolean(dialog && !dialog.hidden);
   }
   function visibleKey() {
-    return visibleItems().map(function (item) { return item.p; }).join(",");
+    return visibleItems().map(function (item) {
+      return item.p + ":" + (pageApi.state.details[item.p] ? "1" : "0");
+    }).join(",");
   }
   function syncChecks() {
     var boxes = document.querySelectorAll("[data-saved-items-select]");
     for (var i = 0; i < boxes.length; i += 1) {
       var id = boxes[i].getAttribute("data-product-id");
       boxes[i].checked = Boolean(selected[id]);
-      boxes[i].setAttribute("aria-label", "Select " + productName(id));
+      boxes[i].setAttribute("aria-label", fill(text("select"), { product: productName(id) }));
     }
     var ids = selectedIds();
     for (var j = 0; j < ids.length; j += 1) {
@@ -133,15 +147,16 @@
       var copy = dialog.querySelector("[data-saved-items-dialog-copy]");
       var keep = dialog.querySelector("[data-saved-items-dialog-keep]");
       var remove = dialog.querySelector("[data-saved-items-dialog-remove]");
-      var noun = kind === "unavailable" ? "unavailable" : "selected";
-      if (copy) copy.textContent = "Remove " + entries.length + " " + noun + " items? You can undo this straight after.";
-      if (remove) remove.textContent = "Remove " + entries.length + " items";
-      if (keep) keep.textContent = "Keep them";
+      var title = dialog.querySelector("[data-saved-items-dialog-title]");
+      if (title) title.textContent = text("dialog-title");
+      if (copy) copy.textContent = fill(text(kind === "unavailable" ? "dialog-unavailable" : "dialog-selected"), { count: entries.length });
+      if (remove) remove.textContent = fill(text("dialog-remove"), { count: entries.length });
+      if (keep) keep.textContent = text("keep");
       dialog.hidden = false;
       if (dialog.showModal) dialog.showModal();
       if (keep) keep.focus();
     }
-    if (!stage.current()) { show(); return; }
+    if (!stage.current() && !stage.busy()) { show(); return; }
     undoApi.commit(false).then(function (previous) {
       if (previous && previous.ok === false) return;
       show();
