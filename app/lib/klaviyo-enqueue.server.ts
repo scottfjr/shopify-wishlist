@@ -84,9 +84,15 @@ async function enqueueEvent(
     removalReason?: RemovalReason;
     sourceOverride?: string;
     occurredAt?: string;
+    skipSummary?: boolean;
+    titleFromEntry?: boolean;
   },
 ): Promise<void> {
-  const title = await readProductTitle(context.admin, item.p);
+  // Page removals are built from the stored entry. The entry holds no title,
+  // so a deleted product's title goes out empty and nothing is looked up.
+  const title = options.titleFromEntry
+    ? null
+    : await readProductTitle(context.admin, item.p);
   const language = await resolveLanguage(
     context.admin,
     context.marketKey,
@@ -140,6 +146,7 @@ async function enqueueEvent(
     }
     return;
   }
+  if (options.skipSummary) return;
   const summaryEnvelope = {
     write: "profile_summary",
     customerId,
@@ -215,7 +222,12 @@ export async function enqueueRemovedItem(
   context: EnqueueContext,
   item: SavedItem,
   reason: RemovalReason,
-  options?: { historical?: boolean; occurredAt?: string },
+  options?: {
+    historical?: boolean;
+    occurredAt?: string;
+    skipSummary?: boolean;
+    titleFromEntry?: boolean;
+  },
 ): Promise<void> {
   await safeEnqueue(
     context,
@@ -224,8 +236,46 @@ export async function enqueueRemovedItem(
         historical: options?.historical === true,
         removalReason: reason,
         occurredAt: options?.occurredAt,
+        skipSummary: options?.skipSummary === true,
+        titleFromEntry: options?.titleFromEntry === true,
       }),
   );
+}
+
+export async function enqueueProfileSummary(
+  context: EnqueueContext,
+  occurredAt?: string,
+): Promise<void> {
+  await safeEnqueue(context, async () => {
+    const customerId = canonicalCustomerId(context.customerId);
+    const stamp = occurredAt ?? new Date().toISOString();
+    const summaryId = randomUUID();
+    try {
+      await enqueueOutboxEntry(context.admin, {
+        messageType: "profile_summary",
+        eventType: "profile_summary",
+        payload: { market: context.marketKey },
+        customerId,
+        marketKey: context.marketKey,
+        occurredAt: stamp,
+        languageSource: "background",
+        eventId: summaryId,
+      });
+    } catch (error) {
+      logError("klaviyo_enqueue_failed", {
+        error: enqueueFailureMessage(error),
+        envelope: {
+          write: "profile_summary",
+          customerId,
+          eventId: summaryId,
+          occurredAt: stamp,
+          metric: "profile_summary",
+          payload: { market: context.marketKey },
+          marketKey: context.marketKey,
+        },
+      });
+    }
+  });
 }
 
 export async function enqueueMovedToBag(

@@ -1,6 +1,7 @@
 import type { AdminGraphqlClient } from "./admin";
 import {
   enqueueMovedToBag,
+  enqueueProfileSummary,
   enqueueRemovedItem,
   enqueueSavedItem,
   itemFromSave,
@@ -52,6 +53,33 @@ export async function recordSavedItemRemoved(
     item,
     "shopper",
   );
+}
+
+export async function recordSavedItemsRemoved(
+  admin: AdminGraphqlClient,
+  customerId: string,
+  marketKey: string,
+  items: SavedItem[],
+  occurredAt: string,
+  locale?: string | null,
+): Promise<void> {
+  const context: EnqueueContext = {
+    admin,
+    customerId,
+    marketKey,
+    locale,
+    languageSource: "shopper",
+  };
+  for (const item of items) {
+    await enqueueRemovedItem(context, item, "shopper", {
+      occurredAt,
+      skipSummary: true,
+      titleFromEntry: true,
+    });
+  }
+  if (items.length) {
+    await enqueueProfileSummary(context, occurredAt);
+  }
 }
 
 export async function recordSavedItemRemovedOldest(

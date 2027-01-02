@@ -536,6 +536,77 @@ export async function removeItem(
   });
 }
 
+export type SavedItemMatch = {
+  p: string;
+  v: string | null;
+  t: string;
+};
+
+function sameIdentity(entry: SavedItem, match: SavedItemMatch): boolean {
+  const entryVariant = entry.v == null || entry.v === "" ? null : String(entry.v);
+  const matchVariant = match.v == null || match.v === "" ? null : String(match.v);
+  return (
+    String(entry.p) === String(match.p) &&
+    entryVariant === matchVariant &&
+    entry.t === match.t
+  );
+}
+
+// Targeted commit: remove an entry only when product, size and saved date
+// still match what was staged. A re-save or size change wins and is kept.
+export async function removeMatchingItems(
+  admin: AdminGraphqlClient,
+  customerId: string,
+  marketKey: string,
+  matches: SavedItemMatch[],
+): Promise<{ list: SavedItem[]; removed: SavedItem[] }> {
+  await ensureListDefinition(admin, marketKey);
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= MAX_WRITE_ATTEMPTS; attempt += 1) {
+    const stored = await readStoredList(admin, customerId, marketKey);
+    const removed: SavedItem[] = [];
+    const next = stored.items.filter((entry) => {
+      const matched = matches.some((match) => sameIdentity(entry, match));
+      if (matched) removed.push(entry);
+      return !matched;
+    });
+    const items = next.map(withUtcSavedAt);
+    const sameItems = serializeList(stored.items) === serializeList(items);
+    if (sameItems && (stored.rawValue !== null || items.length === 0)) {
+      return { list: newestFirst(stored.items), removed };
+    }
+
+    try {
+      const outcome = await writeStoredList(admin, stored, items);
+      if (outcome === "written") {
+        return { list: newestFirst(items), removed };
+      }
+    } catch (error) {
+      lastError = error;
+      if (error instanceof SavedItemsError && error.message.includes("byte guard")) {
+        throw error;
+      }
+      logError("saved_items_write_failed", {
+        customerId,
+        marketKey,
+        attempt,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      throw error;
+    }
+  }
+
+  logError("saved_items_compare_and_set_exhausted", {
+    customerId,
+    marketKey,
+    attempts: MAX_WRITE_ATTEMPTS,
+    error: lastError instanceof Error ? lastError.message : "stale write",
+  });
+  throw new SavedItemsError(
+    "saved-items write failed after 3 compare-and-set attempts",
+  );
+}
+
 // Size change keeps the saved instant so the entry stays in the same
 // newest-first position (Brief #4 AC-5). The price when saved is the new
 // variant's price, or null when that price cannot be determined.
