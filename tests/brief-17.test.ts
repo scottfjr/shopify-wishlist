@@ -76,6 +76,8 @@ function hardeningAdmin(options?: {
   failDeletingMarkReadOnce: boolean;
   deletingMarkWrites: number;
   failTombstoneRead: boolean;
+  shopDomainReads: number;
+  failShopDomainAfter: number | null;
   tombstoneCreates: number;
   failTombstoneUpdate: boolean;
 } {
@@ -103,6 +105,8 @@ function hardeningAdmin(options?: {
     failDeletingMarkReadOnce: boolean;
     deletingMarkWrites: number;
     failTombstoneRead: boolean;
+    shopDomainReads: number;
+    failShopDomainAfter: number | null;
     tombstoneCreates: number;
     failTombstoneUpdate: boolean;
   } = {
@@ -116,6 +120,8 @@ function hardeningAdmin(options?: {
     failDeletingMarkReadOnce: Boolean(options?.failDeletingMarkReadOnce),
     deletingMarkWrites: 0,
     failTombstoneRead: Boolean(options?.failTombstoneRead),
+    shopDomainReads: 0,
+    failShopDomainAfter: null,
     tombstoneCreates: 0,
     failTombstoneUpdate: Boolean(options?.failTombstoneUpdate),
     async graphql(query, request) {
@@ -156,6 +162,15 @@ function hardeningAdmin(options?: {
         });
       }
       if (query.includes("ErasureTombstoneShop") || query.includes("KlaviyoOutboxShop") || query.includes("KlaviyoFaultShop")) {
+        if (query.includes("ErasureTombstoneShop")) {
+          admin.shopDomainReads += 1;
+          if (
+            admin.failShopDomainAfter != null &&
+            admin.shopDomainReads > admin.failShopDomainAfter
+          ) {
+            throw new Error("shop domain unreadable");
+          }
+        }
         return json({
           shop: { id: "gid://shopify/Shop/1", myshopifyDomain: SHOP },
         });
@@ -1471,6 +1486,25 @@ describe("Brief #17 hardening", () => {
     release();
     await draining;
     expect(sent).toEqual([]);
+    expect(admin.rows).toHaveLength(0);
+  });
+
+  it("deletes unsent when the shop domain cannot be read again after a hit", async () => {
+    process.env.KLAVIYO_API_KEY = "pk_test";
+    const sent: string[] = [];
+    setKlaviyoTransportForTests(async (url) => {
+      sent.push(url);
+      return { status: 202, body: "", retryAfterMs: null };
+    });
+    const admin = hardeningAdmin({
+      rows: [pendingRow("evt-domain", "event")],
+    });
+    await writeErasureTombstone(admin, "42");
+    await markErasureTombstoneCompleted(admin, "42");
+    admin.failShopDomainAfter = admin.shopDomainReads + 1;
+    await drainKlaviyoOutbox(admin);
+    expect(sent).toEqual([]);
+    expect(admin.deletingMarkWrites).toBeGreaterThan(0);
     expect(admin.rows).toHaveLength(0);
   });
 });

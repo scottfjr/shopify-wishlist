@@ -41,7 +41,6 @@ import {
 import { isDefinitionBlockedError } from "./definition-create.server";
 import {
   checkErasureTombstone,
-  erasureTombstoneShopDomain,
   noteTombstoneHits,
   sweepExpiredErasureTombstones,
   withTombstoneLock,
@@ -549,13 +548,16 @@ async function settleRow(
     }
 
     const tombstone = await checkErasureTombstone(admin, entry.customerId);
-    if (tombstone === "unreadable") {
+    if (tombstone.result === "unreadable") {
       // Unreadable is a barrier, never absence. Leave the entry pending.
       return "blocked";
     }
-    if (tombstone === "hit") {
+    if (tombstone.result === "hit") {
       await waitForTombstoneHitPauseForTests();
-      const domain = await erasureTombstoneShopDomain(admin);
+      // The initial check already resolved the shop domain. Reuse it so
+      // no further Admin API read stands between the hit and the lock.
+      const domain = tombstone.domain;
+      if (!domain) return "blocked";
       return withTombstoneLock(domain, async () => {
         await checkErasureTombstone(admin, entry.customerId);
         // A hit observed during this entry's processing stays adjudicated

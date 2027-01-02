@@ -181,12 +181,6 @@ export function erasureTombstoneHash(
     .digest("hex");
 }
 
-export async function erasureTombstoneShopDomain(
-  admin: AdminGraphqlClient,
-): Promise<string> {
-  return shopDomain(admin);
-}
-
 async function shopDomain(admin: AdminGraphqlClient): Promise<string> {
   const data = await adminJson<{ shop: { myshopifyDomain: string } }>(
     admin,
@@ -370,12 +364,17 @@ export async function markErasureTombstoneCompleted(
   });
 }
 
+export type TombstoneCheckResult = {
+  result: TombstoneCheck;
+  domain: string | null;
+};
+
 export async function checkErasureTombstone(
   admin: AdminGraphqlClient,
   customerId: string | null,
-): Promise<TombstoneCheck> {
+): Promise<TombstoneCheckResult> {
   const secret = currentSecret();
-  if (!secret || !customerId) return "unreadable";
+  if (!secret || !customerId) return { result: "unreadable", domain: null };
   try {
     await ensureErasureTombstoneDefinition(admin);
     const domain = await shopDomain(admin);
@@ -384,14 +383,14 @@ export async function checkErasureTombstone(
     if (previous) hashes.push(erasureTombstoneHash(previous, domain, customerId));
     for (const hash of hashes) {
       const found = await readTombstone(admin, hash);
-      if (found) return "hit";
+      if (found) return { result: "hit", domain };
     }
-    return "miss";
+    return { result: "miss", domain };
   } catch (error) {
     logError("erasure_tombstone_unreadable", {
       error: error instanceof Error ? error.message : String(error),
     });
-    return "unreadable";
+    return { result: "unreadable", domain: null };
   }
 }
 
