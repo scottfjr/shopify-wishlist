@@ -32,10 +32,17 @@ function git(cwd: string, args: string[]) {
   }
 }
 
-function writeToml(dir: string, clientId: string) {
+function writeToml(dir: string, clientId: string, newline = "\n") {
   writeFileSync(
     join(dir, "shopify.app.toml"),
-    `name = "Saved Items"\nclient_id = "${clientId}"\n`,
+    `name = "Saved Items"${newline}client_id = "${clientId}"${newline}`,
+  );
+}
+
+function writeTomlLine(dir: string, clientIdLine: string) {
+  writeFileSync(
+    join(dir, "shopify.app.toml"),
+    `name = "Saved Items"\n${clientIdLine}\n`,
   );
 }
 
@@ -84,10 +91,40 @@ describe("verify-toml client_id guard", () => {
     );
   });
 
+  it("fails when a committed empty client_id has a trailing quoted comment", () => {
+    const dir = makeRepo("placeholder");
+    writeTomlLine(dir, 'client_id = "" # was "old"');
+    git(dir, ["add", "shopify.app.toml"]);
+    git(dir, ["commit", "-m", "empty with comment"]);
+    const diff = spawnSync("git", ["diff", "HEAD", "--quiet", "--", "shopify.app.toml"], {
+      cwd: dir,
+      encoding: "utf8",
+    });
+    expect(diff.status).toBe(0);
+    const result = runVerify(dir);
+    expect(result.status).not.toBe(0);
+    expect(result.stdout + result.stderr).toMatch(/client_id is empty/);
+  });
+
+  it("passes a clean CRLF working copy of a committed TOML", () => {
+    const dir = makeRepo("committed-public-id");
+    git(dir, ["config", "core.autocrlf", "true"]);
+    writeToml(dir, "committed-public-id", "\r\n");
+    const diff = spawnSync("git", ["diff", "HEAD", "--quiet", "--", "shopify.app.toml"], {
+      cwd: dir,
+      encoding: "utf8",
+    });
+    expect(diff.status).toBe(0);
+    const result = runVerify(dir);
+    expect(result.status).toBe(0);
+  });
+
   it("keeps the PowerShell guard on the same empty and HEAD checks", () => {
     const script = readFileSync(join(root, "scripts/verify-toml.ps1"), "utf8");
     expect(script).toMatch(/client_id is empty/);
     expect(script).toMatch(/client_id differs from HEAD/);
     expect(script).toMatch(/git show HEAD:shopify\.app\.toml/);
+    expect(script).toMatch(/\^client_id = "\(\[\^"\]\*\)"/);
+    expect(script).toMatch(/-cne/);
   });
 });

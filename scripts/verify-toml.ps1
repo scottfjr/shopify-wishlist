@@ -12,7 +12,7 @@ if ($LASTEXITCODE -ne 0) {
 
 function Get-ShopifyAppClientId([string]$Text) {
   foreach ($line in ($Text -split "`r?`n")) {
-    if ($line -match '^client_id = "(.*)"$') {
+    if ($line -match '^client_id = "([^"]*)"$') {
       return $Matches[1]
     }
   }
@@ -28,7 +28,7 @@ if ([string]::IsNullOrEmpty($workingClientId)) {
   exit 1
 }
 
-if ($workingClientId -ne $committedClientId) {
+if ($workingClientId -cne $committedClientId) {
   Write-Output "shopify.app.toml client_id differs from HEAD."
   Write-Output "Restore the committed file with: git checkout HEAD -- shopify.app.toml"
   exit 1
