@@ -81,6 +81,8 @@ npx shopify app config link
 npx shopify app dev
 ```
 
+A create-or-connect prompt during ordinary commands is now unexpected and means the `client_id` is missing or the wrong config is active — stop and restore rather than link.
+
 `shopify app config link` asks you to log in and pick or create the
 Partner app. The committed file leaves `client_id` empty, so link runs
 first and fills it. Link pulls dashboard configuration over the local

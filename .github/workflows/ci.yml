@@ -38,4 +38,7 @@ jobs:
       - run: npx shopify app build --no-input --no-color
       # D-109: the CLI must not rewrite the committed app configuration.
       - run: git diff --exit-code -- shopify.app.toml
+      # D-113: the committed client_id must be present. After checkout the
+      # working file matches HEAD, so an empty value is a committed empty.
+      - run: bash scripts/verify-toml.sh
       - run: npm run test:e2e
