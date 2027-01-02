@@ -26,6 +26,7 @@ export function hardeningQueryResponse(
       data: {
         metaobjectDefinitionByType: {
           id: "gid://shopify/MetaobjectDefinition/tombstone",
+          fieldDefinitions: [{ key: "customer_hash" }, { key: "completed_at" }],
         },
       },
     });

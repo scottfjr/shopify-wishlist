@@ -2315,8 +2315,12 @@ and retries later (D-096). A missing or unreadable secret also raises
 `erasure_tombstone_secret_unreadable` in the health summary.
 
 Tombstones are kept for 30 days after erasure completion and swept on
-app activity. The completion time is stored on the tombstone when the
-erasure completes. Shop deletion destroys the tombstone records. The
+app activity. The completion time is stored on the tombstone only after
+the erasure job's complete update has succeeded, and a later completion
+for the same customer overwrites any earlier timestamp. If that
+completion-marking write fails, the tombstone keeps a null or earlier
+`completed_at`. A null completion time is never swept, and the hash
+keeps blocking the drain. Shop deletion destroys the tombstone records. The
 per-shop key is derived from the shared environment secret and the
 shop domain and cannot be destroyed independently; with no records it
 is inert. Rotating the shared secret, keeping the previous key until

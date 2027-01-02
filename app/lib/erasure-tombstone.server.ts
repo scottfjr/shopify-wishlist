@@ -1,6 +1,9 @@
 import { createHmac } from "node:crypto";
 import { adminJson, type AdminGraphqlClient } from "./admin";
-import { settleDefinitionCreate } from "./definition-create.server";
+import {
+  DefinitionBlockedError,
+  settleDefinitionCreate,
+} from "./definition-create.server";
 import { canonicalCustomerId } from "./klaviyo-outbox.server";
 import { logError, logInfo } from "./log.server";
 
@@ -11,9 +14,14 @@ export const ERASURE_TOMBSTONE_SECRET_FAULT =
 
 const DEFINITION_QUERY = `#graphql
   query ErasureTombstoneDefinition($type: String!) {
-    metaobjectDefinitionByType(type: $type) { id }
+    metaobjectDefinitionByType(type: $type) {
+      id
+      fieldDefinitions { key }
+    }
   }
 `;
+
+const TOMBSTONE_FIELD_KEYS = ["customer_hash", "completed_at"] as const;
 
 const CREATE_DEFINITION = `#graphql
   mutation EnsureErasureTombstoneDefinition(
@@ -125,9 +133,28 @@ export async function ensureErasureTombstoneDefinition(
   admin: AdminGraphqlClient,
 ): Promise<void> {
   const existing = await adminJson<{
-    metaobjectDefinitionByType: { id: string } | null;
+    metaobjectDefinitionByType: {
+      id: string;
+      fieldDefinitions?: Array<{ key: string }>;
+    } | null;
   }>(admin, DEFINITION_QUERY, { type: ERASURE_TOMBSTONE_TYPE });
-  if (existing.metaobjectDefinitionByType?.id) return;
+  if (existing.metaobjectDefinitionByType?.id) {
+    const present = new Set(
+      (existing.metaobjectDefinitionByType.fieldDefinitions ?? []).map(
+        (field) => field.key,
+      ),
+    );
+    const missing = TOMBSTONE_FIELD_KEYS.filter((key) => !present.has(key));
+    if (missing.length) {
+      const firstMessage = `erasure tombstone definition is missing ${missing.join(", ")}`;
+      logError("definition_blocked", {
+        type: ERASURE_TOMBSTONE_TYPE,
+        error: firstMessage,
+      });
+      throw new DefinitionBlockedError(ERASURE_TOMBSTONE_TYPE, firstMessage);
+    }
+    return;
+  }
   const created = await adminJson<{
     metaobjectDefinitionCreate: {
       userErrors: Array<{ code?: string | null; message: string }>;
@@ -252,7 +279,6 @@ export async function markErasureTombstoneCompleted(
   if (!existing) {
     throw new Error("erasure tombstone write was not confirmed");
   }
-  if (existing.completedAt) return;
   const updated = await adminJson<{
     metaobjectUpdate: { userErrors: Array<{ message: string }> };
   }>(admin, UPDATE_ENTRY, {

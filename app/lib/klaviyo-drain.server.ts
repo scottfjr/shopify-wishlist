@@ -455,24 +455,28 @@ async function settleRateLimit(
   return "rate_limited";
 }
 
-async function retryTombstoneDeletions(
+async function retryDeletingRows(
   admin: AdminGraphqlClient,
   entries: OutboxEntry[],
 ): Promise<void> {
   for (const entry of entries) {
     if (entry.state.status !== "deleting" || !entry.customerId) continue;
-    const tombstone = await checkErasureTombstone(admin, entry.customerId);
-    if (tombstone !== "hit") continue;
+    // A deleting row was already adjudicated for deletion. Completing
+    // that deletion is safe even after the tombstone has expired.
     try {
       await deleteOutboxEntryConfirmed(admin, entry);
-      noteTombstoneHits(1);
     } catch (error) {
       logError("klaviyo_tombstone_delete_retry_failed", {
         error: error instanceof Error ? error.message : String(error),
-        handle: entry.handle,
       });
     }
   }
+}
+
+function emailsMatch(left: string | null, right: string | null): boolean {
+  const a = left?.trim().toLowerCase() ?? "";
+  const b = right?.trim().toLowerCase() ?? "";
+  return Boolean(a) && a === b;
 }
 
 async function settleRow(
@@ -522,8 +526,10 @@ async function settleRow(
         // the send scan.
         logError("klaviyo_tombstone_delete_failed", {
           error: error instanceof Error ? error.message : String(error),
-          handle: entry.handle,
         });
+        // A failed deletion is not progress. Returning continue would
+        // keep drainKlaviyoOutbox looping on an unchanged pending row.
+        return "blocked";
       }
       return "continue";
     }
@@ -548,6 +554,22 @@ async function settleRow(
         claimedAt: null,
       });
       return written ? "continue" : "blocked";
+    }
+
+    try {
+      const jobs = await listErasureJobs(admin);
+      const pendingEmail = jobs.some(
+        (job) =>
+          job.status === "pending" &&
+          job.customerId == null &&
+          emailsMatch(job.email, contact.email),
+      );
+      if (pendingEmail) return "blocked";
+    } catch (error) {
+      logError("klaviyo_erasure_job_unreadable", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return "blocked";
     }
 
     const claimed = await claimOutboxEntry(admin, entry.handle, "drain");
@@ -630,7 +652,7 @@ async function drainPass(admin: AdminGraphqlClient): Promise<PassResult> {
   }
   await sweepExpiredErasureTombstones(admin);
   let entries = await listOutboxEntries(admin);
-  await retryTombstoneDeletions(admin, entries);
+  await retryDeletingRows(admin, entries);
   entries = await listOutboxEntries(admin);
   await sweepSent(admin, entries, retention);
   let scanned = await listConsistentOutbox(admin);
