@@ -91,6 +91,49 @@ const SHOP_DOMAIN = `#graphql
 
 export type TombstoneCheck = "hit" | "miss" | "unreadable";
 
+const tombstoneLocks = new Map<string, Promise<void>>();
+let sweepListedPauseForTests: Promise<void> | null = null;
+let sweepListedForTests: (() => void) | null = null;
+
+export function pauseErasureTombstoneSweepForTests(
+  pause: Promise<void> | null,
+  onListed: (() => void) | null = null,
+): void {
+  sweepListedPauseForTests = pause;
+  sweepListedForTests = onListed;
+}
+
+async function withTombstoneLock<T>(
+  shop: string,
+  work: () => Promise<T>,
+): Promise<T> {
+  const previous = tombstoneLocks.get(shop) ?? Promise.resolve();
+  let release: () => void = () => undefined;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  tombstoneLocks.set(
+    shop,
+    previous.then(() => current),
+  );
+  await previous;
+  try {
+    return await work();
+  } finally {
+    release();
+  }
+}
+
+function stillExpired(
+  completedAt: string | null,
+  nowMs: number,
+): boolean {
+  if (!completedAt) return false;
+  const completed = Date.parse(completedAt);
+  if (!Number.isFinite(completed)) return false;
+  return nowMs - completed > ERASURE_TOMBSTONE_TTL_MS;
+}
+
 function envSecret(name: string): string | null {
   const value = (process.env[name] ?? "").trim();
   return value ? value : null;
@@ -229,41 +272,43 @@ export async function writeErasureTombstone(
   }
   await ensureErasureTombstoneDefinition(admin);
   const domain = await shopDomain(admin);
-  const hash = erasureTombstoneHash(secret, domain, customerId);
-  const existing = await readTombstone(admin, hash);
-  if (existing) {
-    if (existing.hash !== hash) {
+  await withTombstoneLock(domain, async () => {
+    const hash = erasureTombstoneHash(secret, domain, customerId);
+    const existing = await readTombstone(admin, hash);
+    if (existing) {
+      if (existing.hash !== hash) {
+        throw new Error("erasure tombstone write was not confirmed");
+      }
+      return;
+    }
+    const created = await adminJson<{
+      metaobjectCreate: {
+        metaobject: { id: string; handle: string } | null;
+        userErrors: Array<{ message: string }>;
+      };
+    }>(admin, CREATE_ENTRY, {
+      metaobject: {
+        type: ERASURE_TOMBSTONE_TYPE,
+        handle: hash,
+        fields: [{ key: "customer_hash", value: hash }],
+      },
+    });
+    if (
+      created.metaobjectCreate.userErrors.length ||
+      !created.metaobjectCreate.metaobject
+    ) {
+      const raced = await readTombstone(admin, hash);
+      if (raced?.hash === hash) return;
+      throw new Error(
+        created.metaobjectCreate.userErrors.map((error) => error.message).join("; ") ||
+          "erasure tombstone write was not confirmed",
+      );
+    }
+    const confirmed = await readTombstone(admin, hash);
+    if (confirmed?.hash !== hash) {
       throw new Error("erasure tombstone write was not confirmed");
     }
-    return;
-  }
-  const created = await adminJson<{
-    metaobjectCreate: {
-      metaobject: { id: string; handle: string } | null;
-      userErrors: Array<{ message: string }>;
-    };
-  }>(admin, CREATE_ENTRY, {
-    metaobject: {
-      type: ERASURE_TOMBSTONE_TYPE,
-      handle: hash,
-      fields: [{ key: "customer_hash", value: hash }],
-    },
   });
-  if (
-    created.metaobjectCreate.userErrors.length ||
-    !created.metaobjectCreate.metaobject
-  ) {
-    const raced = await readTombstone(admin, hash);
-    if (raced?.hash === hash) return;
-    throw new Error(
-      created.metaobjectCreate.userErrors.map((error) => error.message).join("; ") ||
-        "erasure tombstone write was not confirmed",
-    );
-  }
-  const confirmed = await readTombstone(admin, hash);
-  if (confirmed?.hash !== hash) {
-    throw new Error("erasure tombstone write was not confirmed");
-  }
 }
 
 export async function markErasureTombstoneCompleted(
@@ -277,28 +322,30 @@ export async function markErasureTombstoneCompleted(
   }
   await ensureErasureTombstoneDefinition(admin);
   const domain = await shopDomain(admin);
-  const hash = erasureTombstoneHash(secret, domain, customerId);
-  const existing = await readTombstone(admin, hash);
-  if (!existing) {
-    throw new Error("erasure tombstone write was not confirmed");
-  }
-  const updated = await adminJson<{
-    metaobjectUpdate: { userErrors: Array<{ message: string }> };
-  }>(admin, UPDATE_ENTRY, {
-    id: existing.id,
-    metaobject: {
-      fields: [{ key: "completed_at", value: completedAt }],
-    },
+  await withTombstoneLock(domain, async () => {
+    const hash = erasureTombstoneHash(secret, domain, customerId);
+    const existing = await readTombstone(admin, hash);
+    if (!existing) {
+      throw new Error("erasure tombstone write was not confirmed");
+    }
+    const updated = await adminJson<{
+      metaobjectUpdate: { userErrors: Array<{ message: string }> };
+    }>(admin, UPDATE_ENTRY, {
+      id: existing.id,
+      metaobject: {
+        fields: [{ key: "completed_at", value: completedAt }],
+      },
+    });
+    if (updated.metaobjectUpdate.userErrors.length) {
+      throw new Error(
+        updated.metaobjectUpdate.userErrors.map((error) => error.message).join("; "),
+      );
+    }
+    const confirmed = await readTombstone(admin, hash);
+    if (confirmed?.completedAt !== completedAt) {
+      throw new Error("erasure tombstone completion was not confirmed");
+    }
   });
-  if (updated.metaobjectUpdate.userErrors.length) {
-    throw new Error(
-      updated.metaobjectUpdate.userErrors.map((error) => error.message).join("; "),
-    );
-  }
-  const confirmed = await readTombstone(admin, hash);
-  if (confirmed?.completedAt !== completedAt) {
-    throw new Error("erasure tombstone completion was not confirmed");
-  }
 }
 
 export async function checkErasureTombstone(
@@ -417,21 +464,28 @@ export async function sweepExpiredErasureTombstones(
   try {
     await ensureErasureTombstoneDefinition(admin);
     const nodes = await listTombstones(admin);
-    const expired = nodes.filter((node) => {
-      // Retention runs from erasure completion. An unfinished tombstone stays.
-      if (!node.completedAt) return false;
-      const completed = Date.parse(node.completedAt);
-      if (!Number.isFinite(completed)) return false;
-      return nowMs - completed > ERASURE_TOMBSTONE_TTL_MS;
-    });
+    const expired = nodes.filter((node) => stillExpired(node.completedAt, nowMs));
     if (!expired.length) return;
-    const held = await hashesForUnsentCustomers(admin);
-    for (const node of expired) {
-      // A hit entry must never become sendable because the tombstone expired
-      // while the row was still pending or deleting.
-      if (held.has(node.handle)) continue;
-      await deleteTombstone(admin, node.id);
-    }
+    sweepListedForTests?.();
+    if (sweepListedPauseForTests) await sweepListedPauseForTests;
+    const domain = await shopDomain(admin);
+    await withTombstoneLock(domain, async () => {
+      const held = await hashesForUnsentCustomers(admin);
+      for (const node of expired) {
+        let fresh: { id: string; completedAt: string | null } | null;
+        try {
+          fresh = await readTombstone(admin, node.handle);
+        } catch {
+          // An unreadable re-read is not a confirmed expiry.
+          continue;
+        }
+        if (!fresh || !stillExpired(fresh.completedAt, nowMs)) continue;
+        // A hit entry must never become sendable because the tombstone expired
+        // while the row was still pending or deleting.
+        if (held.has(node.handle)) continue;
+        await deleteTombstone(admin, fresh.id);
+      }
+    });
   } catch (error) {
     logError("erasure_tombstone_sweep_failed", {
       error: error instanceof Error ? error.message : String(error),

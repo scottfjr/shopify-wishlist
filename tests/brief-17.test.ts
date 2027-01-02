@@ -8,6 +8,7 @@ import {
   erasureTombstoneHash,
   markErasureTombstoneCompleted,
   deleteAllErasureTombstones,
+  pauseErasureTombstoneSweepForTests,
   sweepExpiredErasureTombstones,
   writeErasureTombstone,
 } from "../app/lib/erasure-tombstone.server";
@@ -538,6 +539,7 @@ afterEach(() => {
   delete process.env.KLAVIYO_API_KEY;
   process.env.SAVED_ITEMS_ERASURE_TOMBSTONE_SECRET = SECRET;
   vi.useRealTimers();
+  pauseErasureTombstoneSweepForTests(null);
 });
 
 describe("Brief #17 hardening", () => {
@@ -1182,6 +1184,40 @@ describe("Brief #17 hardening", () => {
       fields: [{ key: "customer_hash", value: "legacy-hash" }],
     });
     await expect(deleteAllErasureTombstones(admin)).resolves.toBeUndefined();
+    expect(admin.tombstones).toHaveLength(0);
+  });
+
+  it("does not delete a tombstone refreshed after the sweep snapshot", async () => {
+    const admin = hardeningAdmin();
+    await writeErasureTombstone(admin, "42");
+    const stale = new Date(Date.now() - 31 * 24 * 60 * 60 * 1000).toISOString();
+    await markErasureTombstoneCompleted(admin, "42", stale);
+    let release: () => void = () => undefined;
+    const paused = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let listed: () => void = () => undefined;
+    const sawList = new Promise<void>((resolve) => {
+      listed = resolve;
+    });
+    pauseErasureTombstoneSweepForTests(paused, listed);
+    const sweeping = sweepExpiredErasureTombstones(admin);
+    await sawList;
+    const refreshed = new Date().toISOString();
+    await markErasureTombstoneCompleted(admin, "42", refreshed);
+    release();
+    await sweeping;
+    expect(admin.tombstones).toHaveLength(1);
+    expect(fieldMap(admin.tombstones[0]!.fields).completed_at).toBe(refreshed);
+    await sweepExpiredErasureTombstones(
+      admin,
+      Date.parse(refreshed) + 29 * 24 * 60 * 60 * 1000,
+    );
+    expect(admin.tombstones).toHaveLength(1);
+    await sweepExpiredErasureTombstones(
+      admin,
+      Date.parse(refreshed) + 30 * 24 * 60 * 60 * 1000 + 1,
+    );
     expect(admin.tombstones).toHaveLength(0);
   });
 });

@@ -2321,7 +2321,13 @@ customer overwrites any earlier timestamp. If that refresh fails, the
 job stays pending and is retried; the pending job is itself the drain
 barrier. A null completion time is never swept, and the hash keeps
 blocking the drain. An expired tombstone is not deleted while any
-pending or deleting outbox entry still exists for that customer. Shop
+pending or deleting outbox entry still exists for that customer.
+Immediately before deleting a candidate, the sweep re-reads that
+tombstone and re-evaluates expiry and the unsent-entries hold. A
+tombstone that is no longer expired, or cannot be re-read, is left in
+place. The sweep, tombstone writes and completion refreshes share one
+per-shop lock in the process, so a snapshot taken before a refresh
+cannot be acted on after it. Shop
 deletion destroys the tombstone records even when a legacy definition
 is missing a declared field. The
 per-shop key is derived from the shared environment secret and the
