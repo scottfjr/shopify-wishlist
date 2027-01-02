@@ -10,10 +10,10 @@ if ! git diff HEAD --quiet -- shopify.app.toml; then
   exit 1
 fi
 
-# Capture only the quoted value. A trailing comment must not fill an empty
-# client_id. Strip CR so a clean CRLF checkout still extracts the value.
-working_client_id=$(tr -d '\r' < shopify.app.toml | sed -n 's/^client_id = "\([^"]*\)"$/\1/p' | head -n 1)
-committed_client_id=$(git show HEAD:shopify.app.toml | tr -d '\r' | sed -n 's/^client_id = "\([^"]*\)"$/\1/p' | head -n 1)
+# Capture the first quoted value and ignore anything after the closing quote.
+# Strip CR so a clean CRLF checkout still extracts the value.
+working_client_id=$(tr -d '\r' < shopify.app.toml | sed -n 's/^client_id = "\([^"]*\)".*/\1/p' | head -n 1)
+committed_client_id=$(git show HEAD:shopify.app.toml | tr -d '\r' | sed -n 's/^client_id = "\([^"]*\)".*/\1/p' | head -n 1)
 
 if [ -z "$working_client_id" ]; then
   echo "shopify.app.toml client_id is empty."

@@ -12,7 +12,7 @@ if ($LASTEXITCODE -ne 0) {
 
 function Get-ShopifyAppClientId([string]$Text) {
   foreach ($line in ($Text -split "`r?`n")) {
-    if ($line -match '^client_id = "([^"]*)"$') {
+    if ($line -match '^client_id = "([^"]*)"') {
       return $Matches[1]
     }
   }

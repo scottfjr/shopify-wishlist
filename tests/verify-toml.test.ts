@@ -106,6 +106,20 @@ describe("verify-toml client_id guard", () => {
     expect(result.stdout + result.stderr).toMatch(/client_id is empty/);
   });
 
+  it("passes when a committed client_id has a trailing quoted comment", () => {
+    const dir = makeRepo("placeholder");
+    writeTomlLine(dir, 'client_id = "abc" # was "old"');
+    git(dir, ["add", "shopify.app.toml"]);
+    git(dir, ["commit", "-m", "value with comment"]);
+    const diff = spawnSync("git", ["diff", "HEAD", "--quiet", "--", "shopify.app.toml"], {
+      cwd: dir,
+      encoding: "utf8",
+    });
+    expect(diff.status).toBe(0);
+    const result = runVerify(dir);
+    expect(result.status).toBe(0);
+  });
+
   it("passes a clean CRLF working copy of a committed TOML", () => {
     const dir = makeRepo("committed-public-id");
     git(dir, ["config", "core.autocrlf", "true"]);
@@ -125,6 +139,7 @@ describe("verify-toml client_id guard", () => {
     expect(script).toMatch(/client_id differs from HEAD/);
     expect(script).toMatch(/git show HEAD:shopify\.app\.toml/);
     expect(script).toMatch(/\^client_id = "\(\[\^"\]\*\)"/);
+    expect(script).not.toMatch(/\^client_id = "\(\[\^"\]\*\)"\$/);
     expect(script).toMatch(/-cne/);
   });
 });
