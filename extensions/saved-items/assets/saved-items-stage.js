@@ -70,21 +70,37 @@
     var page = typeof document !== "undefined" ? document.querySelector("[data-saved-items-page]") : null;
     var timeoutMs = (page && +page.getAttribute("data-timeout")) || 10000;
     var controller = typeof AbortController === "function" ? new AbortController() : null;
-    var timer = controller ? setTimeout(function () { controller.abort(); }, timeoutMs) : null;
+    var timer = null;
     var body = { marketKey: cur.marketKey, surface: "saved-page", occurredAt: cur.occurredAt, entries: cur.entries.map(function (entry) { return { productId: entry.p, variantId: entry.v, savedAt: entry.t }; }) };
     if (cur.locale) body.locale = cur.locale;
-    return root.fetch(path + "/remove-many", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), keepalive: Boolean(keepalive), signal: controller ? controller.signal : undefined }).then(function (response) {
-      if (timer) clearTimeout(timer);
+    var work = root.fetch(path + "/remove-many", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), keepalive: Boolean(keepalive), signal: controller ? controller.signal : undefined }).then(function (response) {
       if (response.status === 409) return { ok: false, marketOff: true };
       if (!response.ok) return { ok: false };
-      return response.json().then(function (payload) { return { ok: true, payload: payload, removed: payload.removed || [] }; });
-    }).catch(function () { if (timer) clearTimeout(timer); return { ok: false }; });
+      return response.json().then(function (payload) {
+        return { ok: true, payload: payload, removed: payload.removed || [] };
+      });
+    });
+    var deadline = new Promise(function (resolve) {
+      timer = setTimeout(function () {
+        if (controller) controller.abort();
+        resolve({ ok: false });
+      }, timeoutMs);
+    });
+    return Promise.race([work, deadline]).then(function (result) {
+      if (timer) clearTimeout(timer);
+      return result;
+    }, function () {
+      if (timer) clearTimeout(timer);
+      return { ok: false };
+    });
   }
   function settle(cur, result) {
     committing = null;
     last = result && result.ok ? result : result || { ok: false };
-    if (last.ok) publishRemoved(cur, last.removed || []);
     discard(cur);
+    if (last.ok) {
+      try { publishRemoved(cur, last.removed || []); } catch (e) { void e; }
+    }
     return last;
   }
   function commit(options) {
@@ -112,17 +128,25 @@
   }
   function pageCommit(silent) {
     var undo = root.SavedItemsPageUndo;
+    if (undo && undo.drain) return undo.drain(silent);
     if (undo && undo.commit) return undo.commit(silent);
     return commit({ silent: silent, keepalive: silent });
   }
   function commitBeforeWrite(marketKey) {
     if (!staged && marketKey) staged = readStore(marketKey);
-    if (!staged) return Promise.resolve({ ok: true, empty: true });
+    var undo = root.SavedItemsPageUndo;
+    if (!staged && !(undo && undo.queued && undo.queued())) return Promise.resolve({ ok: true, empty: true });
     return pageCommit(false);
   }
   function beforeGuestWrite() {
-    if (!staged || staged.signedIn) return true;
-    var pending = staged, undo = root.SavedItemsPageUndo;
+    var undo = root.SavedItemsPageUndo;
+    if (staged && staged.signedIn) return true;
+    if (!staged && !(undo && undo.queued && undo.queued())) return true;
+    if (undo && undo.drainSync) {
+      var drained = undo.drainSync();
+      if (drained && drained.ok === false) return false;
+    }
+    var pending = staged;
     commit({});
     if (undo && undo.reconcile) undo.reconcile(last, pending, false);
     return Boolean(last && last.ok);
@@ -147,7 +171,8 @@
     var originalFetch = root.fetch;
     if (typeof originalFetch === "function") root.fetch = function (input) {
       var url = String(typeof input === "string" ? input : (input && input.url) || "");
-      if (staged && staged.signedIn && /\/save(?:\?|$)/.test(url)) {
+      var undoNow = root.SavedItemsPageUndo;
+      if (/\/save(?:\?|$)/.test(url) && ((staged && staged.signedIn) || (undoNow && undoNow.queued && undoNow.queued()))) {
         var args = arguments, self = this;
         return pageCommit(false).then(function (result) {
           if (!result || !result.ok) return Promise.reject(new Error("commit_failed"));
@@ -156,9 +181,13 @@
       }
       return originalFetch.apply(this, arguments);
     };
-    root.addEventListener("pagehide", function () { if (staged || committing) pageCommit(true); });
+    root.addEventListener("pagehide", function () {
+      var undo = root.SavedItemsPageUndo;
+      if (staged || committing || (undo && undo.queued && undo.queued())) pageCommit(true);
+    });
     document.addEventListener("click", function (event) {
-      if (!staged && !committing) return;
+        var undo = root.SavedItemsPageUndo;
+        if (!staged && !committing && !(undo && undo.queued && undo.queued())) return;
       var link = event.target && event.target.closest ? event.target.closest("a[href]") : null;
       if (!link || link.target === "_blank" || event.defaultPrevented) return;
       if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -172,5 +201,5 @@
     }, true);
   }
   bindLifecycle();
-  root.SavedItemsStage = { current: current, busy: busy, ids: ids, filterVisible: filterVisible, stage: stage, restore: restore, commit: commit, commitBeforeWrite: commitBeforeWrite, snapshot: snapshot };
+  root.SavedItemsStage = { current: current, busy: busy, ids: ids, filterVisible: filterVisible, stage: stage, restore: restore, commit: commit, commitBeforeWrite: commitBeforeWrite, snapshot: snapshot, last: function () { return last; } };
 })(typeof window !== "undefined" ? window : global);

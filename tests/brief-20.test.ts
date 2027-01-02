@@ -1157,6 +1157,451 @@ describe("brief 20 list management", () => {
     const removal = published.find((event) => event.name === "saved_items:remove");
     expect(removal?.data.surface).toBeNull();
   });
+
+  it("F1 does not write a size change after a failed commit", async () => {
+    const window = loadPage(
+      pageHtml({
+        signedIn: true,
+        items: [
+          { p: "11", v: "111", t: "2026-12-22T12:00:00.000Z", pr: null },
+          { p: "22", v: "221", t: "2026-12-22T11:00:00.000Z", pr: null },
+        ],
+      }),
+    );
+    mockFetch(window, (call) => {
+      if (call.url.includes("/remove-many")) {
+        return { status: 503, body: { error: "unavailable" } };
+      }
+      if (call.url.includes("/size")) {
+        return { items: [{ p: "22", v: "222", t: "2026-12-22T11:00:00.000Z" }], count: 2 };
+      }
+      const ids = (JSON.parse(call.body) as { variables?: { ids?: string[] } }).variables?.ids;
+      return {
+        data: {
+          nodes: (ids || []).map((id) =>
+            productFixture({ id: id.split("/").pop() || "", title: `Item ${id.split("/").pop()}` }),
+          ),
+        },
+      };
+    });
+    startPage(window);
+    await vi.waitFor(() =>
+      expect(window.document.querySelector('[data-saved-items-size][data-product-id="22"]')).toBeTruthy(),
+    );
+    click(window, '[data-saved-items-page-remove][data-product-id="11"]');
+    const select = window.document.querySelector('[data-saved-items-size][data-product-id="22"]') as unknown as {
+      value: string;
+      dispatchEvent: (event: unknown) => void;
+    };
+    select.value = "222";
+    select.dispatchEvent(new window.Event("change", { bubbles: true }));
+    await vi.waitFor(() =>
+      expect(window.document.body.textContent).toContain("Could not remove"),
+    );
+    expect(fetches.some((call) => call.url.includes("/size"))).toBe(false);
+  });
+
+  it("F2 keeps a committed removal gone after a state refresh", async () => {
+    const html = pageHtml({
+      signedIn: true,
+      items: [{ p: "11", v: "111", t: "2026-12-22T12:00:00.000Z", pr: null, w: "pdp" }],
+    }).replace('"signedIn":true', '"signedIn":true,"customerId":"101"');
+    const window = loadPage(html);
+    window.eval(readAsset("saved-items-confirm.js"));
+    mockFetch(window, (call) => {
+      if (call.url.includes("/remove-many")) {
+        return {
+          items: [],
+          count: 0,
+          removed: [{ p: "11", v: "111", t: "2026-12-22T12:00:00.000Z", pr: null, w: "pdp" }],
+        };
+      }
+      return { data: { nodes: [productFixture({ id: "11", title: "Coat" })] } };
+    });
+    startPage(window);
+    await vi.waitFor(() =>
+      expect(window.document.body.textContent).toContain("Coat"),
+    );
+    const core = (
+      window as unknown as {
+        SavedItemsUICore: {
+          readState: () => Record<string, unknown>;
+          noteAddition: (state: unknown, item: unknown, previous: unknown[]) => void;
+          refreshState: () => { items: Array<{ p: string }> };
+        };
+      }
+    ).SavedItemsUICore;
+    const live = core.readState();
+    core.noteAddition(live, { p: "11", v: "111", t: "2026-12-22T12:00:00.000Z" }, []);
+    click(window, "[data-saved-items-page-remove]");
+    await (
+      window as unknown as {
+        SavedItemsPageUndo: { commit: (silent: boolean) => Promise<unknown> };
+      }
+    ).SavedItemsPageUndo.commit(false);
+    const refreshed = core.refreshState();
+    expect(refreshed.items.map((item) => item.p)).not.toContain("11");
+  });
+
+  it("F5 keeps the selection frozen while the dialog is open", async () => {
+    const window = loadPage(pageHtml({ signedIn: false, items: three }));
+    window.localStorage.setItem("saved_items_640264ab53e5", JSON.stringify(three));
+    mockFetch(window, (call) => {
+      const ids = (JSON.parse(call.body) as { variables?: { ids?: string[] } }).variables?.ids;
+      return {
+        data: {
+          nodes: (ids || []).map((id) =>
+            productFixture({ id: id.split("/").pop() || "", title: `Item ${id.split("/").pop()}` }),
+          ),
+        },
+      };
+    });
+    startPage(window);
+    await vi.waitFor(() =>
+      expect(window.document.body.textContent).toContain("Item 11"),
+    );
+    for (const id of ["11", "22"]) {
+      (
+        window.document.querySelector(
+          `[data-saved-items-select][data-product-id="${id}"]`,
+        ) as unknown as { click: () => void }
+      ).click();
+    }
+    click(window, "[data-saved-items-remove-selected]");
+    await vi.waitFor(() =>
+      expect(
+        (window.document.querySelector("[data-saved-items-dialog]") as unknown as { hidden: boolean }).hidden,
+      ).toBe(false),
+    );
+    window.document.querySelector('[data-saved-items-entry][data-product-id="22"]')?.remove();
+    (
+      window as unknown as { SavedItemsPageManage: { paintChrome: () => void } }
+    ).SavedItemsPageManage.paintChrome();
+    click(window, "[data-saved-items-dialog-keep]");
+    expect(
+      window.document.querySelector("[data-saved-items-selection-count]")?.textContent,
+    ).toBe("2");
+  });
+
+  it("N3 a throwing analytics publisher does not undo a successful commit", async () => {
+    const window = loadPage(pageHtml({ signedIn: false, items: [three[0]!] }));
+    window.localStorage.setItem("saved_items_640264ab53e5", JSON.stringify([three[0]]));
+    mockFetch(window, () => ({
+      data: { nodes: [productFixture({ id: "11", title: "Coat" })] },
+    }));
+    startPage(window);
+    await vi.waitFor(() =>
+      expect(window.document.body.textContent).toContain("Coat"),
+    );
+    (
+      window as unknown as { SavedItemsAnalytics: { item: () => void } }
+    ).SavedItemsAnalytics = {
+      item: () => {
+        throw new Error("analytics");
+      },
+    };
+    click(window, "[data-saved-items-page-remove]");
+    const result = await (
+      window as unknown as {
+        SavedItemsPageUndo: { commit: (silent: boolean) => Promise<{ ok: boolean }> };
+      }
+    ).SavedItemsPageUndo.commit(false);
+    expect(result.ok).toBe(true);
+    expect(
+      (window as unknown as { SavedItemsStage: { current: () => unknown } }).SavedItemsStage.current(),
+    ).toBeNull();
+    expect(window.localStorage.getItem("saved_items_640264ab53e5")).toBe("[]");
+  });
+
+  it("F3 drawer save records the server stamp from the save response", async () => {
+    const window = new Window({ url: "https://shop.example/cart" });
+    window.document.body.innerHTML = `
+      <div data-saved-items-state>${JSON.stringify({
+        marketKey: "640264ab53e5",
+        signedIn: true,
+        customerId: "101",
+        items: [],
+        count: 0,
+        limit: 250,
+        savingAvailable: true,
+        proxyPath: "/apps/saved-items",
+        locale: "en",
+        strings: { savedAnnounce: "Item saved", failed: "Failed" },
+      })}</div>
+      <cart-drawer><div id="CartDrawer"><table><tbody>
+        <tr class="cart-item" id="CartDrawer-Item-1">
+          <td class="cart-item__details"><a class="cart-item__name" href="/products/x?variant=111">Coat</a></td>
+          <td class="cart-item__quantity"><input class="quantity__input" data-quantity-variant-id="111" data-index="1" value="1" /></td>
+        </tr>
+      </tbody></table></div></cart-drawer>
+    `;
+    (globalThis as unknown as { window: Window }).window = window;
+    (globalThis as unknown as { document: typeof window.document }).document = window.document;
+    window.fetch = (async (input: unknown) => {
+      if (String(input).includes("cart.js")) {
+        return new Response(JSON.stringify({ items: [{ product_id: 11, variant_id: 111, quantity: 1 }] }), { status: 200 });
+      }
+      return new Response(
+        JSON.stringify({
+          items: [{ p: "11", v: "111", t: "2026-12-22T12:00:00.000Z", pr: null, w: "bag drawer" }],
+          count: 1,
+          removed: null,
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }) as unknown as typeof window.fetch;
+    delete require.cache[require.resolve("../extensions/saved-items/assets/saved-items.js")];
+    require("../extensions/saved-items/assets/saved-items.js");
+    window.eval(readAsset("saved-items-confirm.js"));
+    window.eval(readAsset("saved-items-ui-core.js"));
+    window.eval(readAsset("saved-items-drawer.js"));
+    await vi.waitFor(() =>
+      expect(window.document.querySelector("[data-saved-items-drawer-toggle]")).toBeTruthy(),
+    );
+    (window.document.querySelector("[data-saved-items-drawer-toggle]") as unknown as { click: () => void }).click();
+    await vi.waitFor(() => {
+      const raw = window.sessionStorage.getItem("saved_items_confirmed_101_640264ab53e5");
+      expect(raw || "").toContain("2026-12-22T12:00:00.000Z");
+    });
+  });
+
+  it("F6 signed-in remove analytics use a null surface when w is absent", async () => {
+    const window = new Window({ url: "https://shop.example/pages/saved" });
+    window.document.body.innerHTML = `<script type="application/json" data-saved-items-state>${JSON.stringify({
+      marketKey: "640264ab53e5",
+      signedIn: true,
+      items: [{ p: "11", v: "111", t: "2026-12-22T12:00:00.000Z", pr: null }],
+      proxyPath: "/apps/saved-items",
+      locale: "en",
+    })}</script>`;
+    const published: Array<{ name: string; data: Record<string, unknown> }> = [];
+    (window as unknown as { Shopify: { analytics: { publish: (name: string, data: Record<string, unknown>) => void } } }).Shopify = {
+      analytics: { publish: (name, data) => published.push({ name, data }) },
+    };
+    (globalThis as unknown as { window: Window }).window = window;
+    (globalThis as unknown as { document: typeof window.document }).document = window.document;
+    window.fetch = (async () => new Response(JSON.stringify({ items: [], count: 0 }), { status: 200 })) as unknown as typeof window.fetch;
+    window.eval(readAsset("saved-items-analytics.js"));
+    await window.fetch("/apps/saved-items/remove", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ marketKey: "640264ab53e5", productId: "11", surface: "saved-page" }),
+    });
+    const removal = published.find((event) => event.name === "saved_items:remove");
+    expect(removal?.data.surface).toBeNull();
+  });
+
+  it("F4 times out a commit whose response body never settles", async () => {
+    const window = loadPage(pageHtml({ signedIn: true, items: [three[0]!] }));
+    window.document
+      .querySelector("[data-saved-items-page]")
+      ?.setAttribute("data-timeout", "40");
+    mockFetch(window, () => ({
+      data: { nodes: [productFixture({ id: "11", title: "Coat" })] },
+    }));
+    startPage(window);
+    await vi.waitFor(() =>
+      expect(window.document.body.textContent).toContain("Coat"),
+    );
+    const catalogFetch = window.fetch.bind(window);
+    window.fetch = (async (input: unknown, init?: unknown) => {
+      if (String(input).includes("/remove-many")) {
+        return {
+          ok: true,
+          status: 200,
+          json: () => new Promise(() => undefined),
+        } as unknown as Response;
+      }
+      return catalogFetch(input as string, init as never);
+    }) as unknown as typeof window.fetch;
+    click(window, "[data-saved-items-page-remove]");
+    const result = await (
+      window as unknown as {
+        SavedItemsPageUndo: { commit: (silent: boolean) => Promise<{ ok: boolean }> };
+      }
+    ).SavedItemsPageUndo.commit(false);
+    expect(result.ok).toBe(false);
+    expect(window.document.body.textContent).toContain("Could not remove");
+    expect(window.document.body.textContent).toContain("Coat");
+  });
+
+  it("N1 drains a queued removal before an in-site link navigates", async () => {
+    const window = loadPage(pageHtml({ signedIn: true, items: three }));
+    let release: ((value: unknown) => void) | undefined;
+    const held = new Promise((resolve) => {
+      release = resolve;
+    });
+    const commits: string[][] = [];
+    mockFetch(window, async (call) => {
+      if (call.url.includes("/remove-many")) {
+        const body = JSON.parse(call.body) as {
+          entries: Array<{ productId: string }>;
+        };
+        commits.push(body.entries.map((entry) => entry.productId));
+        if (commits.length === 1) await held;
+        return {
+          items: [],
+          count: 0,
+          removed: body.entries.map((entry) => ({
+            p: entry.productId,
+            v: null,
+            t: "2026-12-22T12:00:00.000Z",
+            pr: null,
+            w: "pdp",
+          })),
+        };
+      }
+      const ids = (JSON.parse(call.body) as { variables?: { ids?: string[] } })
+        .variables?.ids;
+      return {
+        data: {
+          nodes: (ids || []).map((id) =>
+            productFixture({
+              id: id.split("/").pop() || "",
+              title: `Item ${id.split("/").pop()}`,
+            }),
+          ),
+        },
+      };
+    });
+    startPage(window);
+    await vi.waitFor(() =>
+      expect(window.document.body.textContent).toContain("Item 11"),
+    );
+    click(window, '[data-saved-items-page-remove][data-product-id="11"]');
+    const undo = (
+      window as unknown as {
+        SavedItemsPageUndo: {
+          commit: (silent: boolean) => Promise<unknown>;
+          applyStage: (entries: Array<Record<string, unknown>>) => Promise<unknown>;
+        };
+      }
+    ).SavedItemsPageUndo;
+    const first = undo.commit(false);
+    await vi.waitFor(() => expect(commits).toHaveLength(1));
+    const second = undo.applyStage([three[1]!]);
+    const link = window.document.createElement("a");
+    link.href = "https://shop.example/products/coat";
+    link.textContent = "Coat";
+    window.document.body.appendChild(link);
+    link.click();
+    expect(commits).toEqual([["11"]]);
+    release?.(null);
+    await first;
+    await second;
+    await vi.waitFor(() => expect(commits.flat()).toEqual(["11", "22"]));
+  });
+
+  it("N2 stamps a queued removal with the tap time", async () => {
+    const window = loadPage(pageHtml({ signedIn: true, items: three }));
+    let release: ((value: unknown) => void) | undefined;
+    const held = new Promise((resolve) => {
+      release = resolve;
+    });
+    const stamps: string[] = [];
+    mockFetch(window, async (call) => {
+      if (call.url.includes("/remove-many")) {
+        const body = JSON.parse(call.body) as {
+          occurredAt: string;
+          entries: Array<{ productId: string }>;
+        };
+        stamps.push(body.occurredAt);
+        if (stamps.length === 1) await held;
+        return {
+          items: [],
+          count: 0,
+          removed: body.entries.map((entry) => ({
+            p: entry.productId,
+            v: null,
+            t: "2026-12-22T12:00:00.000Z",
+            pr: null,
+            w: "pdp",
+          })),
+        };
+      }
+      const ids = (JSON.parse(call.body) as { variables?: { ids?: string[] } })
+        .variables?.ids;
+      return {
+        data: {
+          nodes: (ids || []).map((id) =>
+            productFixture({
+              id: id.split("/").pop() || "",
+              title: `Item ${id.split("/").pop()}`,
+            }),
+          ),
+        },
+      };
+    });
+    startPage(window);
+    await vi.waitFor(() =>
+      expect(window.document.body.textContent).toContain("Item 11"),
+    );
+    click(window, '[data-saved-items-page-remove][data-product-id="11"]');
+    const undo = (
+      window as unknown as {
+        SavedItemsPageUndo: {
+          commit: (silent: boolean) => Promise<unknown>;
+          applyStage: (entries: Array<Record<string, unknown>>) => Promise<unknown>;
+        };
+      }
+    ).SavedItemsPageUndo;
+    const first = undo.commit(false);
+    await vi.waitFor(() => expect(stamps).toHaveLength(1));
+    const tapped = Date.now();
+    const second = undo.applyStage([three[1]!]);
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    const released = Date.now();
+    release?.(null);
+    await first;
+    await second;
+    await undo.commit(false);
+    await vi.waitFor(() => expect(stamps).toHaveLength(2));
+    const queuedAt = Date.parse(stamps[1]!);
+    expect(queuedAt).toBeGreaterThanOrEqual(tapped - 5);
+    expect(queuedAt).toBeLessThan(released);
+  });
+
+  it("F6 pixel accepts a null surface on remove events only", () => {
+    const logs: string[] = [];
+    const handlers: Record<string, (event: { customData: Record<string, unknown> }) => void> =
+      {};
+    const pixelWindow = {
+      analytics: {
+        subscribe: (
+          name: string,
+          handler: (event: { customData: Record<string, unknown> }) => void,
+        ) => {
+          handlers[name] = handler;
+        },
+      },
+      console: { log: (...args: unknown[]) => logs.push(args.join(" ")) },
+    };
+    const source = readFileSync(join(root, "docs/saved-items-pixel.js"), "utf8");
+    new Function("analytics", "console", source)(
+      pixelWindow.analytics,
+      pixelWindow.console,
+    );
+    const payload = {
+      event_id: "evt",
+      schema_version: 1,
+      product_id: "11",
+      variant_id: "111",
+      market_key: "640264ab53e5",
+      size_selected: true,
+      price_amount: null,
+      price_currency: null,
+      language: "en",
+      surface: null,
+    };
+    handlers["saved_items:remove"]?.({ customData: payload });
+    handlers["saved_items:save"]?.({ customData: payload });
+    expect(logs.some((line) => line.includes("saved_items_pixel saved_items:remove"))).toBe(
+      true,
+    );
+    expect(logs.some((line) => line.includes("saved_items_pixel_invalid saved_items:save"))).toBe(
+      true,
+    );
+  });
 });
 
 

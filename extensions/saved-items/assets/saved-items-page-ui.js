@@ -147,8 +147,11 @@
       }
       var undoApi = root.SavedItemsPageUndo;
       var staged = root.SavedItemsStage;
-      if (staged && staged.current() && undoApi && undoApi.commit) {
-        undoApi.commit(false).then(writeSize, function () { done(); });
+      if (undoApi && undoApi.drain && (staged && (staged.current() || staged.busy()) || undoApi.queued())) {
+        undoApi.drain(false).then(function (result) {
+          if (!result || !result.ok) { render(page, state, storage); done(); return; }
+          writeSize();
+        }, function () { done(); });
         return;
       }
       writeSize();

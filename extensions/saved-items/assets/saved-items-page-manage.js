@@ -86,7 +86,7 @@
       boxes[i].setAttribute("aria-label", fill(text("select"), { product: productName(id) }));
     }
     var ids = selectedIds();
-    for (var j = 0; j < ids.length; j += 1) {
+    if (!dialogOpen()) for (var j = 0; j < ids.length; j += 1) {
       if (!document.querySelector('[data-saved-items-entry][data-product-id="' + ids[j] + '"]')) delete selected[ids[j]];
     }
     setCount();
@@ -156,8 +156,8 @@
       if (dialog.showModal) dialog.showModal();
       if (keep) keep.focus();
     }
-    if (!stage.current() && !stage.busy()) { show(); return; }
-    undoApi.commit(false).then(function (previous) {
+    if (!stage.current() && !stage.busy() && !undoApi.queued()) { show(); return; }
+    undoApi.drain(false).then(function (previous) {
       if (previous && previous.ok === false) return;
       show();
     });

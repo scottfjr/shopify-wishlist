@@ -11,6 +11,7 @@
   var hoverHeld = false;
   var tail = Promise.resolve();
   var queued = 0;
+  var jobs = [];
   function pageNode() { return document.querySelector("[data-saved-items-page]"); }
   function text(page, name, fallback) {
     var labels = page && page.querySelector("[data-saved-items-page-labels]");
@@ -111,6 +112,11 @@
           return !gone[String(item.p)];
         });
       }
+      var core = root.SavedItemsUICore;
+      var live = readLive();
+      if (core && core.noteRemoval && live) {
+        for (var r = 0; r < removed.length; r += 1) core.noteRemoval(live, removed[r].p);
+      }
       syncCount();
       redraw();
     } else if (!result.ok && silent) {
@@ -147,13 +153,13 @@
     undoTimer = setTimeout(tick, 200);
     focusUndo();
   }
-  function applyNow(entries) {
+  function applyNow(entries, occurredAt) {
     var page = pageNode();
     var state = readLive() || {};
     stage.stage({
       marketKey: state.marketKey,
       signedIn: state.signedIn,
-      occurredAt: new Date().toISOString(),
+      occurredAt: occurredAt || new Date().toISOString(),
       locale: state.locale || (page && page.getAttribute("data-locale")),
       proxyPath: state.proxyPath,
       entries: entries,
@@ -166,22 +172,59 @@
     armUndo();
     return { ok: true };
   }
-  function applyWait(entries) {
-    if (!stage.current() && !stage.busy()) return applyNow(entries);
+  function applyWait(entries, occurredAt) {
+    if (!stage.current() && !stage.busy()) return applyNow(entries, occurredAt);
     return finishCommit(false).then(function (previous) {
       if (previous && previous.ok === false) { redraw(); return previous; }
-      return applyNow(entries);
+      return applyNow(entries, occurredAt);
     });
   }
   function applyStage(entries) {
-    if (!queued && !stage.current() && !stage.busy()) return Promise.resolve(applyNow(entries));
+    var occurredAt = new Date().toISOString();
+    if (!queued && !stage.current() && !stage.busy()) return Promise.resolve(applyNow(entries, occurredAt));
     queued += 1;
-    var run = tail.then(function () { return applyWait(entries); });
+    var job = { entries: entries, occurredAt: occurredAt, done: false };
+    jobs.push(job);
+    var run = tail.then(function () {
+      if (job.done) return { ok: true };
+      job.done = true;
+      return applyWait(entries, occurredAt);
+    });
     tail = run.then(
       function () { queued -= 1; },
       function () { queued -= 1; },
     );
     return run;
+  }
+  function drain(silent) {
+    var run = tail.then(function () {
+      if (!stage.current() && !stage.busy()) return { ok: true, empty: true };
+      return finishCommit(silent);
+    });
+    tail = run.then(function () {}, function () {});
+    return run;
+  }
+  function drainSync() {
+    var live = readLive() || {};
+    if (live.signedIn) return drain(false);
+    while (jobs.length) {
+      var job = jobs.shift();
+      if (job.done) continue;
+      job.done = true;
+      if (stage.current()) {
+        var pending = stage.current();
+        stage.commit({});
+        var prior = reconcile(stage.last(), pending, false);
+        if (!prior || !prior.ok) return prior || { ok: false };
+      }
+      applyNow(job.entries, job.occurredAt);
+    }
+    if (stage.current()) {
+      var current = stage.current();
+      stage.commit({});
+      return reconcile(stage.last(), current, false);
+    }
+    return { ok: true, empty: true };
   }
   function undo() {
     var pending = stage.restore();
@@ -207,6 +250,9 @@
     applyStage: applyStage,
     undo: undo,
     commit: finishCommit,
+    drain: drain,
+    drainSync: drainSync,
+    queued: function () { return queued > 0; },
     reconcile: reconcile,
     stopUndo: stopUndo,
     bindPause: bindPause,

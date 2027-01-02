@@ -128,7 +128,7 @@
         marketKey: payload.marketKey || current.marketKey,
         priceWhenSaved: stored.pr,
         language: payload.locale || languageOf(current),
-        surface: stored.w || payload.surface || "",
+        surface: stored.w ? stored.w : null,
       });
     }
   }

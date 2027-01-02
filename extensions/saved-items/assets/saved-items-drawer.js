@@ -7,10 +7,10 @@ function drawer() { return document.querySelector("cart-drawer"); }
 function own(n) { return n && n.nodeType === 1 && n.hasAttribute("data-saved-items-drawer-save"); }
 function inOwn(n) { while (n) { if (own(n)) return 1; n = n.parentNode; } return 0; }
 function foreign(records) {
-for (var i = 0; i < records.length; i += 1) {
+for (var i = 0; i < records.length; i++) {
 if (inOwn(records[i].target)) continue;
 var nodes = [].slice.call(records[i].addedNodes).concat([].slice.call(records[i].removedNodes));
-for (var n = 0; n < nodes.length; n += 1) if (!inOwn(nodes[n])) return 1;
+for (var n = 0; n < nodes.length; n++) if (!inOwn(nodes[n])) return 1;
 }
 return 0;
 }
@@ -165,7 +165,8 @@ live.items = uniqueItems(ui().paintHeld(held, result.items || []));
 if (result.removed) live.items = live.items.filter(function (item) { return String(item.p) !== String(result.removed.p); });
 live.count = live.items.length;
 ui().writeState(live);
-if (wasSaved) ui().noteRemoval(live, productId); else ui().noteAddition(live, held[held.length - 1], previous, result.removed && result.removed.p);
+var adopted=held[held.length-1],n;for(n=0;n<live.items.length;n++)if(String(live.items[n].p)===String(productId))adopted=live.items[n];
+if(wasSaved)ui().noteRemoval(live,productId);else ui().noteAddition(live,adopted,previous,result.removed&&result.removed.p);
 ui().renderAll(live, root.localStorage);
 refresh();
 tell(live, wasSaved, result.removed);
