@@ -7,6 +7,7 @@ import {
 import {
   erasureTombstoneHash,
   markErasureTombstoneCompleted,
+  deleteAllErasureTombstones,
   sweepExpiredErasureTombstones,
   writeErasureTombstone,
 } from "../app/lib/erasure-tombstone.server";
@@ -53,6 +54,8 @@ function hardeningAdmin(options?: {
   failOutboxDelete?: boolean;
   failDeletingMark?: boolean;
   failJobUpdates?: boolean;
+  failTombstoneUpdate?: boolean;
+  persistIdAfterFirstJobList?: boolean;
   createUserErrors?: boolean;
   handleReads?: Array<"hit" | "miss" | "fail">;
   customerDeleted?: boolean;
@@ -64,7 +67,9 @@ function hardeningAdmin(options?: {
   tombstones: Row[];
   hideOutbox: boolean;
   failOutboxDelete: boolean;
+  failDeletingMark: boolean;
   tombstoneCreates: number;
+  failTombstoneUpdate: boolean;
 } {
   const rows = options?.rows ?? [];
   const jobs = options?.jobs ?? [];
@@ -78,6 +83,7 @@ function hardeningAdmin(options?: {
   const digests: Record<string, string> = { settings: "s" };
   let nextId = 1;
   const handleReads = [...(options?.handleReads ?? [])];
+  let jobLists = 0;
   const admin: AdminGraphqlClient & {
     rows: Row[];
     jobs: Row[];
@@ -85,7 +91,9 @@ function hardeningAdmin(options?: {
     tombstones: Row[];
     hideOutbox: boolean;
     failOutboxDelete: boolean;
+    failDeletingMark: boolean;
     tombstoneCreates: number;
+    failTombstoneUpdate: boolean;
   } = {
     rows,
     jobs,
@@ -93,7 +101,9 @@ function hardeningAdmin(options?: {
     tombstones,
     hideOutbox: Boolean(options?.hideOutbox),
     failOutboxDelete: Boolean(options?.failOutboxDelete),
+    failDeletingMark: Boolean(options?.failDeletingMark),
     tombstoneCreates: 0,
+    failTombstoneUpdate: Boolean(options?.failTombstoneUpdate),
     async graphql(query, request) {
       const existing = existingDefinitionResponse(query, request?.variables);
       if (
@@ -182,12 +192,23 @@ function hardeningAdmin(options?: {
       }
       if (query.includes("ListPrivacyEntries")) {
         const type = String(request?.variables?.type ?? "");
-        return json({
+        const nodes = type === "$app:erasure_job" ? jobs : [];
+        const response = json({
           metaobjects: {
             pageInfo: { hasNextPage: false, endCursor: null },
-            nodes: type === "$app:erasure_job" ? jobs : [],
+            nodes,
           },
         });
+        if (type === "$app:erasure_job") {
+          jobLists += 1;
+          if (options?.persistIdAfterFirstJobList && jobLists === 1) {
+            for (const job of jobs) {
+              const customer = job.fields.find((field) => field.key === "customer_id");
+              if (customer) customer.value = "42";
+            }
+          }
+        }
+        return response;
       }
       if (query.includes("UpdatePrivacyEntry")) {
         if (options?.failJobUpdates) {
@@ -264,6 +285,9 @@ function hardeningAdmin(options?: {
         return json({ metafieldsDelete: { userErrors: [] } });
       }
       if (query.includes("UpdateErasureTombstone")) {
+        if (options?.failTombstoneUpdate || admin.failTombstoneUpdate) {
+          throw new Error("tombstone completion refresh failed");
+        }
         const id = String(request?.variables?.id ?? "");
         const fields = ((request?.variables?.metaobject as { fields?: Array<{ key: string; value: string }> })
           ?.fields ?? []) as Array<{ key: string; value: string }>;
@@ -298,7 +322,7 @@ function hardeningAdmin(options?: {
           value: string;
         }>;
         if (
-          options?.failDeletingMark &&
+          admin.failDeletingMark &&
           fields.some((field) => field.key.startsWith("klaviyo_del_"))
         ) {
           return json({
@@ -980,12 +1004,14 @@ describe("Brief #17 hardening", () => {
     await drainKlaviyoOutbox(admin);
     expect(sent).toEqual([]);
     expect(admin.rows).toHaveLength(1);
-    expect(admin.tombstones).toHaveLength(0);
+    expect(admin.tombstones).toHaveLength(1);
     admin.failOutboxDelete = false;
     await drainKlaviyoOutbox(admin);
     expect(sent).toEqual([]);
     expect(admin.rows).toHaveLength(0);
     expect(JSON.stringify(admin.rows)).not.toContain("evt-expire");
+    await sweepExpiredErasureTombstones(admin);
+    expect(admin.tombstones).toHaveLength(0);
   });
 
   it("returns from the drain when the deleting mark write always fails", async () => {
@@ -1016,6 +1042,146 @@ describe("Brief #17 hardening", () => {
       /definition blocked/,
     );
     expect(admin.tombstoneCreates).toBe(0);
+    expect(admin.tombstones).toHaveLength(0);
+  });
+
+  it("blocks when a job gains its customer ID between the two drain listings", async () => {
+    process.env.KLAVIYO_API_KEY = "pk_test";
+    const sent: string[] = [];
+    setKlaviyoTransportForTests(async (url) => {
+      sent.push(url);
+      return { status: 202, body: "", retryAfterMs: null };
+    });
+    const job: Row = {
+      id: "job-transition",
+      handle: "job-transition",
+      type: "$app:erasure_job",
+      createdAt: new Date().toISOString(),
+      fields: [
+        { key: "shop", value: SHOP },
+        { key: "received_at", value: new Date().toISOString() },
+        { key: "customer_id", value: "" },
+        { key: "email", value: "other@example.com" },
+        { key: "status", value: "pending" },
+        { key: "last_error", value: "" },
+      ],
+    };
+    const admin = hardeningAdmin({
+      rows: [pendingRow("evt-transition", "event")],
+      jobs: [job],
+      persistIdAfterFirstJobList: true,
+    });
+    await drainKlaviyoOutbox(admin);
+    expect(sent).toEqual([]);
+    expect(admin.rows).toHaveLength(1);
+  });
+
+  it("keeps a second erasure pending when the completion refresh fails", async () => {
+    process.env.KLAVIYO_API_KEY = "pk_test";
+    const sent: string[] = [];
+    setKlaviyoTransportForTests(async (url) => {
+      sent.push(url);
+      return { status: 202, body: "", retryAfterMs: null };
+    });
+    const first: Row = {
+      id: "job-refresh-1",
+      handle: "job-refresh-1",
+      type: "$app:erasure_job",
+      createdAt: new Date().toISOString(),
+      fields: [
+        { key: "shop", value: SHOP },
+        { key: "received_at", value: new Date().toISOString() },
+        { key: "customer_id", value: "42" },
+        { key: "email", value: "" },
+        { key: "status", value: "pending" },
+        { key: "last_error", value: "" },
+      ],
+    };
+    const admin = hardeningAdmin({
+      jobs: [first],
+    });
+    await processErasureJobs(admin, SHOP);
+    const firstCompleted = fieldMap(admin.tombstones[0]!.fields).completed_at;
+    const second: Row = {
+      id: "job-refresh-2",
+      handle: "job-refresh-2",
+      type: "$app:erasure_job",
+      createdAt: new Date().toISOString(),
+      fields: [
+        { key: "shop", value: SHOP },
+        { key: "received_at", value: new Date().toISOString() },
+        { key: "customer_id", value: "42" },
+        { key: "email", value: "" },
+        { key: "status", value: "pending" },
+        { key: "last_error", value: "" },
+      ],
+    };
+    admin.jobs.push(second);
+    admin.rows.push(pendingRow("evt-refresh-2", "event"));
+    admin.hideOutbox = true;
+    admin.failTombstoneUpdate = true;
+    await processErasureJobs(admin, SHOP);
+    expect(fieldMap(second.fields).status).toBe("pending");
+    expect(fieldMap(admin.tombstones[0]!.fields).completed_at).toBe(firstCompleted);
+    admin.hideOutbox = false;
+    await drainKlaviyoOutbox(admin);
+    expect(sent).toEqual([]);
+    admin.failTombstoneUpdate = false;
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(Date.parse(firstCompleted!) + 60_000));
+    await processErasureJobs(admin, SHOP);
+    vi.useRealTimers();
+    expect(fieldMap(second.fields).status).toBe("complete");
+    const reanchored = fieldMap(admin.tombstones[0]!.fields).completed_at;
+    expect(reanchored).not.toBe(firstCompleted);
+    await sweepExpiredErasureTombstones(
+      admin,
+      Date.parse(reanchored!) + 29 * 24 * 60 * 60 * 1000,
+    );
+    expect(admin.tombstones).toHaveLength(1);
+  });
+
+  it("never sends a hit entry after the tombstone would have expired", async () => {
+    process.env.KLAVIYO_API_KEY = "pk_test";
+    const sent: string[] = [];
+    setKlaviyoTransportForTests(async (url) => {
+      sent.push(url);
+      return { status: 202, body: "", retryAfterMs: null };
+    });
+    const admin = hardeningAdmin({
+      rows: [pendingRow("evt-held", "event")],
+      failDeletingMark: true,
+    });
+    await writeErasureTombstone(admin, "42");
+    await markErasureTombstoneCompleted(
+      admin,
+      "42",
+      new Date(Date.now() - 31 * 24 * 60 * 60 * 1000).toISOString(),
+    );
+    await drainKlaviyoOutbox(admin);
+    expect(sent).toEqual([]);
+    expect(admin.rows).toHaveLength(1);
+    expect(admin.tombstones).toHaveLength(1);
+    admin.failDeletingMark = false;
+    await drainKlaviyoOutbox(admin);
+    expect(sent).toEqual([]);
+    expect(admin.rows).toHaveLength(0);
+    await sweepExpiredErasureTombstones(admin);
+    expect(admin.tombstones).toHaveLength(0);
+  });
+
+  it("deletes legacy tombstone records on shop cleanup without field validation", async () => {
+    const admin = hardeningAdmin({
+      tombstoneFields: ["customer_hash"],
+    });
+    admin.tombstones.push({
+      id: "gid://shopify/Metaobject/legacy",
+      handle: "legacy-hash",
+      type: "$app:erasure_tombstone",
+      createdAt: new Date().toISOString(),
+      fields: [{ key: "customer_hash", value: "legacy-hash" }],
+    });
+    await expect(deleteAllErasureTombstones(admin)).resolves.toBeUndefined();
     expect(admin.tombstones).toHaveLength(0);
   });
 });

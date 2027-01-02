@@ -467,7 +467,8 @@ async function retryDeletingRows(
       await deleteOutboxEntryConfirmed(admin, entry);
     } catch (error) {
       logError("klaviyo_tombstone_delete_retry_failed", {
-        error: error instanceof Error ? error.message : String(error),
+        reason: "delete_failed",
+        errorName: error instanceof Error ? error.name : "unknown",
       });
     }
   }
@@ -525,7 +526,8 @@ async function settleRow(
         // deletion; rewriting the row as pending would put it back in
         // the send scan.
         logError("klaviyo_tombstone_delete_failed", {
-          error: error instanceof Error ? error.message : String(error),
+          reason: "delete_failed",
+          errorName: error instanceof Error ? error.name : "unknown",
         });
         // A failed deletion is not progress. Returning continue would
         // keep drainKlaviyoOutbox looping on an unchanged pending row.
@@ -558,13 +560,18 @@ async function settleRow(
 
     try {
       const jobs = await listErasureJobs(admin);
-      const pendingEmail = jobs.some(
-        (job) =>
-          job.status === "pending" &&
-          job.customerId == null &&
-          emailsMatch(job.email, contact.email),
-      );
-      if (pendingEmail) return "blocked";
+      const pending = jobs.some((job) => {
+        if (job.status !== "pending") return false;
+        if (
+          job.customerId != null &&
+          canonicalCustomerId(job.customerId) ===
+            canonicalCustomerId(entry.customerId ?? "")
+        ) {
+          return true;
+        }
+        return job.customerId == null && emailsMatch(job.email, contact.email);
+      });
+      if (pending) return "blocked";
     } catch (error) {
       logError("klaviyo_erasure_job_unreadable", {
         error: error instanceof Error ? error.message : String(error),

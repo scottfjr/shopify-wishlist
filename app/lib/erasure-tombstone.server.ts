@@ -4,7 +4,10 @@ import {
   DefinitionBlockedError,
   settleDefinitionCreate,
 } from "./definition-create.server";
-import { canonicalCustomerId } from "./klaviyo-outbox.server";
+import {
+  canonicalCustomerId,
+  listOutboxEntries,
+} from "./klaviyo-outbox.server";
 import { logError, logInfo } from "./log.server";
 
 export const ERASURE_TOMBSTONE_TYPE = "$app:erasure_tombstone";
@@ -325,8 +328,12 @@ export async function checkErasureTombstone(
 
 async function listTombstones(
   admin: AdminGraphqlClient,
-): Promise<Array<{ id: string; completedAt: string | null }>> {
-  const nodes: Array<{ id: string; completedAt: string | null }> = [];
+): Promise<Array<{ id: string; handle: string; completedAt: string | null }>> {
+  const nodes: Array<{
+    id: string;
+    handle: string;
+    completedAt: string | null;
+  }> = [];
   let cursor: string | null = null;
   for (;;) {
     const data: {
@@ -334,6 +341,7 @@ async function listTombstones(
         pageInfo: { hasNextPage: boolean; endCursor: string | null };
         nodes: Array<{
           id: string;
+          handle: string;
           fields?: Array<{ key: string; value: string | null }>;
         }>;
       };
@@ -343,7 +351,11 @@ async function listTombstones(
     });
     for (const node of data.metaobjects.nodes) {
       const completed = node.fields?.find((field) => field.key === "completed_at");
-      nodes.push({ id: node.id, completedAt: completed?.value || null });
+      nodes.push({
+        id: node.id,
+        handle: node.handle,
+        completedAt: completed?.value || null,
+      });
     }
     if (!data.metaobjects.pageInfo.hasNextPage) break;
     cursor = data.metaobjects.pageInfo.endCursor;
@@ -372,6 +384,32 @@ async function deleteTombstone(
   }
 }
 
+async function hashesForUnsentCustomers(
+  admin: AdminGraphqlClient,
+): Promise<Set<string>> {
+  const secret = currentSecret();
+  if (!secret) {
+    throw new Error("erasure tombstone secret unreadable");
+  }
+  const domain = await shopDomain(admin);
+  const previous = previousSecret();
+  const hashes = new Set<string>();
+  const entries = await listOutboxEntries(admin);
+  for (const entry of entries) {
+    if (
+      !entry.customerId ||
+      (entry.state.status !== "pending" && entry.state.status !== "deleting")
+    ) {
+      continue;
+    }
+    hashes.add(erasureTombstoneHash(secret, domain, entry.customerId));
+    if (previous) {
+      hashes.add(erasureTombstoneHash(previous, domain, entry.customerId));
+    }
+  }
+  return hashes;
+}
+
 export async function sweepExpiredErasureTombstones(
   admin: AdminGraphqlClient,
   nowMs = Date.now(),
@@ -379,12 +417,19 @@ export async function sweepExpiredErasureTombstones(
   try {
     await ensureErasureTombstoneDefinition(admin);
     const nodes = await listTombstones(admin);
-    for (const node of nodes) {
+    const expired = nodes.filter((node) => {
       // Retention runs from erasure completion. An unfinished tombstone stays.
-      if (!node.completedAt) continue;
+      if (!node.completedAt) return false;
       const completed = Date.parse(node.completedAt);
-      if (!Number.isFinite(completed)) continue;
-      if (nowMs - completed <= ERASURE_TOMBSTONE_TTL_MS) continue;
+      if (!Number.isFinite(completed)) return false;
+      return nowMs - completed > ERASURE_TOMBSTONE_TTL_MS;
+    });
+    if (!expired.length) return;
+    const held = await hashesForUnsentCustomers(admin);
+    for (const node of expired) {
+      // A hit entry must never become sendable because the tombstone expired
+      // while the row was still pending or deleting.
+      if (held.has(node.handle)) continue;
       await deleteTombstone(admin, node.id);
     }
   } catch (error) {
@@ -397,7 +442,8 @@ export async function sweepExpiredErasureTombstones(
 export async function deleteAllErasureTombstones(
   admin: AdminGraphqlClient,
 ): Promise<void> {
-  await ensureErasureTombstoneDefinition(admin);
+  // Shop deletion must remove existing records even when a legacy
+  // definition is missing a declared field.
   const nodes = await listTombstones(admin);
   for (const node of nodes) {
     await deleteTombstone(admin, node.id);

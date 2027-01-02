@@ -460,6 +460,9 @@ export async function processErasureJobs(
           // outbox row cannot be sent if this job stays pending.
           await writeErasureTombstone(reserved, resolved.customerId);
           await eraseCustomer(reserved, resolved.customerId, job.email);
+          // Refresh retention before the job is marked complete. A failed
+          // refresh leaves the job pending, which is itself the drain barrier.
+          await markErasureTombstoneCompleted(reserved, resolved.customerId);
         }
         await updateErasureJob(
           reserved,
@@ -467,16 +470,6 @@ export async function processErasureJobs(
           "complete",
           resolved.status === "not_determinable" ? "not_determinable" : null,
         );
-        if (resolved.status === "ready") {
-          try {
-            // Anchor retention only after the job is durably complete.
-            await markErasureTombstoneCompleted(reserved, resolved.customerId);
-          } catch (error) {
-            logError("erasure_tombstone_completion_unmarked", {
-              error: error instanceof Error ? error.message : String(error),
-            });
-          }
-        }
         processed += 1;
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);

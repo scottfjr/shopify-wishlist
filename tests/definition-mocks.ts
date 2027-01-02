@@ -1,7 +1,10 @@
 // Existing tests assume the store already has the definitions earlier
 // briefs created. Reply as present so those tests keep covering their
 // original paths. Round 5 tests omit this helper and start with none.
-const writtenTombstones = new Map<string, string>();
+const writtenTombstones = new Map<
+  string,
+  { hash: string; completedAt: string | null }
+>();
 
 export function resetErasureTombstoneMocksForTests(): void {
   writtenTombstones.clear();
@@ -40,16 +43,18 @@ export function hardeningQueryResponse(
     const handle = String(
       (variables?.handle as { handle?: string } | undefined)?.handle ?? "",
     );
-    const hash = writtenTombstones.get(handle);
+    const stored = writtenTombstones.get(handle);
     return Response.json({
       data: {
-        metaobjectByHandle: hash
+        metaobjectByHandle: stored
           ? {
               id: `gid://shopify/Metaobject/${handle}`,
               handle,
               fields: [
-                { key: "customer_hash", value: hash },
-                { key: "completed_at", value: "2026-12-01T00:00:00.000Z" },
+                { key: "customer_hash", value: stored.hash },
+                ...(stored.completedAt
+                  ? [{ key: "completed_at", value: stored.completedAt }]
+                  : []),
               ],
             }
           : null,
@@ -74,7 +79,7 @@ export function hardeningQueryResponse(
     const hash =
       metaobject?.fields?.find((field) => field.key === "customer_hash")?.value ??
       handle;
-    if (handle) writtenTombstones.set(handle, hash);
+    if (handle) writtenTombstones.set(handle, { hash, completedAt: null });
     return Response.json({
       data: {
         metaobjectCreate: {
@@ -85,6 +90,14 @@ export function hardeningQueryResponse(
     });
   }
   if (query.includes("UpdateErasureTombstone")) {
+    const fields = ((variables?.metaobject as { fields?: Array<{ key: string; value: string }> })
+      ?.fields ?? []) as Array<{ key: string; value: string }>;
+    const completed = fields.find((field) => field.key === "completed_at")?.value;
+    if (completed) {
+      for (const [handle, stored] of writtenTombstones) {
+        writtenTombstones.set(handle, { ...stored, completedAt: completed });
+      }
+    }
     return Response.json({
       data: {
         metaobjectUpdate: {
