@@ -3,31 +3,17 @@
   var stage = root.SavedItemsStage;
   var pageApi = root.SavedItemsPage;
   var undoApi = root.SavedItemsPageUndo;
-  if (!api || !stage || !pageApi || !undoApi || typeof document === "undefined") return;
+  if (!api || !stage || !pageApi || !undoApi || !root.SavedItemsPageOptions || typeof document === "undefined") return;
   var selected = {};
   var dialogSet = null;
   var lastVisible = "";
   var lastCount = -1;
   var opener = null;
+  var options = root.SavedItemsPageOptions;
   function pageNode() { return document.querySelector("[data-saved-items-page]"); }
-  function text(name) {
-    var page = pageNode();
-    var labels = page && page.querySelector("[data-saved-items-page-labels]");
-    var rootNode = labels ? labels.content || labels : page;
-    var node = rootNode && rootNode.querySelector("[data-label-" + name + "]");
-    return (node && node.textContent) || "";
-  }
-  function fill(template, values) {
-    return String(template || "").replace(/\{(\w+)\}/g, function (_, key) {
-      return values[key] == null ? "" : String(values[key]);
-    });
-  }
-  function announce(message) {
-    var core = root.SavedItemsUICore;
-    if (core && core.announce) core.announce(message);
-    var live = pageNode() && pageNode().querySelector("[data-saved-items-manage-live]");
-    if (live) live.textContent = message || "";
-  }
+  function text(name) { return options.label(name); }
+  function fill(template, values) { return options.fill(template, values); }
+  function announce(message) { options.announce(message); }
   function stateOf() {
     var core = root.SavedItemsUICore;
     if (core && core.readState) {
@@ -92,20 +78,10 @@
     setCount();
   }
   function detailOf(productId) { return pageApi.state.details[productId]; }
-  function unavailable(item) {
-    var detail = detailOf(item.p);
-    if (!detail || detail.error) return false;
-    if (!detail.product) return true;
-    return Boolean(item.v && root.SavedItemsCatalog && !root.SavedItemsCatalog.findVariant(detail.product, item.v));
-  }
-  function allResolved(items) {
-    for (var i = 0; i < items.length; i += 1) if (!detailOf(items[i].p)) return false;
-    return true;
-  }
   function unavailableSet() {
     var items = visibleItems();
     var set = [];
-    for (var i = 0; i < items.length; i += 1) if (unavailable(items[i])) set.push(items[i]);
+    for (var i = 0; i < items.length; i += 1) if (options.unavailable(items[i], pageApi.state.details)) set.push(items[i]);
     return set;
   }
   function paintUnavailable(page) {
@@ -113,11 +89,19 @@
     if (!button) return;
     var hide = page.getAttribute("data-unavailable-items") === "hide";
     var items = visibleItems();
-    var ready = !hide && items.length && allResolved(items);
+    var ready = !hide && items.length;
+    if (ready) for (var i = 0; i < items.length; i += 1) if (!detailOf(items[i].p)) ready = false;
     var set = ready ? unavailableSet() : [];
     button.hidden = !ready || !set.length;
     var count = page.querySelector("[data-saved-items-unavailable-count]");
     if (count) count.textContent = String(set.length);
+  }
+  function pruneHidden() {
+    var ids = selectedIds();
+    for (var j = 0; j < ids.length; j += 1) {
+      if (!document.querySelector('[data-saved-items-entry][data-product-id="' + ids[j] + '"]')) delete selected[ids[j]];
+    }
+    setCount();
   }
   function paintChrome() {
     var page = pageNode();
@@ -140,8 +124,15 @@
     var page = pageNode();
     var dialog = page && page.querySelector("[data-saved-items-dialog]");
     if (!dialog) return;
+    var snap = selectedIds();
+    function restoreSnap() {
+      selected = {};
+      for (var s = 0; s < snap.length; s += 1) selected[snap[s]] = true;
+      syncChecks();
+    }
     function show() {
       undoApi.stopUndo();
+      restoreSnap();
       dialogSet = entries.slice();
       opener = from || document.activeElement;
       var copy = dialog.querySelector("[data-saved-items-dialog-copy]");
@@ -158,6 +149,7 @@
     }
     if (!stage.current() && !stage.busy() && !undoApi.queued()) { show(); return; }
     undoApi.drain(false).then(function (previous) {
+      restoreSnap();
       if (previous && previous.ok === false) return;
       show();
     });
@@ -167,6 +159,8 @@
     if (dialog) { dialog.hidden = true; if (dialog.close) dialog.close(); }
     dialogSet = null;
     if (!keepSel) clearSelection();
+    else pruneHidden();
+    paintChrome();
     if (opener && opener.focus) opener.focus();
     opener = null;
   }

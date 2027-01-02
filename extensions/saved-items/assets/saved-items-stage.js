@@ -62,7 +62,7 @@
     var analytics = root.SavedItemsAnalytics;
     if (!analytics || !analytics.item) return;
     for (var i = 0; i < removed.length; i += 1) {
-      analytics.item("saved_items:remove", { productId: removed[i].p, variantId: removed[i].v, marketKey: cur.marketKey, priceWhenSaved: removed[i].pr, language: cur.locale, surface: removed[i].w ? removed[i].w : null });
+      try { analytics.item("saved_items:remove", { productId: removed[i].p, variantId: removed[i].v, marketKey: cur.marketKey, priceWhenSaved: removed[i].pr, language: cur.locale, surface: removed[i].w ? removed[i].w : null }); } catch (e) { void e; }
     }
   }
   function signedCommit(cur, keepalive) {

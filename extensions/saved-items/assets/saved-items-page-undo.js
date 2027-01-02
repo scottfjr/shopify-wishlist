@@ -9,9 +9,11 @@
   var undoPaused = false;
   var focusHeld = false;
   var hoverHeld = false;
-  var tail = Promise.resolve();
+  var chain = Promise.resolve();
   var queued = 0;
   var jobs = [];
+  var draining = 0;
+  var drainFailed = null;
   function pageNode() { return document.querySelector("[data-saved-items-page]"); }
   function text(page, name, fallback) {
     var labels = page && page.querySelector("[data-saved-items-page-labels]");
@@ -129,8 +131,12 @@
     stopUndo();
     var pending = stage.current();
     return stage.commit({ silent: silent, keepalive: silent }).then(
-      function (result) { return reconcile(result, pending, silent); },
-      function () { return reconcile({ ok: false }, pending, silent); },
+      function (result) {
+        result = reconcile(result, pending, silent);
+        if (result && result.ok === false) drainFailed = result;
+        return result;
+      },
+      function () { drainFailed = { ok: false }; return reconcile(drainFailed, pending, silent); },
     );
   }
   function armUndo() {
@@ -175,38 +181,42 @@
   function applyWait(entries, occurredAt) {
     if (!stage.current() && !stage.busy()) return applyNow(entries, occurredAt);
     return finishCommit(false).then(function (previous) {
-      if (previous && previous.ok === false) { redraw(); return previous; }
+      if (previous && previous.ok === false) { drainFailed = previous; redraw(); return previous; }
       return applyNow(entries, occurredAt);
     });
   }
   function applyStage(entries) {
     var occurredAt = new Date().toISOString();
-    if (!queued && !stage.current() && !stage.busy()) return Promise.resolve(applyNow(entries, occurredAt));
+    if (!draining && !queued && !stage.current() && !stage.busy()) return Promise.resolve(applyNow(entries, occurredAt));
     queued += 1;
     var job = { entries: entries, occurredAt: occurredAt, done: false };
     jobs.push(job);
-    var run = tail.then(function () {
+    var run = chain.then(function () {
       if (job.done) return { ok: true };
       job.done = true;
       return applyWait(entries, occurredAt);
     });
-    tail = run.then(
-      function () { queued -= 1; },
-      function () { queued -= 1; },
-    );
+    chain = run.then(function (result) { queued -= 1; if (result && result.ok === false) drainFailed = result; }, function () { queued -= 1; drainFailed = { ok: false }; });
     return run;
   }
   function drain(silent) {
-    var run = tail.then(function () {
-      if (!stage.current() && !stage.busy()) return { ok: true, empty: true };
-      return finishCommit(silent);
-    });
-    tail = run.then(function () {}, function () {});
-    return run;
+    draining += 1;
+    function loop() {
+      var wait = chain;
+      return wait.then(function () {
+        if (chain !== wait || queued || stage.busy()) return loop();
+        if (stage.current()) return finishCommit(silent).then(loop);
+        var outcome = drainFailed || { ok: true, empty: true };
+        drainFailed = null;
+        return outcome;
+      });
+    }
+    return loop().then(function (outcome) { draining -= 1; return outcome; }, function () { draining -= 1; return { ok: false }; });
   }
   function drainSync() {
     var live = readLive() || {};
     if (live.signedIn) return drain(false);
+    var failed = null;
     while (jobs.length) {
       var job = jobs.shift();
       if (job.done) continue;
@@ -222,9 +232,10 @@
     if (stage.current()) {
       var current = stage.current();
       stage.commit({});
-      return reconcile(stage.last(), current, false);
+      var done = reconcile(stage.last(), current, false);
+      if (!done || !done.ok) failed = done || { ok: false };
     }
-    return { ok: true, empty: true };
+    return failed || { ok: true, empty: true };
   }
   function undo() {
     var pending = stage.restore();
