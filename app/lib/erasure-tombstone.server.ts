@@ -94,6 +94,9 @@ export type TombstoneCheck = "hit" | "miss" | "unreadable";
 const tombstoneLocks = new Map<string, Promise<void>>();
 let sweepListedPauseForTests: Promise<void> | null = null;
 let sweepListedForTests: (() => void) | null = null;
+let sweepBeforeCandidateForTests:
+  | ((handle: string) => Promise<void>)
+  | null = null;
 
 export function pauseErasureTombstoneSweepForTests(
   pause: Promise<void> | null,
@@ -101,6 +104,12 @@ export function pauseErasureTombstoneSweepForTests(
 ): void {
   sweepListedPauseForTests = pause;
   sweepListedForTests = onListed;
+}
+
+export function pauseErasureTombstoneCandidateForTests(
+  beforeCandidate: ((handle: string) => Promise<void>) | null,
+): void {
+  sweepBeforeCandidateForTests = beforeCandidate;
 }
 
 async function withTombstoneLock<T>(
@@ -469,23 +478,28 @@ export async function sweepExpiredErasureTombstones(
     sweepListedForTests?.();
     if (sweepListedPauseForTests) await sweepListedPauseForTests;
     const domain = await shopDomain(admin);
-    await withTombstoneLock(domain, async () => {
-      const held = await hashesForUnsentCustomers(admin);
-      for (const node of expired) {
+    for (const node of expired) {
+      if (sweepBeforeCandidateForTests) {
+        await sweepBeforeCandidateForTests(node.handle);
+      }
+      await withTombstoneLock(domain, async () => {
         let fresh: { id: string; completedAt: string | null } | null;
         try {
           fresh = await readTombstone(admin, node.handle);
         } catch {
           // An unreadable re-read is not a confirmed expiry.
-          continue;
+          return;
         }
-        if (!fresh || !stillExpired(fresh.completedAt, nowMs)) continue;
+        if (!fresh || !stillExpired(fresh.completedAt, nowMs)) return;
+        // Re-list immediately before this delete. An entry that was invisible
+        // when an earlier candidate was checked can surface before this one.
+        const held = await hashesForUnsentCustomers(admin);
         // A hit entry must never become sendable because the tombstone expired
         // while the row was still pending or deleting.
-        if (held.has(node.handle)) continue;
+        if (held.has(node.handle)) return;
         await deleteTombstone(admin, fresh.id);
-      }
-    });
+      });
+    }
   } catch (error) {
     logError("erasure_tombstone_sweep_failed", {
       error: error instanceof Error ? error.message : String(error),

@@ -8,6 +8,7 @@ import {
   erasureTombstoneHash,
   markErasureTombstoneCompleted,
   deleteAllErasureTombstones,
+  pauseErasureTombstoneCandidateForTests,
   pauseErasureTombstoneSweepForTests,
   sweepExpiredErasureTombstones,
   writeErasureTombstone,
@@ -540,6 +541,7 @@ afterEach(() => {
   process.env.SAVED_ITEMS_ERASURE_TOMBSTONE_SECRET = SECRET;
   vi.useRealTimers();
   pauseErasureTombstoneSweepForTests(null);
+  pauseErasureTombstoneCandidateForTests(null);
 });
 
 describe("Brief #17 hardening", () => {
@@ -1219,5 +1221,55 @@ describe("Brief #17 hardening", () => {
       Date.parse(refreshed) + 30 * 24 * 60 * 60 * 1000 + 1,
     );
     expect(admin.tombstones).toHaveLength(0);
+  });
+
+  it("keeps a tombstone when a hit entry surfaces before that candidate", async () => {
+    process.env.KLAVIYO_API_KEY = "pk_test";
+    const sent: string[] = [];
+    setKlaviyoTransportForTests(async (url) => {
+      sent.push(url);
+      return { status: 202, body: "", retryAfterMs: null };
+    });
+    const admin = hardeningAdmin({
+      rows: [pendingRow("evt-late-hold", "event")],
+      hideOutbox: true,
+      failDeletingMark: true,
+    });
+    const stale = new Date(Date.now() - 31 * 24 * 60 * 60 * 1000).toISOString();
+    await writeErasureTombstone(admin, "7");
+    await markErasureTombstoneCompleted(admin, "7", stale);
+    await writeErasureTombstone(admin, "42");
+    await markErasureTombstoneCompleted(admin, "42", stale);
+    const target = erasureTombstoneHash(SECRET, SHOP, "42");
+    let release: () => void = () => undefined;
+    const paused = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let reached: () => void = () => undefined;
+    const sawTarget = new Promise<void>((resolve) => {
+      reached = resolve;
+    });
+    pauseErasureTombstoneCandidateForTests(async (handle) => {
+      if (handle !== target) return;
+      reached();
+      await paused;
+    });
+    const sweeping = sweepExpiredErasureTombstones(admin);
+    await sawTarget;
+    // The drain sweeps too. Leave that pass unpaused.
+    pauseErasureTombstoneCandidateForTests(null);
+    admin.hideOutbox = false;
+    await drainKlaviyoOutbox(admin);
+    expect(sent).toEqual([]);
+    expect(admin.rows).toHaveLength(1);
+    release();
+    await sweeping;
+    expect(
+      admin.tombstones.some((row) => row.handle === target),
+    ).toBe(true);
+    admin.failDeletingMark = false;
+    await drainKlaviyoOutbox(admin);
+    expect(sent).toEqual([]);
+    expect(admin.rows).toHaveLength(0);
   });
 });
