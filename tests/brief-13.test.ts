@@ -43,6 +43,7 @@ import {
   ensureExpiryOutcomeDefinition,
 } from "../app/lib/privacy-records.server";
 import { signAppProxyQuery } from "../app/lib/proxy-auth.server";
+import { hardeningQueryResponse } from "./definition-mocks";
 import { handleSaveRequest } from "../app/lib/saved-items-proxy.server";
 import { addItem, ensureListDefinition } from "../app/lib/saved-items.server";
 import { handleSchedulerExpiry } from "../app/lib/scheduler-expiry.server";
@@ -274,6 +275,8 @@ function ensureAdmin(
 ): AdminGraphqlClient {
   return {
     async graphql(query) {
+      const brief17 = hardeningQueryResponse(query, undefined);
+      if (brief17) return brief17;
       if (query.includes(testCase.create)) {
         if (testCase.metafield) {
           return json({
@@ -357,6 +360,8 @@ function healthAdmin(options: {
 }): AdminGraphqlClient {
   return {
     async graphql(query, graphqlOptions) {
+      const brief17 = hardeningQueryResponse(query, graphqlOptions?.variables);
+      if (brief17) return brief17;
       if (query.includes("EnsureKlaviyoOutboxDefinition")) {
         return json({
           metaobjectDefinitionCreate: {
@@ -574,6 +579,8 @@ describe("operations and drain under a blocked definition", () => {
     const spy = errorLogs();
     const admin: AdminGraphqlClient = {
       async graphql(query) {
+      const brief17 = hardeningQueryResponse(query, undefined);
+      if (brief17) return brief17;
         if (query.includes("EnsureImportBatchDefinition")) {
           return json({
             metaobjectDefinitionCreate: {
@@ -626,6 +633,8 @@ describe("operations and drain under a blocked definition", () => {
     const statuses: string[] = [];
     const admin: AdminGraphqlClient = {
       async graphql(query) {
+      const brief17 = hardeningQueryResponse(query, undefined);
+      if (brief17) return brief17;
         if (query.includes("KlaviyoQueueBackoff")) {
           return json({ shop: { metafield: null } });
         }
@@ -664,6 +673,14 @@ describe("operations and drain under a blocked definition", () => {
         if (query.includes("SetKlaviyoOutboxState")) {
           statuses.push("wrote");
         }
+        if (query.includes("ListPrivacyEntries")) {
+          return json({
+            metaobjects: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [],
+            },
+          });
+        }
         throw new Error(`Unexpected query: ${query}`);
       },
     };
@@ -685,6 +702,8 @@ describe("settings save and change log", () => {
     const writes: unknown[] = [];
     const admin: AdminGraphqlClient = {
       async graphql(query) {
+      const brief17 = hardeningQueryResponse(query, undefined);
+      if (brief17) return brief17;
         if (query.includes("ShopSavedItemsSettings")) {
           return json({
             shop: {
@@ -746,6 +765,8 @@ describe("compliance webhooks and erasure", () => {
     const created: unknown[] = [];
     const admin: AdminGraphqlClient = {
       async graphql(query) {
+      const brief17 = hardeningQueryResponse(query, undefined);
+      if (brief17) return brief17;
         if (query.includes("EnsurePrivacyDefinition")) {
           return json({
             metaobjectDefinitionCreate: {
@@ -797,6 +818,8 @@ describe("compliance webhooks and erasure", () => {
     const created: unknown[] = [];
     const admin: AdminGraphqlClient = {
       async graphql(query) {
+      const brief17 = hardeningQueryResponse(query, undefined);
+      if (brief17) return brief17;
         if (query.includes("EnsurePrivacyDefinition")) {
           return json({
             metaobjectDefinitionCreate: {
@@ -854,6 +877,8 @@ describe("compliance webhooks and erasure", () => {
     const updates: string[] = [];
     const admin: AdminGraphqlClient = {
       async graphql(query, graphqlOptions) {
+      const brief17 = hardeningQueryResponse(query, graphqlOptions?.variables);
+      if (brief17) return brief17;
         if (query.includes("PrivacyDefinition")) {
           return json({ metaobjectDefinitionByType: { id: "def" } });
         }
@@ -944,6 +969,8 @@ describe("expiry does not start when a required definition is blocked", () => {
     const scanned = { count: 0 };
     const admin: AdminGraphqlClient = {
       async graphql(query, graphqlOptions) {
+      const brief17 = hardeningQueryResponse(query, graphqlOptions?.variables);
+      if (brief17) return brief17;
         if (query.includes("StartSavedItemsExpiryRead")) {
           scanned.count += 1;
         }
@@ -1052,6 +1079,8 @@ describe("expiry does not start when a required definition is blocked", () => {
     const scanned = { count: 0 };
     const admin: AdminGraphqlClient = {
       async graphql(query, graphqlOptions) {
+      const brief17 = hardeningQueryResponse(query, graphqlOptions?.variables);
+      if (brief17) return brief17;
         if (query.includes("StartSavedItemsExpiryRead")) {
           scanned.count += 1;
           return json({
@@ -1225,6 +1254,8 @@ describe("expiry does not start when a required definition is blocked", () => {
     ].join("\n");
     const admin: AdminGraphqlClient = {
       async graphql(query, graphqlOptions) {
+      const brief17 = hardeningQueryResponse(query, graphqlOptions?.variables);
+      if (brief17) return brief17;
         if (query.includes("StartSavedItemsExpiryRead")) {
           return json({
             bulkOperationRunQuery: {
@@ -1350,6 +1381,8 @@ describe("expiry does not start when a required definition is blocked", () => {
     let changeLogLookups = 0;
     const admin: AdminGraphqlClient = {
       async graphql(query, graphqlOptions) {
+      const brief17 = hardeningQueryResponse(query, graphqlOptions?.variables);
+      if (brief17) return brief17;
         if (query.includes("StartSavedItemsExpiryRead")) {
           return json({
             bulkOperationRunQuery: {
@@ -1446,6 +1479,8 @@ describe("shopper saves and the unqueued-event count", () => {
     let counter = "0";
     const admin: AdminGraphqlClient = {
       async graphql(query, graphqlOptions) {
+      const brief17 = hardeningQueryResponse(query, graphqlOptions?.variables);
+      if (brief17) return brief17;
         if (query.includes("ShopSavedItemsSettings")) {
           return json({
             shop: {
@@ -1715,6 +1750,8 @@ describe("storefront paths under blocked definitions", () => {
     await expect(
       syncMarketKeys({
         async graphql(query) {
+      const brief17 = hardeningQueryResponse(query, undefined);
+      if (brief17) return brief17;
           if (query.includes("CreateMarketKeyDefinition")) {
             return json({
               metafieldDefinitionCreate: {
@@ -1782,6 +1819,8 @@ describe("storefront paths under blocked definitions", () => {
     const writes: unknown[] = [];
     const admin: AdminGraphqlClient = {
       async graphql(query) {
+      const brief17 = hardeningQueryResponse(query, undefined);
+      if (brief17) return brief17;
         if (query.includes("ShopSavedItemsSettings")) {
           return json({
             shop: {

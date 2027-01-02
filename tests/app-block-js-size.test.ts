@@ -1,4 +1,4 @@
-import { readdirSync, statSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -15,7 +15,12 @@ describe("app block JavaScript size", () => {
     const files = readdirSync(assets).filter((name) => name.endsWith(".js"));
     expect(files.length).toBeGreaterThan(0);
     for (const file of files) {
-      expect(statSync(join(assets, file)).size).toBeLessThan(LIMIT);
+      const bytes = readFileSync(join(assets, file));
+      // Theme Check reports the on-disk byte length. Git stores LF, and
+      // `.gitattributes` keeps these assets on LF so a CRLF checkout cannot
+      // inflate the figure Shopify's check enforces.
+      expect(bytes.includes(0x0d)).toBe(false);
+      expect(bytes.length).toBeLessThan(LIMIT);
     }
   });
 });

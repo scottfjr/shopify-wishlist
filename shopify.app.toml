@@ -334,6 +334,21 @@ required = true
 name = "Error"
 type = "single_line_text_field"
 
+[metaobjects.app.erasure_tombstone]
+name = "Erasure tombstone"
+description = "Keyed hash of an erased customer, kept so a late outbox row is never sent"
+access.admin = "merchant_read"
+
+[metaobjects.app.erasure_tombstone.fields.customer_hash]
+name = "Customer hash"
+type = "single_line_text_field"
+required = true
+
+[metaobjects.app.erasure_tombstone.fields.completed_at]
+name = "Erasure completed at"
+type = "single_line_text_field"
+required = false
+
 [webhooks]
 api_version = "2027-01"
 

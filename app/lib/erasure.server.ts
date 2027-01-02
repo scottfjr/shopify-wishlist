@@ -29,6 +29,12 @@ import {
   type ErasureJobRecord,
 } from "./privacy-records.server";
 import { lookupCustomerIdByEmail } from "./customer-lookup.server";
+import {
+  deleteAllErasureTombstones,
+  markErasureTombstoneCompleted,
+  sweepExpiredErasureTombstones,
+  writeErasureTombstone,
+} from "./erasure-tombstone.server";
 import { customerGid } from "./saved-items.server";
 import {
   deleteImportBatch,
@@ -433,6 +439,7 @@ export async function processErasureJobs(
   const reserved = reservedAdmin(admin);
   let processed = 0;
   try {
+    await sweepExpiredErasureTombstones(reserved);
     const jobs = await listErasureJobs(reserved);
     for (const job of jobs) {
       if (job.status !== "pending") continue;
@@ -443,7 +450,19 @@ export async function processErasureJobs(
           continue;
         }
         if (resolved.status === "ready") {
+          // Name the customer on the pending job before the tombstone write
+          // so a failed tombstone still leaves the drain a customer to block.
+          if (job.customerId !== resolved.customerId) {
+            job.customerId = resolved.customerId;
+            await updateErasureJob(reserved, job, "pending", job.lastError);
+          }
+          // Confirm the tombstone before any erasure work so a later-visible
+          // outbox row cannot be sent if this job stays pending.
+          await writeErasureTombstone(reserved, resolved.customerId);
           await eraseCustomer(reserved, resolved.customerId, job.email);
+          // Refresh retention before the job is marked complete. A failed
+          // refresh leaves the job pending, which is itself the drain barrier.
+          await markErasureTombstoneCompleted(reserved, resolved.customerId);
         }
         await updateErasureJob(
           reserved,
@@ -560,6 +579,7 @@ export async function eraseShopStores(
     ["import_batches", () => eraseShopImportBatches(reserved)],
     ["data_requests", () => deleteMetaobjectsOfType(reserved, DATA_REQUEST_TYPE)],
     ["erasure_jobs", () => deleteMetaobjectsOfType(reserved, ERASURE_JOB_TYPE)],
+    ["erasure_tombstones", () => deleteAllErasureTombstones(reserved)],
   ];
   for (const [name, step] of steps) {
     try {

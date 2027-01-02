@@ -70,6 +70,8 @@ export function blockedFaultCode(definitionType: string): string | null {
       return "definition_blocked_data_request";
     case "$app:expiry_outcome":
       return "definition_blocked_expiry";
+    case "$app:erasure_tombstone":
+      return "definition_blocked_erasure_tombstone";
     case "$app:settings":
       return "definition_blocked_settings";
     case "$app:saved_items_key":

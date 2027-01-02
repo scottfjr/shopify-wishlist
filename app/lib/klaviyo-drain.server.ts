@@ -19,6 +19,7 @@ import {
   claimCanFinishSend,
   claimOutboxEntry,
   collectOrphanedClaimStates,
+  deleteOutboxEntryConfirmed,
   deleteSentOutboxEntry,
   releaseDrainClaim,
   listOutboxEntries,
@@ -38,13 +39,36 @@ import {
   writeQueueBackoffUntil,
 } from "./klaviyo-status.server";
 import { isDefinitionBlockedError } from "./definition-create.server";
+import {
+  checkErasureTombstone,
+  noteTombstoneHits,
+  sweepExpiredErasureTombstones,
+  withTombstoneLock,
+} from "./erasure-tombstone.server";
 import { logError } from "./log.server";
 import { getList, type SavedItem } from "./saved-items.server";
+import { listErasureJobs } from "./privacy-records.server";
 import {
   parseSettingsDocument,
   resolveMarketSettings,
 } from "./settings-document";
 import { readStoredSettings } from "./settings.server";
+
+let tombstoneHitPauseForTests: Promise<void> | null = null;
+let tombstoneHitForTests: (() => void) | null = null;
+
+export function pauseKlaviyoTombstoneHitForTests(
+  pause: Promise<void> | null,
+  onHit: (() => void) | null = null,
+): void {
+  tombstoneHitPauseForTests = pause;
+  tombstoneHitForTests = onHit;
+}
+
+async function waitForTombstoneHitPauseForTests(): Promise<void> {
+  tombstoneHitForTests?.();
+  if (tombstoneHitPauseForTests) await tombstoneHitPauseForTests;
+}
 
 const HOLD_MS = 24 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -448,6 +472,49 @@ async function settleRateLimit(
   return "rate_limited";
 }
 
+async function retryDeletingRows(
+  admin: AdminGraphqlClient,
+  entries: OutboxEntry[],
+): Promise<void> {
+  for (const entry of entries) {
+    if (entry.state.status !== "deleting" || !entry.customerId) continue;
+    // A deleting row was already adjudicated for deletion. Completing
+    // that deletion is safe even after the tombstone has expired.
+    try {
+      await deleteOutboxEntryConfirmed(admin, entry);
+    } catch (error) {
+      logError("klaviyo_tombstone_delete_retry_failed", {
+        reason: "delete_failed",
+        errorName: error instanceof Error ? error.name : "unknown",
+      });
+    }
+  }
+}
+
+function emailsMatch(left: string | null, right: string | null): boolean {
+  const a = left?.trim().toLowerCase() ?? "";
+  const b = right?.trim().toLowerCase() ?? "";
+  return Boolean(a) && a === b;
+}
+
+async function deleteAdjudicatedOutboxEntry(
+  admin: AdminGraphqlClient,
+  entry: OutboxEntry,
+): Promise<void> {
+  let lastError: unknown;
+  // A single transient read before the deleting marker must not leave
+  // an adjudicated entry pending after its tombstone has been swept.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      await deleteOutboxEntryConfirmed(admin, entry);
+      return;
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError;
+}
+
 async function settleRow(
   admin: AdminGraphqlClient,
   entries: OutboxEntry[],
@@ -461,6 +528,57 @@ async function settleRow(
         lastError: "no email available",
       });
       return written ? "continue" : "blocked";
+    }
+
+    try {
+      const jobs = await listErasureJobs(admin);
+      const pending = jobs.some(
+        (job) =>
+          job.status === "pending" &&
+          job.customerId != null &&
+          canonicalCustomerId(job.customerId) ===
+            canonicalCustomerId(entry.customerId ?? ""),
+      );
+      if (pending) return "blocked";
+    } catch (error) {
+      logError("klaviyo_erasure_job_unreadable", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return "blocked";
+    }
+
+    const tombstone = await checkErasureTombstone(admin, entry.customerId);
+    if (tombstone.result === "unreadable") {
+      // Unreadable is a barrier, never absence. Leave the entry pending.
+      return "blocked";
+    }
+    if (tombstone.result === "hit") {
+      await waitForTombstoneHitPauseForTests();
+      // The initial check already resolved the shop domain. Reuse it so
+      // no further Admin API read stands between the hit and the lock.
+      const domain = tombstone.domain;
+      if (!domain) return "blocked";
+      return withTombstoneLock(domain, async () => {
+        await checkErasureTombstone(admin, entry.customerId);
+        // A hit observed during this entry's processing stays adjudicated
+        // even if the re-check misses or cannot be read.
+        try {
+          await deleteAdjudicatedOutboxEntry(admin, entry);
+          noteTombstoneHits(1);
+        } catch (error) {
+          // Leave the deleting mark in place. A later pass retries the
+          // deletion; rewriting the row as pending would put it back in
+          // the send scan.
+          logError("klaviyo_tombstone_delete_failed", {
+            reason: "delete_failed",
+            errorName: error instanceof Error ? error.name : "unknown",
+          });
+          // A failed deletion is not progress. Returning continue would
+          // keep drainKlaviyoOutbox looping on an unchanged pending row.
+          return "blocked";
+        }
+        return "continue";
+      });
     }
 
     const contact = await readCustomerContact(admin, entry.customerId);
@@ -483,6 +601,27 @@ async function settleRow(
         claimedAt: null,
       });
       return written ? "continue" : "blocked";
+    }
+
+    try {
+      const jobs = await listErasureJobs(admin);
+      const pending = jobs.some((job) => {
+        if (job.status !== "pending") return false;
+        if (
+          job.customerId != null &&
+          canonicalCustomerId(job.customerId) ===
+            canonicalCustomerId(entry.customerId ?? "")
+        ) {
+          return true;
+        }
+        return job.customerId == null && emailsMatch(job.email, contact.email);
+      });
+      if (pending) return "blocked";
+    } catch (error) {
+      logError("klaviyo_erasure_job_unreadable", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return "blocked";
     }
 
     const claimed = await claimOutboxEntry(admin, entry.handle, "drain");
@@ -563,7 +702,10 @@ async function drainPass(admin: AdminGraphqlClient): Promise<PassResult> {
       error: error instanceof Error ? error.message : String(error),
     });
   }
+  await sweepExpiredErasureTombstones(admin);
   let entries = await listOutboxEntries(admin);
+  await retryDeletingRows(admin, entries);
+  entries = await listOutboxEntries(admin);
   await sweepSent(admin, entries, retention);
   let scanned = await listConsistentOutbox(admin);
   entries = scanned.entries;

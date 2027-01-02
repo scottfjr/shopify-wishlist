@@ -426,6 +426,11 @@ describe("brief 12 admin presentation", () => {
         failedExpiryRuns: 0,
         failedImportBatches: 0,
         pendingErasureJobs: [],
+        unresolvedCreates: {
+          count: 0,
+          lastOccurredAt: null,
+          minimum: true,
+        },
         faults: ["settings damaged"],
         healthy: false,
       },
