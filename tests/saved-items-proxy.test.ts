@@ -197,7 +197,15 @@ describe("AC-8 proxy writes act only for the signed customer", () => {
       expect.objectContaining({ savedItemsLimit: 250 }),
     );
     expect(await response.json()).toEqual({
-      items: [{ p: "111", v: "222" }],
+      items: [
+        {
+          p: "111",
+          v: "222",
+          t: "2026-12-21T12:00:00.000Z",
+          pr: null,
+          w: "pdp",
+        },
+      ],
       count: 1,
       removed: null,
     });
@@ -434,6 +442,16 @@ describe("size proxy", () => {
       "333",
       { amount: "24.00", currency: "GBP" },
     );
+    expect(await response.json()).toMatchObject({
+      items: [
+        {
+          p: "111",
+          v: "333",
+          t: "2026-12-21T12:00:00.000Z",
+          w: "pdp",
+        },
+      ],
+    });
   });
 
   it("stores a null price when the size change cannot determine one", async () => {

@@ -858,7 +858,10 @@ describe("fix round 2", () => {
     loaded.window.eval(readAsset("saved-items-catalog.js"));
     loaded.window.eval(readAsset("saved-items-page-options.js"));
     loaded.window.eval(readAsset("saved-items-page-render.js"));
+    loaded.window.eval(readAsset("saved-items-stage.js"));
     loaded.window.eval(readAsset("saved-items-page-ui.js"));
+    loaded.window.eval(readAsset("saved-items-page-undo.js"));
+    loaded.window.eval(readAsset("saved-items-page-manage.js"));
     return loaded;
   }
 
@@ -908,11 +911,23 @@ describe("fix round 2", () => {
           { status: 200, headers: { "content-type": "application/json" } },
         );
       }
-      if (url.endsWith("/remove")) {
-        const productId = JSON.parse(String(init?.body || "{}")).productId;
-        const items = productId === "12" ? [{ p: "11", v: null }] : [];
+      if (url.endsWith("/remove") || url.endsWith("/remove-many")) {
+        const body = JSON.parse(String(init?.body || "{}")) as {
+          productId?: string;
+          entries?: Array<{ productId: string; variantId: string | null; savedAt: string }>;
+        };
+        const removing = body.entries
+          ? body.entries.map((entry) => entry.productId)
+          : [body.productId || ""];
+        const items = removing.includes("12") ? [{ p: "11", v: null }] : [];
         return new Response(
-          JSON.stringify({ items, count: items.length, removed: null }),
+          JSON.stringify({
+            items,
+            count: items.length,
+            removed: removing.includes("12")
+              ? [{ p: "12", v: null, t: "2026-12-22T10:00:00.000Z", pr: null, w: "saved-page" }]
+              : [],
+          }),
           { status: 200, headers: { "content-type": "application/json" } },
         );
       }
@@ -965,6 +980,12 @@ describe("fix round 2", () => {
         "[data-saved-items-page-remove][data-product-id='12']",
       ) as unknown as { click: () => void }
     ).click();
+    const undo = (
+      window as unknown as {
+        SavedItemsPageUndo?: { commit: (silent: boolean) => Promise<unknown> };
+      }
+    ).SavedItemsPageUndo;
+    if (undo) await undo.commit(false);
     await vi.waitFor(() =>
       expect(
         document.querySelector("[data-saved-items-toggle]")?.getAttribute("aria-pressed"),
@@ -1247,7 +1268,10 @@ describe("fix round 3", () => {
     loaded.window.eval(readAsset("saved-items-catalog.js"));
     loaded.window.eval(readAsset("saved-items-page-options.js"));
     loaded.window.eval(readAsset("saved-items-page-render.js"));
+    loaded.window.eval(readAsset("saved-items-stage.js"));
     loaded.window.eval(readAsset("saved-items-page-ui.js"));
+    loaded.window.eval(readAsset("saved-items-page-undo.js"));
+    loaded.window.eval(readAsset("saved-items-page-manage.js"));
     const page = (
       loaded.window as unknown as {
         SavedItemsPage: {

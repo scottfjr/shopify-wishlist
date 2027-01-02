@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { signAppProxyQuery } from "../app/lib/proxy-auth.server";
 import {
   handleMergeRequest,
+  handleRemoveManyRequest,
   handleRemoveRequest,
   handleSaveRequest,
   handleSizeRequest,
@@ -96,6 +97,27 @@ describe("market switched off", () => {
       offAdmin,
       NOW,
     );
+    const removeMany = await handleRemoveManyRequest(
+      new Request(`https://app.example/remove-many?${query}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          marketKey: "acb9f40e6001",
+          surface: "saved-page",
+          occurredAt: "2026-12-22T12:00:00.000Z",
+          entries: [
+            {
+              productId: "111",
+              variantId: "222",
+              savedAt: "2026-12-21T12:00:00.000Z",
+            },
+          ],
+        }),
+      }),
+      SECRET,
+      offAdmin,
+      NOW,
+    );
     const size = await handleSizeRequest(
       new Request(`https://app.example/size?${query}`, {
         method: "POST",
@@ -131,6 +153,7 @@ describe("market switched off", () => {
     );
     expect(save.status).toBe(409);
     expect(remove.status).toBe(409);
+    expect(removeMany.status).toBe(409);
     expect(size.status).toBe(409);
     expect(await merge.json()).toEqual({ marketOff: true });
     expect(addItem).not.toHaveBeenCalled();

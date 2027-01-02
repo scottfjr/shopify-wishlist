@@ -19,6 +19,11 @@
     if (!state.marketKey) return [];
     return sortItems(api.readGuestList(state.marketKey, storage));
   }
+  function visibleItems(state, storage) {
+    var items = currentItems(state, storage);
+    var stage = root.SavedItemsStage;
+    return stage && stage.filterVisible ? stage.filterVisible(items) : items;
+  }
   function postProxy(state, path, body) {
     return fetch((state.proxyPath || "/apps/saved-items") + path, {
       method: "POST",
@@ -30,7 +35,7 @@
     });
   }
   function render(page, state, storage) {
-    var items = currentItems(state, storage);
+    var items = visibleItems(state, storage);
     view.render(page, items, pageState.details);
     var selects = page.querySelectorAll("[data-saved-items-size]");
     for (var i = 0; i < selects.length; i += 1) {
@@ -104,6 +109,7 @@
       function done() { delete pageState.pending[productId]; }
       var detail=pageState.details[productId],chosen=detail&&detail.product&&catalog.findVariant(detail.product,variantId);
       var price=chosen&&chosen.price?{amount:String(chosen.price.amount),currency:chosen.price.currencyCode}:null;
+      function writeSize() {
       if (!state.signedIn) {
         api.changeGuestVariant(state.marketKey, productId, variantId, storage, price);
         render(page, state, storage);
@@ -116,11 +122,21 @@
         variantId: variantId,
         surface: "saved-page",
         priceWhenSaved: price,
-      }).then(function () {
+      }).then(function (result) {
+        var stored = null;
+        var rows = (result && result.items) || [];
+        for (var s = 0; s < rows.length; s += 1) {
+          if (String(rows[s].p) === String(productId)) stored = rows[s];
+        }
         pageState.items = pageState.items.map(function (item) {
-          return item.p === String(productId)
-            ? { p: item.p, v: String(variantId), t: item.t, pr: price, w: item.w }
-            : item;
+          if (item.p !== String(productId)) return item;
+          return {
+            p: item.p,
+            v: stored && "v" in stored ? stored.v : String(variantId),
+            t: stored && stored.t ? stored.t : item.t,
+            pr: stored && "pr" in stored ? stored.pr : price,
+            w: stored && "w" in stored ? stored.w : item.w,
+          };
         });
         syncEmbed(pageState.items, pageState.items.length);
         render(page, state, storage);
@@ -128,6 +144,17 @@
         setStatus(page, view.labels(page).failedWrite);
         render(page, state, storage);
       }).then(done, done);
+      }
+      var undoApi = root.SavedItemsPageUndo;
+      var staged = root.SavedItemsStage;
+      if (undoApi && undoApi.drain && (staged && (staged.current() || staged.busy()) || undoApi.queued())) {
+        undoApi.drain(false).then(function (result) {
+          if (!result || !result.ok) { render(page, state, storage); done(); return; }
+          writeSize();
+        }, function () { done(); });
+        return;
+      }
+      writeSize();
     });
     page.addEventListener("click", function (event) {
       var retry = event.target && event.target.closest ? event.target.closest("[data-saved-items-page-retry]") : null;
@@ -142,46 +169,7 @@
         delete pageState.details[retryId];
         render(page, state, storage);
         loadDetails([{ p: retryItem.p, v: retryItem.v }]);
-        return;
       }
-      var button = event.target && event.target.closest ? event.target.closest("[data-saved-items-page-remove]") : null;
-      if (!button) return;
-      var productId = button.getAttribute("data-product-id");
-      if (pageState.pending[productId]) return;
-      pageState.pending[productId] = true;
-      function finish() { delete pageState.pending[productId]; }
-      function applyRemove(result) {
-        if (state.signedIn) {
-          pageState.items = pageState.items.filter(function (item) {
-            return item.p !== String(productId);
-          });
-          var nextItems = pageState.items;
-          var core = root.SavedItemsUICore;
-          if (core && core.paintHeld && result && result.items) {
-            nextItems = core.paintHeld(pageState.items, result.items);
-          }
-          pageState.items = nextItems;
-          syncEmbed(nextItems, nextItems.length);
-          if (core && core.noteRemoval) core.noteRemoval(state, productId);
-        } else {
-          syncEmbed(null, api.readGuestList(state.marketKey, storage).length);
-        }
-        delete pageState.details[productId];
-        render(page, state, storage);
-      }
-      if (!state.signedIn) {
-        api.removeGuestItem(state.marketKey, productId, storage);
-        applyRemove();
-        finish();
-        return;
-      }
-      postProxy(state, "/remove", {
-        marketKey: state.marketKey,
-        productId: String(productId),
-        surface: "saved-page",
-      }).then(applyRemove).catch(function () {
-        setStatus(page, view.labels(page).failedWrite);
-      }).then(finish, finish);
     });
   }
   function start() {
@@ -221,7 +209,12 @@
     render(page, state, root.localStorage);
     if (pageState.loadDetails) pageState.loadDetails(pageState.items.map(function (item) { return { p: item.p, v: item.v }; }));
   }
-  root.SavedItemsPage = { bind: bind, start: start, state: pageState, refresh: refresh, applyMergedItems: applyConfirmedList, applyConfirmedList: applyConfirmedList };
+  function redraw() {
+    var page = document.querySelector("[data-saved-items-page]");
+    var state = embedState();
+    if (page && state) render(page, state, root.localStorage);
+  }
+  root.SavedItemsPage = { bind: bind, start: start, state: pageState, refresh: refresh, redraw: redraw, applyMergedItems: applyConfirmedList, applyConfirmedList: applyConfirmedList };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);
   else start();
   root.addEventListener("pageshow", refresh);

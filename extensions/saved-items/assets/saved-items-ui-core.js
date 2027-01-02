@@ -86,11 +86,21 @@
   }
 
   function currentCount(state, storage) {
+    var n;
     if (state.signedIn) {
-      if (typeof state.count === "number") return state.count;
-      return (state.items || []).length;
+      n = typeof state.count === "number" ? state.count : (state.items || []).length;
+    } else {
+      n = currentItems(state, storage).length;
+      var stage = root.SavedItemsStage;
+      if (stage && stage.ids) {
+        var hide = stage.ids();
+        var items = currentItems(state, storage);
+        var drop = 0;
+        for (var i = 0; i < items.length; i += 1) if (hide[String(items[i].p)]) drop += 1;
+        n = Math.max(0, n - drop);
+      }
     }
-    return currentItems(state, storage).length;
+    return n;
   }
 
   function selectedPrice(block, variantId) {

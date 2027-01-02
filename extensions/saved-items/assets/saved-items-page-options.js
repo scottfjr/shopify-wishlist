@@ -57,10 +57,40 @@
     return "";
   }
 
+  function pageNode() { return typeof document === "undefined" ? null : document.querySelector("[data-saved-items-page]"); }
+  function label(name) {
+    var page = pageNode();
+    var labels = page && page.querySelector("[data-saved-items-page-labels]");
+    var rootNode = labels ? labels.content || labels : page;
+    var node = rootNode && rootNode.querySelector("[data-label-" + name + "]");
+    return (node && node.textContent) || "";
+  }
+  function fill(template, values) {
+    return String(template || "").replace(/\{(\w+)\}/g, function (_, key) {
+      return values[key] == null ? "" : String(values[key]);
+    });
+  }
+  function announce(message) {
+    var core = root.SavedItemsUICore;
+    if (core && core.announce) core.announce(message);
+    var live = pageNode() && pageNode().querySelector("[data-saved-items-manage-live]");
+    if (live) live.textContent = message || "";
+  }
+  function unavailable(item, details) {
+    var detail = details && details[item.p];
+    if (!detail || detail.error) return false;
+    if (!detail.product) return true;
+    return Boolean(item.v && root.SavedItemsCatalog && !root.SavedItemsCatalog.findVariant(detail.product, item.v));
+  }
+
   root.SavedItemsPageOptions = {
     optionValue: optionValue,
     sizeOptionName: sizeOptionName,
     colourOf: colourOf,
+    label: label,
+    fill: fill,
+    announce: announce,
+    unavailable: unavailable,
   };
 
   if (typeof module === "object" && module.exports) {

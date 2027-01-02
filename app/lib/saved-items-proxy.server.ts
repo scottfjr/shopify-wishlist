@@ -9,7 +9,9 @@ import {
   changeVariant,
   mergeGuestList,
   removeItem,
+  removeMatchingItems,
   type SavedItem,
+  type SavedItemMatch,
   type SavedItemPrice,
 } from "./saved-items.server";
 import {
@@ -21,6 +23,7 @@ import {
   recordSavedItemMovedToBag,
   recordSavedItemRemoved,
   recordSavedItemRemovedOldest,
+  recordSavedItemsRemoved,
   recordSavedItemSaved,
 } from "./saved-items-events.server";
 import { enqueueSavedItem } from "./klaviyo-enqueue.server";
@@ -50,6 +53,8 @@ type WriteBody = {
   priceWhenSaved?: unknown;
   pr?: unknown;
   locale?: unknown;
+  occurredAt?: unknown;
+  entries?: unknown;
 };
 
 function localeFrom(body: WriteBody): string | null {
@@ -332,7 +337,7 @@ export async function handleSaveRequest(
       stored.parsed,
     );
     return Response.json({
-      items: idsOnly(result.list),
+      items: stateItems(result.list),
       count: result.list.length,
       removed: result.removed
         ? { p: result.removed.p, v: result.removed.v }
@@ -434,6 +439,132 @@ export async function handleRemoveRequest(
   }
 }
 
+function parseOccurredAt(value: unknown): string | null {
+  if (typeof value !== "string" || !value.trim()) return null;
+  const ms = Date.parse(value);
+  if (Number.isNaN(ms)) return null;
+  return new Date(ms).toISOString();
+}
+
+function parseRemoveEntries(value: unknown): SavedItemMatch[] | null {
+  if (!Array.isArray(value) || !value.length || value.length > 500) return null;
+  const entries: SavedItemMatch[] = [];
+  for (const raw of value) {
+    if (!raw || typeof raw !== "object") return null;
+    const record = raw as { productId?: unknown; variantId?: unknown; savedAt?: unknown; p?: unknown; v?: unknown; t?: unknown };
+    const productId = record.productId ?? record.p;
+    const variantRaw = record.variantId ?? record.v;
+    const savedAt = record.savedAt ?? record.t;
+    const variantId =
+      variantRaw == null || variantRaw === "" ? null : String(variantRaw);
+    if (
+      !isShopifyResourceId(String(productId ?? "")) ||
+      (variantId !== null && !isShopifyResourceId(variantId)) ||
+      typeof savedAt !== "string" ||
+      Number.isNaN(Date.parse(savedAt))
+    ) {
+      return null;
+    }
+    entries.push({
+      p: String(productId),
+      v: variantId,
+      t: savedAt,
+    });
+  }
+  return entries;
+}
+
+export async function handleRemoveManyRequest(
+  request: Request,
+  clientSecret: string | undefined,
+  getAdmin: ProxyAdminLoader,
+  nowSeconds?: number,
+): Promise<Response> {
+  if (request.method !== "POST") {
+    return jsonError(405, "method_not_allowed");
+  }
+
+  const verified = verifyAppProxyQuery(
+    queryStringFrom(request),
+    clientSecret,
+    nowSeconds,
+  );
+  if (!verified.ok) {
+    return jsonError(verified.status, "unauthorized");
+  }
+  if (!verified.loggedInCustomerId) {
+    return jsonError(401, "unauthorized");
+  }
+
+  const body = await readBody(request);
+  customerIdFromBody(body);
+  const marketKey = typeof body.marketKey === "string" ? body.marketKey : "";
+  const entries = parseRemoveEntries(body.entries);
+  const occurredAt = parseOccurredAt(body.occurredAt) ?? new Date().toISOString();
+  if (!isMarketKey(marketKey) || !entries) {
+    if (!isMarketKey(body.marketKey)) {
+      try {
+        const admin = await getAdmin(verified.shop);
+        await recordUnmatchedMarket(admin);
+      } catch (error) {
+        logError("unmatched_market_count_failed", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    return jsonError(400, "invalid_request");
+  }
+
+  try {
+    const admin = await getAdmin(verified.shop);
+    scheduleErasureDrain(admin, verified.shop);
+    const marketOff = await marketWriteGuard(admin, marketKey);
+    if (marketOff) return marketOff;
+    const surface = surfaceFrom(body, await extraSurfaces(admin));
+    if (!surface) {
+      return jsonError(400, "invalid_request");
+    }
+    const result = await removeMatchingItems(
+      admin,
+      verified.loggedInCustomerId,
+      marketKey,
+      entries,
+    );
+    if (result.removed.length) {
+      await recordSavedItemsRemoved(
+        admin,
+        verified.loggedInCustomerId,
+        marketKey,
+        result.removed,
+        occurredAt,
+        localeFrom(body),
+      );
+    }
+    scheduleKlaviyoDrain(admin);
+    await reconcileBackInStockSafe(
+      admin,
+      verified.loggedInCustomerId,
+      marketKey,
+    );
+    return Response.json({
+      items: idsOnly(result.list),
+      count: result.list.length,
+      removed: result.removed.map((item) => ({
+        p: item.p,
+        v: item.v,
+        t: item.t,
+        pr: item.pr,
+        w: item.w ?? null,
+      })),
+    });
+  } catch (error) {
+    logError("saved_items_remove_many_failed", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return jsonError(503, "unavailable");
+  }
+}
+
 export async function handleSizeRequest(
   request: Request,
   clientSecret: string | undefined,
@@ -506,7 +637,7 @@ export async function handleSizeRequest(
       input.marketKey,
     );
     return Response.json({
-      items: idsOnly(list),
+      items: stateItems(list),
       count: list.length,
       removed: null,
     });
@@ -535,12 +666,14 @@ function stateItems(list: SavedItem[]): Array<{
   v: string | null;
   t: string;
   pr: SavedItemPrice | null;
+  w: string | null;
 }> {
   return list.map((item) => ({
     p: String(item.p),
     v: item.v == null ? null : String(item.v),
     t: item.t,
     pr: item.pr,
+    w: item.w ?? null,
   }));
 }
 

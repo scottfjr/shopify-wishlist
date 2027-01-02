@@ -8,6 +8,7 @@ import {
   fieldByteSize,
   getList,
   removeItem,
+  removeMatchingItems,
   type SavedItem,
 } from "../app/lib/saved-items.server";
 import * as log from "../app/lib/log.server";
@@ -480,6 +481,23 @@ describe("saved items storage", () => {
       t: "2026-01-01T00:00:00.000Z",
       pr: null,
     });
+  });
+
+  it("AC-11 removes only entries whose saved date and size still match", async () => {
+    const { admin, fields } = mockCustomerAdmin();
+    seedList(fields, MARKET_A, [
+      item("11", "111", "2026-01-01T00:00:00.000Z"),
+      item("22", "221", "2026-01-02T00:00:00.000Z"),
+      item("33", "331", "2026-01-03T00:00:00.000Z"),
+    ]);
+
+    const result = await removeMatchingItems(admin, CUSTOMER, MARKET_A, [
+      { p: "11", v: "111", t: "2026-01-01T00:00:00.000Z" },
+      { p: "22", v: "999", t: "2026-01-02T00:00:00.000Z" },
+      { p: "33", v: "331", t: "2026-01-09T00:00:00.000Z" },
+    ]);
+    expect(result.removed.map((entry) => entry.p)).toEqual(["11"]);
+    expect(result.list.map((entry) => entry.p).sort()).toEqual(["22", "33"]);
   });
 
   it("AC-9 removing a product that is not in the list succeeds and changes nothing", async () => {

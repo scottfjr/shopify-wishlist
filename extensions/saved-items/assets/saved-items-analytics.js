@@ -42,7 +42,7 @@
       price_amount: price && price.amount ? String(price.amount) : null,
       price_currency: price && price.currency ? String(price.currency) : null,
       language: input.language ? String(input.language) : "",
-      surface: input.surface ? String(input.surface) : "",
+      surface: input.surface == null ? null : String(input.surface),
     };
   }
 
@@ -128,7 +128,7 @@
         marketKey: payload.marketKey || current.marketKey,
         priceWhenSaved: stored.pr,
         language: payload.locale || languageOf(current),
-        surface: stored.w || payload.surface || "",
+        surface: stored.w ? stored.w : null,
       });
     }
   }
@@ -144,7 +144,9 @@
         body = null;
       }
       return originalFetch.apply(this, arguments).then(function (response) {
-        if (response && response.ok && body) onProxy(url, body);
+        if (response && response.ok && body) {
+          onProxy(url, body);
+        }
         return response;
       });
     };

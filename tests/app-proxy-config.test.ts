@@ -53,6 +53,7 @@ describe("app proxy configuration", () => {
     for (const route of [
       "save",
       "remove",
+      "remove-many",
       "size",
       "merge",
       "moved-to-bag",

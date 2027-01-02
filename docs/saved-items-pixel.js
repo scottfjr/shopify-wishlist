@@ -43,7 +43,7 @@ function missingKey(data, keys) {
   return null;
 }
 
-function validateItem(data) {
+function validateItem(data, eventName) {
   if (!data || typeof data !== "object") return "payload missing";
   var extra = unexpectedField(data, ITEM_KEYS);
   if (extra) return extra;
@@ -64,7 +64,9 @@ function validateItem(data) {
     return "price_currency";
   }
   if (typeof data.language !== "string") return "language";
-  if (typeof data.surface !== "string") return "surface";
+  if (eventName === "saved_items:remove") {
+    if (data.surface != null && typeof data.surface !== "string") return "surface";
+  } else if (typeof data.surface !== "string") return "surface";
   return null;
 }
 
@@ -102,7 +104,7 @@ var ITEM_EVENTS = [
 
 ITEM_EVENTS.forEach(function (name) {
   analytics.subscribe(name, function (event) {
-    var problem = validateItem(event.customData);
+    var problem = validateItem(event.customData, name);
     if (problem) {
       console.log("saved_items_pixel_invalid", name, problem);
       return;

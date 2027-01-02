@@ -41,10 +41,12 @@ Guest actions publish on the same basis as signed-in actions.
 - `size_selected`
 - `price_amount` and `price_currency` (`null` where unknown)
 - `language`
-- `surface` (the stored `w` value), on remove events as well as saves
+- `surface` (the stored `w` value), on remove events as well as saves.
+  On a remove event, `surface` is the stored `w` exactly, and `null`
+  when the entry has no `w`.
 
 Every field is present. `null` is permitted only for `variant_id`,
-`price_amount` and `price_currency`.
+`price_amount`, `price_currency`, and `surface` on remove events.
 
 The page-view event carries `event_id`, `schema_version`, `market_key`
 and `language`. Every field is present.
@@ -138,7 +140,7 @@ function missingKey(data, keys) {
   return null;
 }
 
-function validateItem(data) {
+function validateItem(data, eventName) {
   if (!data || typeof data !== "object") return "payload missing";
   var extra = unexpectedField(data, ITEM_KEYS);
   if (extra) return extra;
@@ -159,7 +161,9 @@ function validateItem(data) {
     return "price_currency";
   }
   if (typeof data.language !== "string") return "language";
-  if (typeof data.surface !== "string") return "surface";
+  if (eventName === "saved_items:remove") {
+    if (data.surface != null && typeof data.surface !== "string") return "surface";
+  } else if (typeof data.surface !== "string") return "surface";
   return null;
 }
 
@@ -197,7 +201,7 @@ var ITEM_EVENTS = [
 
 ITEM_EVENTS.forEach(function (name) {
   analytics.subscribe(name, function (event) {
-    var problem = validateItem(event.customData);
+    var problem = validateItem(event.customData, name);
     if (problem) {
       console.log("saved_items_pixel_invalid", name, problem);
       return;
