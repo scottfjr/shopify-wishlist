@@ -57,6 +57,7 @@ function hardeningAdmin(options?: {
   hideOutbox?: boolean;
   failOutboxDelete?: boolean;
   failDeletingMark?: boolean;
+  failDeletingMarkReadOnce?: boolean;
   failJobUpdates?: boolean;
   failTombstoneUpdate?: boolean;
   persistIdAfterFirstJobList?: boolean;
@@ -72,6 +73,9 @@ function hardeningAdmin(options?: {
   hideOutbox: boolean;
   failOutboxDelete: boolean;
   failDeletingMark: boolean;
+  failDeletingMarkReadOnce: boolean;
+  deletingMarkWrites: number;
+  failTombstoneRead: boolean;
   tombstoneCreates: number;
   failTombstoneUpdate: boolean;
 } {
@@ -96,6 +100,9 @@ function hardeningAdmin(options?: {
     hideOutbox: boolean;
     failOutboxDelete: boolean;
     failDeletingMark: boolean;
+    failDeletingMarkReadOnce: boolean;
+    deletingMarkWrites: number;
+    failTombstoneRead: boolean;
     tombstoneCreates: number;
     failTombstoneUpdate: boolean;
   } = {
@@ -106,6 +113,9 @@ function hardeningAdmin(options?: {
     hideOutbox: Boolean(options?.hideOutbox),
     failOutboxDelete: Boolean(options?.failOutboxDelete),
     failDeletingMark: Boolean(options?.failDeletingMark),
+    failDeletingMarkReadOnce: Boolean(options?.failDeletingMarkReadOnce),
+    deletingMarkWrites: 0,
+    failTombstoneRead: Boolean(options?.failTombstoneRead),
     tombstoneCreates: 0,
     failTombstoneUpdate: Boolean(options?.failTombstoneUpdate),
     async graphql(query, request) {
@@ -175,7 +185,7 @@ function hardeningAdmin(options?: {
         });
       }
       if (query.includes("ReadErasureTombstone")) {
-        if (options?.failTombstoneRead) throw new Error("tombstone unreadable");
+        if (admin.failTombstoneRead) throw new Error("tombstone unreadable");
         const handle = String(
           (request?.variables?.handle as { handle?: string } | undefined)?.handle ?? "",
         );
@@ -325,6 +335,9 @@ function hardeningAdmin(options?: {
           key: string;
           value: string;
         }>;
+        if (fields.some((field) => field.key.startsWith("klaviyo_del_"))) {
+          admin.deletingMarkWrites += 1;
+        }
         if (
           admin.failDeletingMark &&
           fields.some((field) => field.key.startsWith("klaviyo_del_"))
@@ -362,6 +375,13 @@ function hardeningAdmin(options?: {
                 : query.includes("KlaviyoQueueBackoff")
                   ? "klaviyo_queue_backoff_until"
                   : String(request?.variables?.key ?? "");
+        if (
+          admin.failDeletingMarkReadOnce &&
+          key.startsWith("klaviyo_del_")
+        ) {
+          admin.failDeletingMarkReadOnce = false;
+          throw new Error("deleting mark unreadable");
+        }
         const value = metafields[key] ?? null;
         return json({
           shop: {
@@ -1383,6 +1403,70 @@ describe("Brief #17 hardening", () => {
     await sweepExpiredErasureTombstones(admin);
     expect(admin.tombstones).toHaveLength(0);
     admin.hideOutbox = false;
+    pauseKlaviyoTombstoneHitForTests(null);
+    release();
+    await draining;
+    expect(sent).toEqual([]);
+    expect(admin.rows).toHaveLength(0);
+  });
+
+  it("deletes unsent when the locked tombstone re-check is unreadable", async () => {
+    process.env.KLAVIYO_API_KEY = "pk_test";
+    const sent: string[] = [];
+    setKlaviyoTransportForTests(async (url) => {
+      sent.push(url);
+      return { status: 202, body: "", retryAfterMs: null };
+    });
+    const admin = hardeningAdmin({
+      rows: [pendingRow("evt-recheck", "event")],
+    });
+    await writeErasureTombstone(admin, "42");
+    await markErasureTombstoneCompleted(admin, "42");
+    let release: () => void = () => undefined;
+    const paused = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let hit: () => void = () => undefined;
+    const sawHit = new Promise<void>((resolve) => {
+      hit = resolve;
+    });
+    pauseKlaviyoTombstoneHitForTests(paused, hit);
+    const draining = drainKlaviyoOutbox(admin);
+    await sawHit;
+    admin.failTombstoneRead = true;
+    pauseKlaviyoTombstoneHitForTests(null);
+    release();
+    await draining;
+    expect(sent).toEqual([]);
+    expect(admin.deletingMarkWrites).toBeGreaterThan(0);
+    expect(admin.rows).toHaveLength(0);
+  });
+
+  it("retries a pre-marker read failure in the same drain invocation", async () => {
+    process.env.KLAVIYO_API_KEY = "pk_test";
+    const sent: string[] = [];
+    setKlaviyoTransportForTests(async (url) => {
+      sent.push(url);
+      return { status: 202, body: "", retryAfterMs: null };
+    });
+    const admin = hardeningAdmin({
+      rows: [pendingRow("evt-preread", "event")],
+    });
+    await writeErasureTombstone(admin, "42");
+    await markErasureTombstoneCompleted(admin, "42");
+    let release: () => void = () => undefined;
+    const paused = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let hit: () => void = () => undefined;
+    const sawHit = new Promise<void>((resolve) => {
+      hit = resolve;
+    });
+    pauseKlaviyoTombstoneHitForTests(paused, hit);
+    const draining = drainKlaviyoOutbox(admin);
+    await sawHit;
+    // Listing has already read the deleting mark. Fail the pre-marker read.
+    admin.failDeletingMarkReadOnce = true;
     pauseKlaviyoTombstoneHitForTests(null);
     release();
     await draining;

@@ -498,6 +498,24 @@ function emailsMatch(left: string | null, right: string | null): boolean {
   return Boolean(a) && a === b;
 }
 
+async function deleteAdjudicatedOutboxEntry(
+  admin: AdminGraphqlClient,
+  entry: OutboxEntry,
+): Promise<void> {
+  let lastError: unknown;
+  // A single transient read before the deleting marker must not leave
+  // an adjudicated entry pending after its tombstone has been swept.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      await deleteOutboxEntryConfirmed(admin, entry);
+      return;
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError;
+}
+
 async function settleRow(
   admin: AdminGraphqlClient,
   entries: OutboxEntry[],
@@ -539,12 +557,11 @@ async function settleRow(
       await waitForTombstoneHitPauseForTests();
       const domain = await erasureTombstoneShopDomain(admin);
       return withTombstoneLock(domain, async () => {
-        const again = await checkErasureTombstone(admin, entry.customerId);
-        if (again === "unreadable") return "blocked";
+        await checkErasureTombstone(admin, entry.customerId);
         // A hit observed during this entry's processing stays adjudicated
-        // even if a sweep deleted the tombstone before this re-check.
+        // even if the re-check misses or cannot be read.
         try {
-          await deleteOutboxEntryConfirmed(admin, entry);
+          await deleteAdjudicatedOutboxEntry(admin, entry);
           noteTombstoneHits(1);
         } catch (error) {
           // Leave the deleting mark in place. A later pass retries the
