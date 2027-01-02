@@ -70,39 +70,22 @@ npx prisma migrate deploy
 # Abort if shopify.app.toml differs from HEAD before any Shopify CLI command:
 #   bash scripts/verify-toml.sh
 #   powershell -File scripts/verify-toml.ps1
-npx shopify app config link
-# Restore/check [app_proxy] in the linked shopify.app.toml if link dropped it:
-#   url = "https://example.com/apps/saved-items"
-#   prefix = "apps"
-#   subpath = "saved-items"
 npx shopify app deploy
-npx shopify app config link
-# Confirm the pulled file still contains [app_proxy], then:
 npx shopify app dev
 ```
 
 A create-or-connect prompt during ordinary commands is now unexpected and means the `client_id` is missing or the wrong config is active — stop and restore rather than link.
 
-`shopify app config link` asks you to log in and pick or create the
-Partner app. The committed file leaves `client_id` empty, so link runs
-first and fills it. Link pulls dashboard configuration over the local
-file and can drop `[app_proxy]`. After the first link, restore
-`[app_proxy]` if it is missing:
-
-```toml
-[app_proxy]
-url = "https://example.com/apps/saved-items"
-prefix = "apps"
-subpath = "saved-items"
-```
-
-Then deploy. The deploy diff showing `+ app_proxy (new)` is the first
-checkpoint. Link again and confirm the pulled file still contains
-`[app_proxy]` before `shopify app dev`. The Dev Dashboard has no proxy
-configuration UI, and this CLI has no config push command, so deploy is
-the only upload path. See `docs/decisions.md` D-012. `shopify app dev`
-then tunnels the app, installs it on the chosen development store, and
-writes local credentials into `.env`.
+The committed file carries the app's `client_id` (D-113), so deploy and
+dev run against it directly. Link is a deliberate, exceptional operation
+only. Any file it pulls is never committed over the committed TOML;
+restore from git instead. `[app_proxy]` lives in the committed file.
+The Dev Dashboard has no proxy configuration UI, and this CLI has no
+config push command, so deploy is the only upload path. See
+`docs/decisions.md` D-012 for why link is treated this way, and D-113
+for the committed `client_id`. `shopify app dev` then tunnels the app,
+installs it on the chosen development store, and writes local
+credentials into `.env`.
 
 After the app is installed:
 
@@ -120,8 +103,8 @@ After the app is installed:
    **Saved items page** app block to it. Add the **Saved items cart**
    app block to the cart template.
 3. If a storefront proxy path 404s, the released app version probably
-   has no proxy. Follow the D-012 link, restore, deploy, and round-trip
-   steps above. Prefix and subpath changes on an already installed
+   has no proxy. Verify the committed TOML is intact, deploy, and
+   confirm. Prefix and subpath changes on an already installed
    store may still need a reinstall. Current market keys, after the
    reinstall during the proxy diagnosis: UK `640264ab53e5`, Canada
    `06187462b814`.
@@ -220,10 +203,10 @@ Do not paste a token into the repo or chat.
       Never a password or token.
 - [ ] Remove the duplicate Partner app named Saved Items. Setup created
       two apps with that name. Keep the one whose client ID matches
-      `client_id` in the local `shopify.app.toml` after
-      `shopify app config link`. Level 1 protected customer data belongs
-      on that CLI-linked app, reason "App functionality". See
-      `docs/decisions.md` D-009. Do not delete either app from git.
+      `client_id` in the local `shopify.app.toml`. Level 1 protected
+      customer data belongs on that CLI-linked app, reason "App
+      functionality". See `docs/decisions.md` D-009. Do not delete
+      either app from git.
 
 ## Then
 
