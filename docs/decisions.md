@@ -2342,3 +2342,47 @@ outstanding tombstones expire, is the only key-destroying act and is a
 hosting-level decision. The secret must not be rotated within 30 days
 of an erasure unless `SAVED_ITEMS_ERASURE_TOMBSTONE_SECRET_PREVIOUS`
 still holds the old key until those tombstones expire.
+
+## D-113 — Commit the app client_id
+
+Date: 2 Jan 2027
+Status: decided for Brief #18; reverses the empty-`client_id` rule in
+D-009 and D-012
+
+The committed `shopify.app.toml` now carries the Saved Items app's real
+`client_id`. The previous rule treated that value as material to keep
+out of the repo. Shopify's app configuration reference describes
+`client_id` as the app's public identifier. It is not a secret: in an
+embedded app it is exposed to the browser as the App Bridge API key.
+Admin URLs do not carry it — they use the app's handle. The app secret
+is a different value: it lives in the Partner account and the hosting
+environment, and it must never enter this file or repo. That part of
+the old rule stands unchanged.
+
+The placeholder `client_id = ""` was the structural cause of the
+stripped-TOML fault that cost two development stores. With no
+`client_id` in the file, the CLI cannot identify the app, so any
+identity-needing command (`execute`, `dev`, `deploy`) first runs the
+create-or-connect link flow. The link flow overwrites
+`shopify.app.toml` with the minimal server skeleton, dropping the
+`[metaobjects.app.*]` declarations, `[app_proxy]` and scopes. Restoring
+the file from git re-armed the cycle, because the restore brought back
+the empty `client_id`. The cycle was observed three times on 1–2 Jan
+2027, each time after a correct restore. A link alone pushes nothing;
+the definitions are deleted by the next config push (dev startup sync
+or deploy) executed while the file is stripped. Committing the
+`client_id` removes the link step from ordinary commands, and with it
+the recurring strip.
+
+The D-109 discipline stands: verify the full committed TOML before a
+push, restore after, and audit after. The TOML guard also stands: the
+pre-flight `git diff HEAD --quiet` check, the `$PROFILE` wrapper, and
+the `verify-toml` scripts. Dev sessions still rewrite the tunnel URLs
+in the file, so the file will still show as modified after a dev
+session. What changes is that the modification is no longer a
+skeleton. `scripts/verify-toml.sh` and `scripts/verify-toml.ps1` now
+also fail when the working file's `client_id` is empty or differs from
+the committed HEAD value, and CI fails when the committed `client_id`
+is empty. A create-or-connect prompt during ordinary commands is now
+unexpected and means the `client_id` is missing or the wrong config is
+active: stop and restore rather than link.

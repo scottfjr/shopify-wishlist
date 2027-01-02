@@ -1,7 +1,12 @@
-# App configuration for local development. Shopify CLI fills client_id
-# and application_url when the app is linked; never commit real secrets.
+# App configuration. client_id is committed deliberately: Shopify's app
+# configuration reference describes it as the app's public identifier, and
+# an embedded app exposes it to the browser as the App Bridge API key.
+# The app secret is never committed and never enters this file.
+# application_url stays a placeholder until hosting is chosen.
+# config link overwrites this file from the dashboard and can drop
+# [app_proxy]; that remains a restore-and-stop case. See D-012 and D-113.
 name = "Saved Items"
-client_id = ""
+client_id = "77c83a626a45c94e85b1c68c5e94b38a"
 application_url = "https://example.com"
 embedded = true
 
