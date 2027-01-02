@@ -9,6 +9,7 @@ import {
   markErasureTombstoneCompleted,
   deleteAllErasureTombstones,
   pauseErasureTombstoneCandidateForTests,
+  pauseErasureTombstoneHoldForTests,
   pauseErasureTombstoneSweepForTests,
   sweepExpiredErasureTombstones,
   writeErasureTombstone,
@@ -17,6 +18,7 @@ import { computeHealthSummary } from "../app/lib/health.server";
 import {
   cancelScheduledKlaviyoDrainForTests,
   drainKlaviyoOutbox,
+  pauseKlaviyoTombstoneHitForTests,
 } from "../app/lib/klaviyo-drain.server";
 import { setKlaviyoTransportForTests } from "../app/lib/klaviyo-client.server";
 import {
@@ -542,6 +544,8 @@ afterEach(() => {
   vi.useRealTimers();
   pauseErasureTombstoneSweepForTests(null);
   pauseErasureTombstoneCandidateForTests(null);
+  pauseErasureTombstoneHoldForTests(null);
+  pauseKlaviyoTombstoneHitForTests(null);
 });
 
 describe("Brief #17 hardening", () => {
@@ -1269,6 +1273,119 @@ describe("Brief #17 hardening", () => {
     ).toBe(true);
     admin.failDeletingMark = false;
     await drainKlaviyoOutbox(admin);
+    expect(sent).toEqual([]);
+    expect(admin.rows).toHaveLength(0);
+  });
+
+  it("never sends a hit entry whose marker failed during its own hold listing", async () => {
+    process.env.KLAVIYO_API_KEY = "pk_test";
+    const sent: string[] = [];
+    setKlaviyoTransportForTests(async (url) => {
+      sent.push(url);
+      return { status: 202, body: "", retryAfterMs: null };
+    });
+    const admin = hardeningAdmin({
+      rows: [pendingRow("evt-own-hold", "event")],
+      hideOutbox: true,
+      failDeletingMark: true,
+    });
+    await writeErasureTombstone(admin, "42");
+    await markErasureTombstoneCompleted(
+      admin,
+      "42",
+      new Date(Date.now() - 31 * 24 * 60 * 60 * 1000).toISOString(),
+    );
+    const target = erasureTombstoneHash(SECRET, SHOP, "42");
+    let release: () => void = () => undefined;
+    const paused = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let reached: () => void = () => undefined;
+    const sawTarget = new Promise<void>((resolve) => {
+      reached = resolve;
+    });
+    pauseErasureTombstoneHoldForTests(async (handle) => {
+      if (handle !== target) return;
+      reached();
+      await paused;
+    });
+    const sweeping = sweepExpiredErasureTombstones(admin);
+    await sawTarget;
+    pauseErasureTombstoneHoldForTests(null);
+    admin.hideOutbox = false;
+    const draining = drainKlaviyoOutbox(admin);
+    release();
+    await sweeping;
+    await draining;
+    expect(sent).toEqual([]);
+    expect(admin.tombstones).toHaveLength(1);
+    await drainKlaviyoOutbox(admin);
+    expect(sent).toEqual([]);
+    expect(admin.rows).toHaveLength(1);
+    admin.failDeletingMark = false;
+    await drainKlaviyoOutbox(admin);
+    expect(sent).toEqual([]);
+    expect(admin.rows).toHaveLength(0);
+  });
+
+  it("delivers after a legitimate expiry when no tombstone hit was observed", async () => {
+    process.env.KLAVIYO_API_KEY = "pk_test";
+    const sent: string[] = [];
+    setKlaviyoTransportForTests(async (url) => {
+      sent.push(url);
+      return { status: 202, body: "", retryAfterMs: null };
+    });
+    const admin = hardeningAdmin({
+      rows: [pendingRow("evt-expired", "event")],
+    });
+    await writeErasureTombstone(admin, "42");
+    await markErasureTombstoneCompleted(
+      admin,
+      "42",
+      new Date(Date.now() - 31 * 24 * 60 * 60 * 1000).toISOString(),
+    );
+    admin.hideOutbox = true;
+    await sweepExpiredErasureTombstones(admin);
+    expect(admin.tombstones).toHaveLength(0);
+    admin.hideOutbox = false;
+    await drainKlaviyoOutbox(admin);
+    expect(sent.length).toBeGreaterThan(0);
+  });
+
+  it("deletes unsent when a tombstone hit is followed by a sweep miss", async () => {
+    process.env.KLAVIYO_API_KEY = "pk_test";
+    const sent: string[] = [];
+    setKlaviyoTransportForTests(async (url) => {
+      sent.push(url);
+      return { status: 202, body: "", retryAfterMs: null };
+    });
+    const admin = hardeningAdmin({
+      rows: [pendingRow("evt-hit-miss", "event")],
+    });
+    await writeErasureTombstone(admin, "42");
+    await markErasureTombstoneCompleted(
+      admin,
+      "42",
+      new Date(Date.now() - 31 * 24 * 60 * 60 * 1000).toISOString(),
+    );
+    let release: () => void = () => undefined;
+    const paused = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let hit: () => void = () => undefined;
+    const sawHit = new Promise<void>((resolve) => {
+      hit = resolve;
+    });
+    pauseKlaviyoTombstoneHitForTests(paused, hit);
+    const draining = drainKlaviyoOutbox(admin);
+    await sawHit;
+    admin.hideOutbox = true;
+    await sweepExpiredErasureTombstones(admin);
+    expect(admin.tombstones).toHaveLength(0);
+    admin.hideOutbox = false;
+    pauseKlaviyoTombstoneHitForTests(null);
+    release();
+    await draining;
     expect(sent).toEqual([]);
     expect(admin.rows).toHaveLength(0);
   });

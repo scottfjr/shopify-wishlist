@@ -97,6 +97,7 @@ let sweepListedForTests: (() => void) | null = null;
 let sweepBeforeCandidateForTests:
   | ((handle: string) => Promise<void>)
   | null = null;
+let sweepAfterHoldForTests: ((handle: string) => Promise<void>) | null = null;
 
 export function pauseErasureTombstoneSweepForTests(
   pause: Promise<void> | null,
@@ -112,7 +113,13 @@ export function pauseErasureTombstoneCandidateForTests(
   sweepBeforeCandidateForTests = beforeCandidate;
 }
 
-async function withTombstoneLock<T>(
+export function pauseErasureTombstoneHoldForTests(
+  afterHold: ((handle: string) => Promise<void>) | null,
+): void {
+  sweepAfterHoldForTests = afterHold;
+}
+
+export async function withTombstoneLock<T>(
   shop: string,
   work: () => Promise<T>,
 ): Promise<T> {
@@ -172,6 +179,12 @@ export function erasureTombstoneHash(
   return createHmac("sha256", perShopKey(secret, shopDomain))
     .update(canonicalCustomerId(customerId))
     .digest("hex");
+}
+
+export async function erasureTombstoneShopDomain(
+  admin: AdminGraphqlClient,
+): Promise<string> {
+  return shopDomain(admin);
 }
 
 async function shopDomain(admin: AdminGraphqlClient): Promise<string> {
@@ -494,9 +507,14 @@ export async function sweepExpiredErasureTombstones(
         // Re-list immediately before this delete. An entry that was invisible
         // when an earlier candidate was checked can surface before this one.
         const held = await hashesForUnsentCustomers(admin);
+        if (sweepAfterHoldForTests) await sweepAfterHoldForTests(node.handle);
         // A hit entry must never become sendable because the tombstone expired
         // while the row was still pending or deleting.
         if (held.has(node.handle)) return;
+        // The listing is not atomic. An entry can surface after that read
+        // and before this delete, so list again immediately before deleting.
+        const heldAgain = await hashesForUnsentCustomers(admin);
+        if (heldAgain.has(node.handle)) return;
         await deleteTombstone(admin, fresh.id);
       });
     }

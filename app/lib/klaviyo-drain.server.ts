@@ -41,8 +41,10 @@ import {
 import { isDefinitionBlockedError } from "./definition-create.server";
 import {
   checkErasureTombstone,
+  erasureTombstoneShopDomain,
   noteTombstoneHits,
   sweepExpiredErasureTombstones,
+  withTombstoneLock,
 } from "./erasure-tombstone.server";
 import { logError } from "./log.server";
 import { getList, type SavedItem } from "./saved-items.server";
@@ -52,6 +54,22 @@ import {
   resolveMarketSettings,
 } from "./settings-document";
 import { readStoredSettings } from "./settings.server";
+
+let tombstoneHitPauseForTests: Promise<void> | null = null;
+let tombstoneHitForTests: (() => void) | null = null;
+
+export function pauseKlaviyoTombstoneHitForTests(
+  pause: Promise<void> | null,
+  onHit: (() => void) | null = null,
+): void {
+  tombstoneHitPauseForTests = pause;
+  tombstoneHitForTests = onHit;
+}
+
+async function waitForTombstoneHitPauseForTests(): Promise<void> {
+  tombstoneHitForTests?.();
+  if (tombstoneHitPauseForTests) await tombstoneHitPauseForTests;
+}
 
 const HOLD_MS = 24 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -518,22 +536,30 @@ async function settleRow(
       return "blocked";
     }
     if (tombstone === "hit") {
-      try {
-        await deleteOutboxEntryConfirmed(admin, entry);
-        noteTombstoneHits(1);
-      } catch (error) {
-        // Leave the deleting mark in place. A later pass retries the
-        // deletion; rewriting the row as pending would put it back in
-        // the send scan.
-        logError("klaviyo_tombstone_delete_failed", {
-          reason: "delete_failed",
-          errorName: error instanceof Error ? error.name : "unknown",
-        });
-        // A failed deletion is not progress. Returning continue would
-        // keep drainKlaviyoOutbox looping on an unchanged pending row.
-        return "blocked";
-      }
-      return "continue";
+      await waitForTombstoneHitPauseForTests();
+      const domain = await erasureTombstoneShopDomain(admin);
+      return withTombstoneLock(domain, async () => {
+        const again = await checkErasureTombstone(admin, entry.customerId);
+        if (again === "unreadable") return "blocked";
+        // A hit observed during this entry's processing stays adjudicated
+        // even if a sweep deleted the tombstone before this re-check.
+        try {
+          await deleteOutboxEntryConfirmed(admin, entry);
+          noteTombstoneHits(1);
+        } catch (error) {
+          // Leave the deleting mark in place. A later pass retries the
+          // deletion; rewriting the row as pending would put it back in
+          // the send scan.
+          logError("klaviyo_tombstone_delete_failed", {
+            reason: "delete_failed",
+            errorName: error instanceof Error ? error.name : "unknown",
+          });
+          // A failed deletion is not progress. Returning continue would
+          // keep drainKlaviyoOutbox looping on an unchanged pending row.
+          return "blocked";
+        }
+        return "continue";
+      });
     }
 
     const contact = await readCustomerContact(admin, entry.customerId);
